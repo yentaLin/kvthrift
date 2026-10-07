@@ -1,0 +1,27 @@
+[project]
+name = "kv-profiling"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "yentaLin", email = "linyanda7@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "mlx-lm>=0.32.0",
+    "pandas>=3.0.6",
+    "psutil>=7.2.2",
+    "pyyaml>=6.0.3",
+    "vllm-metal",
+]
+
+[project.scripts]
+kv-profiling = "kv_profiling:main"
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+vllm-metal = { path = "../vllm-metal", editable = true }
