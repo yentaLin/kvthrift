@@ -6,17 +6,20 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from datetime import datetime
 
-from harness.meta import REPO_ROOT
+from harness.preflight import REPO_ROOT
 
 
 class RunDir:
-    """results/<timestamp>_<name>/ (CLAUDE.md rule 6)."""
+    """results/<timestamp>_<name>/ (CLAUDE.md rule 6). Runs whose preflight failed
+    (run_class 'forced') get a _FORCED suffix so they are never mistaken for data."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, run_class: str = "formal"):
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.path = REPO_ROOT / "results" / f"{ts}_{name}"
+        suffix = "" if run_class == "formal" else f"_{run_class.upper()}"
+        self.path = REPO_ROOT / "results" / f"{ts}_{name}{suffix}"
         self.path.mkdir(parents=True, exist_ok=False)
 
     def file(self, name: str) -> str:
@@ -46,17 +49,34 @@ class CsvLog:
 
 
 class Sampler:
-    """Starts harness.sampler as a separate process (CLAUDE.md rule 4)."""
+    """Starts harness.sampler as a separate process (CLAUDE.md rule 4).
+
+    Waits for the first sample on enter and lets two more periods pass on exit, so
+    every timed region inside the block has a sample on both sides (harness.validity)."""
 
     def __init__(self, out: str, hz: float):
+        self.out, self.period = out, 1.0 / hz
         self.cmd = [sys.executable, "-m", "harness.sampler",
                     "--pid", str(os.getpid()), "--out", out, "--hz", str(hz)]
 
     def __enter__(self):
         self.proc = subprocess.Popen(self.cmd, cwd=REPO_ROOT)
+        deadline = time.monotonic() + 10
+        while not self._has_sample():
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"sampler did not start (exit code {self.proc.poll()})")
+            time.sleep(0.05)
         return self
 
+    def _has_sample(self) -> bool:
+        try:
+            with open(self.out) as f:
+                return sum(1 for _ in f) >= 2  # header + one row
+        except FileNotFoundError:
+            return False
+
     def __exit__(self, *exc):
+        time.sleep(2 * self.period)
         self.proc.send_signal(signal.SIGTERM)
         try:
             self.proc.wait(timeout=5)

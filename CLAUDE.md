@@ -29,5 +29,6 @@
    (chunk size, warmup count, timing points), say so explicitly.
 
 ## Layout
-harness/  (runner, sampler, meta)   bench/  (phase scripts)
-analysis/ (plots)                   results/ (gitignored)
+harness/  (runner, sampler, meta, preflight, validity)   bench/  (phase scripts)
+scripts/  (preflight.sh)   tests/  (self-tests)   analysis/ (plots)   results/ (gitignored)
+Analysis reads runs_validated.csv and uses only run_class == formal, validity == valid.

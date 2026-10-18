@@ -5,13 +5,11 @@ import subprocess
 import sys
 from datetime import datetime
 from importlib.metadata import version
-from pathlib import Path
 
 import mlx.core as mx
 
 from harness.kvio import PAGE_SIZE
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
+from harness.preflight import REPO_ROOT
 
 
 def _cmd(args) -> str:
@@ -40,3 +38,12 @@ def collect(args: dict, **extra) -> dict:
         "low_power_mode": _cmd(["pmset", "-g"]).count("lowpowermode 1") > 0,
         **extra,
     }
+
+
+def end_state() -> dict:
+    """System state after the run (thermal can change during it)."""
+    from harness import vmstat
+    return {"timestamp": datetime.now().isoformat(timespec="seconds"),
+            "pmset_therm": _cmd(["pmset", "-g", "therm"]), "power_source": vmstat.power_source(),
+            "pressure_level": vmstat.pressure_level(), "swap": vmstat.swap_usage(),
+            "vm": vmstat.vm_stats()}

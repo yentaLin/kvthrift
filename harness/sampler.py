@@ -4,29 +4,23 @@
 
 Stops on SIGTERM/SIGINT or when PID exits. t_ns is perf_counter_ns (system-wide on
 macOS), comparable with runs.csv timestamps.
+
+Swap columns are the Mach swapins/swapouts page counters (harness.vmstat), not
+psutil's sin/sout, which on macOS are file pageins/pageouts.
 """
 
 import argparse
 import csv
-import ctypes
 import signal
 import time
 
 import psutil
 
-_libc = ctypes.CDLL(None)
+from harness import vmstat
 
-
-def _sysctl_int(name: str) -> int:
-    val = ctypes.c_int(0)
-    size = ctypes.c_size_t(ctypes.sizeof(val))
-    if _libc.sysctlbyname(name.encode(), ctypes.byref(val), ctypes.byref(size), None, 0):
-        return -1
-    return val.value
-
-
-FIELDS = ["t_ns", "pid_rss", "vm_available", "vm_used", "vm_wired",
-          "swap_used", "swap_sin", "swap_sout", "pressure_level", "cpu_pct"]
+FIELDS = ["t_ns", "pid_rss", "vm_available", "vm_used", "wired_pages", "compressor_pages",
+          "swap_used", "swapins", "swapouts", "pageins", "decompressions",
+          "pressure_level", "memorystatus_level", "on_ac", "cpu_pct"]
 
 
 def main():
@@ -51,6 +45,7 @@ def main():
     with open(args.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
+        f.flush()
         while not stop:
             t = time.perf_counter_ns()
             try:
@@ -58,13 +53,16 @@ def main():
             except psutil.NoSuchProcess:
                 break
             vm = psutil.virtual_memory()
-            sw = psutil.swap_memory()
+            st = vmstat.vm_stats()
             w.writerow({
                 "t_ns": t, "pid_rss": rss, "vm_available": vm.available, "vm_used": vm.used,
-                "vm_wired": getattr(vm, "wired", -1),
-                "swap_used": sw.used, "swap_sin": sw.sin, "swap_sout": sw.sout,
-                "pressure_level": _sysctl_int("kern.memorystatus_vm_pressure_level"),
-                "cpu_pct": psutil.cpu_percent(None),
+                "wired_pages": st["wire_count"], "compressor_pages": st["compressor_page_count"],
+                "swap_used": vmstat.swap_usage()["used"], "swapins": st["swapins"],
+                "swapouts": st["swapouts"], "pageins": st["pageins"],
+                "decompressions": st["decompressions"],
+                "pressure_level": vmstat.pressure_level(),
+                "memorystatus_level": vmstat.sysctl_int("kern.memorystatus_level"),
+                "on_ac": vmstat.on_ac(), "cpu_pct": psutil.cpu_percent(None),
             })
             f.flush()
             time.sleep(max(0.0, period - (time.perf_counter_ns() - t) / 1e9))

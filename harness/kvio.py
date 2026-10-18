@@ -15,7 +15,7 @@ import time
 import mlx.core as mx
 from mlx.utils import tree_flatten
 
-PURGE_CMD = ["sudo", "-n", "/usr/sbin/purge"]
+from harness.preflight import PURGE_CMD, purge_available  # noqa: F401 (re-export)
 
 
 class WriteBudgetExceeded(RuntimeError):
@@ -111,14 +111,9 @@ def resident_fraction(path: str) -> float:
 
 # --- purge ---------------------------------------------------------------------
 
-def purge_available() -> bool:
-    """True if passwordless sudo is configured for purge (sudo -n -l never prompts)."""
-    r = subprocess.run(["sudo", "-n", "-l", "/usr/sbin/purge"], capture_output=True)
-    return r.returncode == 0
-
-
-def purge() -> float:
-    """Drop the unified buffer cache. Returns wall time in ms."""
+def purge() -> tuple[int, float]:
+    """Drop the unified buffer cache (cold-run preparation only).
+    Returns (exit code, wall time in ms); a failure is recorded, not raised."""
     t0 = time.perf_counter_ns()
-    subprocess.run(PURGE_CMD, check=True, capture_output=True)
-    return (time.perf_counter_ns() - t0) / 1e6
+    rc = subprocess.run(PURGE_CMD, capture_output=True).returncode
+    return rc, (time.perf_counter_ns() - t0) / 1e6
