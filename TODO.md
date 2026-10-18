@@ -23,17 +23,30 @@
       (forced: stale swap 4.9 GiB; pressure 1, AC). 23 valid / 1 invalid (swapin=4).
       Purge rc 0 and cold residency 0 on every cold row; (a)(b)(c) passed. Plumbing OK.
 - [ ] Open from smoke: cold-restore *decode* step is ~+15-20 ms vs warm/recompute
-      (35-47 vs 17-20 ms), also in a cold rep with 0 pageins. Diagnose before Phase 1
-      (second decode step; does mx.load mmap the KV file? GPU idle during purge?).
+      (35-47 vs 17-20 ms), also in a cold rep with 0 pageins. Diagnose before Phase 1.
       Decides whether the first-decode penalty is charged to t_restore_cold.
+  - [x] bench/diag_cold_decode.py (recompute / warm / cold / warm_idle; load, kv_eval,
+        decode1, decode2, e2e to first host token; process faults per phase; lsof probe).
+  - [x] Non-cold run results/20261018_184910_diag_cold_decode_FORCED (9/9 valid):
+        MLX does not mmap the KV file (lsof: fd open while lazy, nothing held after
+        eval) -> decode cannot read the KV file. warm decode1 16.6 ms, warm_idle (600 ms
+        sleep) 19.2-20.8 ms (+~3 ms), decode2 14.0-14.9 ms in every mode (penalty is
+        first-step only). Recompute decode1 20.0-21.5 ms (+~4 ms vs warm), unexplained.
+  - [ ] Cold diagnostic (user-launched): does cold decode1 exceed warm_idle with
+        idle matched to that rep's purge_ms?
+- [ ] Phase 1 caveat: for N not a multiple of KVCache.step (256), a prefilled cache is
+      padded but a restored one is exactly N, so decode1 after restore does an extra
+      concatenate (copy) that recompute does not. Matters for N=16, 64 in the grid.
+- [ ] Use e2e_first_token_ms (t0 -> first new token on host) as the cost-model metric
+      alongside kv_ready_ms, since decode1 differs by mode.
 - [ ] Open from smoke: cold kv_ready has a large fixed cost (~17 ms at N=256 vs ~25 ms
       at N=1024); load_returned_ms cold 4.5-8 ms vs warm 0.2-0.5 ms. Raw pread baseline
       should separate SSD latency from safetensors/MLX overhead.
 - [ ] Interference not covered by the swap-in rule: system-wide pageins (up to 34k
       pages) and decompressions inside timed windows (compressor held ~2.9 GiB). Add
       per-process counters (getrusage ru_majflt / task_info) to tell self from others.
-- [ ] HF_HUB_OFFLINE=1 works (no Hub fetch in the smoke); record it and other env vars
-      in meta.json, or set it in load_model.
+- [x] meta.json records an explicit env allowlist (HF_HUB_OFFLINE, HF caches, MLX_* names
+      read by libmlx 0.32.1, ...); never the whole environment.
 - [ ] Thermal state is recorded only at start (meta) and end (summary.json end_state).
 
 ## Dependencies (tracked; block only their phase)

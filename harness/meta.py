@@ -1,5 +1,6 @@
 """Collect run metadata for meta.json."""
 
+import os
 import platform
 import subprocess
 import sys
@@ -10,6 +11,22 @@ import mlx.core as mx
 
 from harness.kvio import PAGE_SIZE
 from harness.preflight import REPO_ROOT
+
+
+# Explicit allowlist: only these are recorded, never the whole environment.
+# MLX_* names are the ones libmlx 0.32.1 reads (strings libmlx.dylib).
+ENV_ALLOWLIST = [
+    "HF_HUB_OFFLINE", "HF_HOME", "HF_HUB_CACHE", "TRANSFORMERS_OFFLINE",
+    "TOKENIZERS_PARALLELISM", "OMP_NUM_THREADS", "PYTHONHASHSEED", "TMPDIR",
+    "MLX_DISABLE_COMPILE", "MLX_MAX_MB_PER_BUFFER", "MLX_MAX_OPS_PER_BUFFER",
+    "MLX_METAL_FAST_SYNCH", "MLX_RESIDENCY_SET_MAX_PCT", "MLX_SDPA_BLOCKS",
+    "MLX_BFS_MAX_WIDTH", "MLX_CONV_UNFOLD_TILE_ROWS",
+]
+
+
+def env_allowlisted() -> dict:
+    """Allowlisted variables; unset ones are recorded as None."""
+    return {k: os.environ.get(k) for k in ENV_ALLOWLIST}
 
 
 def _cmd(args) -> str:
@@ -36,6 +53,7 @@ def collect(args: dict, **extra) -> dict:
         "pmset_batt": _cmd(["pmset", "-g", "batt"]),
         "pmset_therm": _cmd(["pmset", "-g", "therm"]),
         "low_power_mode": _cmd(["pmset", "-g"]).count("lowpowermode 1") > 0,
+        "env": env_allowlisted(),
         **extra,
     }
 

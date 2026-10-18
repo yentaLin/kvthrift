@@ -7,6 +7,7 @@ swapins/swapouts, read here with host_statistics64 (same numbers as `vm_stat`).
 """
 
 import ctypes
+import resource
 
 _u32, _u64 = ctypes.c_uint32, ctypes.c_uint64
 _libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
@@ -100,3 +101,10 @@ def on_ac() -> int:
     """1 on AC, 0 on battery, -1 unknown."""
     src = power_source()
     return 1 if src == "AC Power" else 0 if src == "Battery Power" else -1
+
+
+def proc_faults() -> tuple[int, int]:
+    """(minor, major) page faults of this process (getrusage). Diagnostic only: read()
+    into a user buffer causes no fault, so 0 major faults does not mean 0 file I/O."""
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    return ru.ru_minflt, ru.ru_majflt
