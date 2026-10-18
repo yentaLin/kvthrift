@@ -1,7 +1,7 @@
 [project]
 name = "kv-profiling"
 version = "0.1.0"
-description = "Add your description here"
+description = "KV cache profiling harness for vllm-metal (D1 measurement study)"
 readme = "README.md"
 authors = [
     { name = "yentaLin", email = "linyanda7@gmail.com" }
@@ -16,12 +16,10 @@ dependencies = [
     "vllm-metal",
 ]
 
-[project.scripts]
-kv-profiling = "kv_profiling:main"
-
-[build-system]
-requires = ["uv_build>=0.12.17,<0.13.0"]
-build-backend = "uv_build"
+[tool.uv]
+# Not an installable package: run scripts from the repo root with
+#   uv run python -m bench.<script>
+package = false
 
 [tool.uv.sources]
 vllm-metal = { path = "../vllm-metal", editable = true }

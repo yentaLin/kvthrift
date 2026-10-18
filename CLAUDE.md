@@ -13,8 +13,9 @@
 - Expected KV bytes/token (fp16): 3B=112 KiB, 8B=128 KiB, Qwen7B=56 KiB.
 
 ## Hard rules
-1. NEVER run sudo. If a step needs sudo (purge, fs_usage, sysctl -w), print the exact
-   command and ask me to run it.
+1. NEVER run sudo yourself. Scripts that I launch may call `sudo -n /usr/sbin/purge`
+   (passwordless via /etc/sudoers.d/kvbench). For anything else needing sudo, print the
+   exact command and ask me to run it.
 2. NEVER run an experiment longer than 2 minutes. Write the script, give me the launch
    command, and I run it myself.
 3. SSD protection: every script that writes KV files must accept --max-write-gb
