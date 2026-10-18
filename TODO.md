@@ -19,10 +19,21 @@
 ## Before formal Phase 1 measurements
 - [ ] Clean baseline: swap used < 500 MiB and pressure == 1 (2026-10-18: 6.6 GiB swap,
       pressure 2; likely needs a reboot).
-- [ ] Run a 1B smoke with cold modes (user-launched; needs sudo -n purge) and review
-      runs_validated.csv.
-- [ ] harness/model.load_model calls snapshot_download, which may contact the Hub;
-      consider HF_HUB_OFFLINE=1 so a run never downloads or changes revision mid-study.
+- [x] 1B smoke with cold modes: results/20261018_173243_smoke_1b_cold_FORCED
+      (forced: stale swap 4.9 GiB; pressure 1, AC). 23 valid / 1 invalid (swapin=4).
+      Purge rc 0 and cold residency 0 on every cold row; (a)(b)(c) passed. Plumbing OK.
+- [ ] Open from smoke: cold-restore *decode* step is ~+15-20 ms vs warm/recompute
+      (35-47 vs 17-20 ms), also in a cold rep with 0 pageins. Diagnose before Phase 1
+      (second decode step; does mx.load mmap the KV file? GPU idle during purge?).
+      Decides whether the first-decode penalty is charged to t_restore_cold.
+- [ ] Open from smoke: cold kv_ready has a large fixed cost (~17 ms at N=256 vs ~25 ms
+      at N=1024); load_returned_ms cold 4.5-8 ms vs warm 0.2-0.5 ms. Raw pread baseline
+      should separate SSD latency from safetensors/MLX overhead.
+- [ ] Interference not covered by the swap-in rule: system-wide pageins (up to 34k
+      pages) and decompressions inside timed windows (compressor held ~2.9 GiB). Add
+      per-process counters (getrusage ru_majflt / task_info) to tell self from others.
+- [ ] HF_HUB_OFFLINE=1 works (no Hub fetch in the smoke); record it and other env vars
+      in meta.json, or set it in load_model.
 - [ ] Thermal state is recorded only at start (meta) and end (summary.json end_state).
 
 ## Dependencies (tracked; block only their phase)
