@@ -31,4 +31,7 @@
 ## Layout
 harness/  (runner, sampler, meta, preflight, validity)   bench/  (phase scripts)
 scripts/  (preflight.sh)   tests/  (self-tests)   analysis/ (plots)   results/ (gitignored)
-Analysis reads runs_validated.csv and uses only run_class == formal, validity == valid.
+Analysis reads runs_validated.csv and uses only run_class == formal, validity == valid
+(forced runs may be reported only when labelled EXPLORATORY).
+After every run: `uv run python -m analysis.report results/<run_dir>`.
+Methodology: docs/D1_methodology.md (keep in sync with harness/measure.py).

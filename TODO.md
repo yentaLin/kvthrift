@@ -61,7 +61,15 @@
 - [x] Sampler now starts before the model load (meta.model_load_window_ns) and logs
       pid_footprint (phys_footprint: includes Metal buffers; pid_rss does not),
       pid_pageins, pid_diskio_read. Timed path unchanged.
-- [ ] Pilot 2: same command, name pilot_8b_16bit_exploratory_r2.
+- [ ] Pilot 2 ran: results/20261019_150428_pilot_8b_16bit_exploratory_r2_FORCED
+      (report + figures generated; first run with pid_footprint and sampled model load).
+      Not yet analyzed.
+- [x] docs/D1_methodology.md (Traditional Chinese): scope, setup, modes, timing
+      boundaries, order, preflight/validity/prep_ok/run_class, counters, global purge,
+      limitations.
+- [x] analysis/report.py: `uv run python -m analysis.report results/<run_dir>` writes
+      report.md + figures/{A_e2e_first_token,B_memory_timeseries,C_validity_counts}.png.
+      Standard analysis step after every run. Rejects pre-7422d3f schemas.
 - [ ] Decision needed (methodology, affects comparability): prefill computes lm_head
       logits for all N positions and the `last` slice keeps the (1, N, vocab) buffer
       alive through decode1/decode2 in recompute rows (~263 MB fp16 at N=1024 for 8B;
