@@ -10,6 +10,12 @@ from mlx_lm import load
 KV_DTYPE_BYTES = 2  # CLAUDE.md: expected KV bytes/token are for fp16
 
 
+def load_config(repo: str) -> dict:
+    """config.json only (no weights), so run setup can happen before the model loads."""
+    return json.loads((Path(snapshot_download(repo, allow_patterns=["config.json"]))
+                       / "config.json").read_text())
+
+
 def load_model(repo: str):
     """Return (model, tokenizer, config dict, local snapshot path)."""
     path = Path(snapshot_download(repo))

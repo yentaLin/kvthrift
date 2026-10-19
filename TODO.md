@@ -48,7 +48,29 @@
       breakdown, per-phase process faults, condition labels, prep_ok (warm residency 1.0,
       cold residency 0 + purge rc 0). Summaries: median/p90 of per-row values.
       Verified non-cold: results/*_phase1_timing_check_FORCED (rows invalid: pressure 2).
-- [ ] Pilot: one final model (Llama-3.1-8B-Instruct-4bit), FP16 KV, N 256 1024, 3 reps.
+- [x] Pilot 1: results/20261019_144324_pilot_8b_16bit_exploratory_FORCED (forced:
+      swap 6.2 GiB, pressure 2 at preflight). Llama-3.1-8B-Instruct-4bit @ 90215b22,
+      KV float16, 128 KiB/token. 10 valid / 14 invalid: all 12 recompute rows invalid
+      (swap-ins in 2.2-8.2 s windows), 2/12 restore rows invalid (0.16-0.24 s windows).
+      Validity differences reflect window length x background swap-in rate
+      (82-288 pages/s system-wide, also outside our windows); not a speed result.
+      Swap grew ~6.0 -> 8.8 GiB before the sampler started (model load) and +1.16 GiB
+      swapouts during the reference pass (pressure 4); none during timed rows except
+      the last. mlx_peak constant across reps (no growth). Verdict: insufficient
+      environmental headroom; no harness retention found.
+- [x] Sampler now starts before the model load (meta.model_load_window_ns) and logs
+      pid_footprint (phys_footprint: includes Metal buffers; pid_rss does not),
+      pid_pageins, pid_diskio_read. Timed path unchanged.
+- [ ] Pilot 2: same command, name pilot_8b_16bit_exploratory_r2.
+- [ ] Decision needed (methodology, affects comparability): prefill computes lm_head
+      logits for all N positions and the `last` slice keeps the (1, N, vocab) buffer
+      alive through decode1/decode2 in recompute rows (~263 MB fp16 at N=1024 for 8B;
+      freed at row end by clear_cache). Restricting to last-token logits would cut
+      recompute cost by an estimated ~6-7% of prefill FLOPs at N=1024 (not measured).
+      Unchanged until decided.
+- [ ] Recompute windows (2-8 s; ~60+ s at N=8192) will rarely be swap-in-free while
+      other apps hold multi-GB compressed/swapped memory. Needs headroom (quit apps /
+      reboot), not a rule change.
 - [ ] Open from smoke: cold kv_ready has a large fixed cost (~17 ms at N=256 vs ~25 ms
       at N=1024); load_returned_ms cold 4.5-8 ms vs warm 0.2-0.5 ms. Raw pread baseline
       should separate SSD latency from safetensors/MLX overhead.

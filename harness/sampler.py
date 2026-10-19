@@ -7,6 +7,8 @@ macOS), comparable with runs.csv timestamps.
 
 Swap columns are the Mach swapins/swapouts page counters (harness.vmstat), not
 psutil's sin/sout, which on macOS are file pageins/pageouts.
+pid_rss excludes MLX/Metal buffers; pid_footprint (proc_pid_rusage phys_footprint)
+includes them. pid_pageins / pid_diskio_read are per-process cumulative counters.
 """
 
 import argparse
@@ -18,7 +20,8 @@ import psutil
 
 from harness import vmstat
 
-FIELDS = ["t_ns", "pid_rss", "vm_available", "vm_used", "wired_pages", "compressor_pages",
+FIELDS = ["t_ns", "pid_rss", "pid_footprint", "pid_pageins", "pid_diskio_read",
+          "vm_available", "vm_used", "wired_pages", "compressor_pages",
           "swap_used", "swapins", "swapouts", "pageins", "decompressions",
           "pressure_level", "memorystatus_level", "on_ac", "cpu_pct"]
 
@@ -52,10 +55,13 @@ def main():
                 rss = proc.memory_info().rss
             except psutil.NoSuchProcess:
                 break
+            pr = vmstat.proc_rusage(args.pid) or {}
             vm = psutil.virtual_memory()
             st = vmstat.vm_stats()
             w.writerow({
-                "t_ns": t, "pid_rss": rss, "vm_available": vm.available, "vm_used": vm.used,
+                "t_ns": t, "pid_rss": rss, "pid_footprint": pr.get("phys_footprint", -1),
+                "pid_pageins": pr.get("pageins", -1),
+                "pid_diskio_read": pr.get("diskio_bytesread", -1), "vm_available": vm.available, "vm_used": vm.used,
                 "wired_pages": st["wire_count"], "compressor_pages": st["compressor_page_count"],
                 "swap_used": vmstat.swap_usage()["used"], "swapins": st["swapins"],
                 "swapouts": st["swapouts"], "pageins": st["pageins"],

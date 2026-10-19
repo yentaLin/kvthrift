@@ -108,3 +108,29 @@ def proc_faults() -> tuple[int, int]:
     into a user buffer causes no fault, so 0 major faults does not mean 0 file I/O."""
     ru = resource.getrusage(resource.RUSAGE_SELF)
     return ru.ru_minflt, ru.ru_majflt
+
+
+class _RusageInfoV2(ctypes.Structure):
+    """struct rusage_info_v2 from <sys/resource.h>."""
+    _fields_ = [("uuid", ctypes.c_uint8 * 16), ("user_time", _u64), ("system_time", _u64),
+                ("pkg_idle_wkups", _u64), ("interrupt_wkups", _u64), ("pageins", _u64),
+                ("wired_size", _u64), ("resident_size", _u64), ("phys_footprint", _u64),
+                ("proc_start_abstime", _u64), ("proc_exit_abstime", _u64),
+                ("child_user_time", _u64), ("child_system_time", _u64),
+                ("child_pkg_idle_wkups", _u64), ("child_interrupt_wkups", _u64),
+                ("child_pageins", _u64), ("child_elapsed_abstime", _u64),
+                ("diskio_bytesread", _u64), ("diskio_byteswritten", _u64)]
+
+
+_RUSAGE_INFO_V2 = 2
+_libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+
+def proc_rusage(pid: int) -> dict | None:
+    """Per-process phys_footprint (includes Metal/GPU allocations, unlike RSS),
+    resident size, pageins and disk bytes read/written; None if unavailable."""
+    info = _RusageInfoV2()
+    if _libproc.proc_pid_rusage(pid, _RUSAGE_INFO_V2, ctypes.byref(info)) != 0:
+        return None
+    return {k: getattr(info, k) for k in ("phys_footprint", "resident_size", "pageins",
+                                          "diskio_bytesread", "diskio_byteswritten")}

@@ -40,9 +40,10 @@ import mlx.core as mx
 
 from harness import kvio, measure, validity
 from harness.meta import collect, end_state
-from harness.model import expected_kv_bytes_per_token, load_model
+from harness.model import expected_kv_bytes_per_token, load_config, load_model
 from harness.preflight import gate
 from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
+from harness.timing import now_ns
 
 CONDITION = {"recompute": "recompute", "warm": "warm_page_cache",
              "cold": "cold_after_global_purge",
@@ -86,7 +87,7 @@ def main():
                  f"  sudo visudo -f /etc/sudoers.d/kvbench   # line: {user} ALL=(root) NOPASSWD: /usr/sbin/purge")
     run_class = pre["run_class"]
 
-    model, _, config, snapshot = load_model(args.model)
+    config = load_config(args.model)
     bpt_expected = expected_kv_bytes_per_token(config)
     est = {n: n * bpt_expected + (1 << 20) for n in args.n}
     budget = kvio.WriteBudget(args.max_write_gb)
@@ -100,11 +101,12 @@ def main():
     refs = {}
     meta_extra = {
         "run_class": run_class, "preflight": pre,
-        "model": args.model, "snapshot": str(snapshot),
+        "model": args.model,
         "config": {k: config.get(k) for k in ("num_hidden_layers", "num_key_value_heads",
                                                "num_attention_heads", "hidden_size", "head_dim",
                                                "torch_dtype", "vocab_size", "quantization")},
         "kv_bytes_per_token_expected": bpt_expected,
+        "sampler_covers_model_load": True,
         "prefill_step": args.prefill_step, "warmup": args.warmup, "reps": args.reps,
         "modes_order_per_rep": modes, "conditions": {m: CONDITION[m] for m in modes},
         "purge_cmd": kvio.PURGE_CMD if do_cold else None,
@@ -113,6 +115,11 @@ def main():
 
     with kvio.KVTempDir() as tmp, Sampler(run.file("samples.csv"), args.sampler_hz):
         meta_extra["kv_tmp_dir"] = tmp
+        # Sampler is already running, so swap/pressure during the model load is observed.
+        t_load0 = now_ns()
+        model, _, config, snapshot = load_model(args.model)
+        meta_extra["model_load_window_ns"] = [t_load0, now_ns()]
+        meta_extra["snapshot"] = str(snapshot)
         try:
             # Reference pass per N: assertion (a), fixed continuation, write KV file once.
             mx.random.seed(args.seed)
