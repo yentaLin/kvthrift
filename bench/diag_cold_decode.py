@@ -11,22 +11,9 @@ Modes per rep, interleaved in this order (warm_idle last so it can match the pur
   warm_idle   warming read, then sleep for this rep's cold purge_ms (or --idle-ms with
               --no-cold), restore. Isolates "device idle for purge-length" from "purge".
 
-Every mode runs the same continuation from the same state: a cache holding the N prompt
-tokens, then decode1 feeds tok1 (the reference next token) and decode2 feeds tok2 (the
-reference token after tok1). tok1/tok2 are fixed from the reference pass, not from this
-row's output, so inputs are identical across modes; logits are checked bitwise.
-
-Timing points (perf_counter_ns; each after mx.eval + mx.synchronize unless noted):
-  t0        start; cache/MLX buffer cache already reset
-  t_ret     restore only: load_prompt_cache returned (no sync: mx.load is lazy)
-  t_kv      all K/V arrays materialized (explicit eval, inside the restore cost)
-  t_tok1    decode1 logits + argmax evaluated and the token read to host (.item())
-  t_tok2    same for decode2
-Derived: load_returned_ms = t_ret-t0, kv_eval_ms = t_kv-t_ret, kv_ready_ms = t_kv-t0,
-decode1_ms = t_tok1-t_kv, decode2_ms = t_tok2-t_tok1, e2e_first_token_ms = t_tok1-t0.
-Process (minor, major) faults are read right after each timing point (~0.4 us each),
-as diagnostic evidence only. resident_after (untimed, after t_tok2) shows whether the
-read went through the page cache.
+Timing, continuation inputs and fault counters: harness.measure (shared with Phase 1).
+resident_after (untimed, after t_tok2) shows whether the read went through the
+page cache.
 
 A one-time probe (untimed) runs lsof on this process while a restored cache is lazy
 and after it is evaluated, to see whether MLX holds the KV file open or mmapped.
@@ -40,23 +27,18 @@ import sys
 import time
 
 import mlx.core as mx
-from mlx_lm.models.cache import load_prompt_cache, make_prompt_cache
+from mlx_lm.models.cache import load_prompt_cache
 
-from bench.phase1_recompute_vs_restore import _reset_mlx_memory, prefill
-from harness import kvio, validity, vmstat
+from harness import kvio, measure, validity
 from harness.meta import collect, end_state
-from harness.model import cache_state_bytes, expected_kv_bytes_per_token, load_model
+from harness.model import expected_kv_bytes_per_token, load_model
 from harness.preflight import gate
 from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
-from harness.timing import ms, now_ns, sync
 
-PHASES = ["load", "kv_eval", "decode1", "decode2"]
-FIELDS = (["n", "rep", "mode", "t0_ns", "t_end_ns", "idle_ms", "load_returned_ms",
-           "kv_eval_ms", "kv_ready_ms", "decode1_ms", "decode2_ms", "e2e_first_token_ms",
+FIELDS = (["n", "rep", "mode", "t0_ns", "t_end_ns", "idle_ms", *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
-           "logits1_match", "logits2_match", "kv_bytes", "mlx_cache_bytes_before"]
-          + [f"{p}_{k}flt" for p in PHASES for k in ("min", "maj")]
-          + validity.BOUNDARY_FIELDS)
+           "logits1_match", "logits2_match", "mlx_peak_bytes", "mlx_cache_bytes_before",
+           *measure.FAULT_FIELDS, *validity.BOUNDARY_FIELDS])
 SUMMARY_COLS = ["load_returned_ms", "kv_eval_ms", "kv_ready_ms", "decode1_ms", "decode2_ms",
                 "e2e_first_token_ms", "kv_eval_majflt", "decode1_majflt", "decode1_minflt"]
 
@@ -77,67 +59,6 @@ def parse_args():
     ap.add_argument("--name", default="diag_cold_decode")
     ap.add_argument("--force", action="store_true")
     return ap.parse_args()
-
-
-def _fault_fields(marks: list[tuple[int, int]]) -> dict:
-    out = {}
-    for p, (a, b) in zip(PHASES, zip(marks, marks[1:])):
-        if a is None or b is None:
-            continue
-        out[f"{p}_minflt"], out[f"{p}_majflt"] = b[0] - a[0], b[1] - a[1]
-    return out
-
-
-def _decode(model, cache, tok):
-    """One decode step; returns (logits, timestamp after the new token is on the host)."""
-    logits = model(tok, cache=cache)
-    y = mx.argmax(logits[:, -1, :], axis=-1)
-    sync(logits, y)
-    y.item()
-    return logits, now_ns()
-
-
-def timed(model, mode, r, step):
-    cache_before = _reset_mlx_memory()
-    if mode == "recompute":
-        cache = make_prompt_cache(model)
-    sync()
-    b0 = validity.snap()
-    t0 = sync()
-    f0 = vmstat.proc_faults()
-    if mode == "recompute":
-        last = prefill(model, r["tokens"], step, cache)
-        t_ret, f_ret = None, None
-        t_kv = sync(last, [c.state for c in cache])
-    else:
-        cache = load_prompt_cache(r["path"])
-        t_ret = now_ns()
-        f_ret = vmstat.proc_faults()
-        t_kv = sync([c.state for c in cache])
-    f_kv = vmstat.proc_faults()
-    logits1, t_tok1 = _decode(model, cache, r["tok1"])
-    f_1 = vmstat.proc_faults()
-    logits2, t_tok2 = _decode(model, cache, r["tok2"])
-    f_2 = vmstat.proc_faults()
-    b1 = validity.snap()
-    marks = [f0, f_ret, f_kv, f_1, f_2] if t_ret else [f0, f0, f_kv, f_1, f_2]
-    row = {"t0_ns": t0, "t_end_ns": t_tok2, **validity.boundary_fields(b0, b1),
-           "load_returned_ms": ms(t0, t_ret) if t_ret else None,
-           "kv_eval_ms": ms(t_ret, t_kv) if t_ret else None,
-           "kv_ready_ms": ms(t0, t_kv), "decode1_ms": ms(t_kv, t_tok1),
-           "decode2_ms": ms(t_tok1, t_tok2), "e2e_first_token_ms": ms(t0, t_tok1),
-           "kv_bytes": None, "mlx_cache_bytes_before": cache_before, **_fault_fields(marks)}
-    if mode == "recompute":  # the load phase does not exist; fold prefill into kv_eval
-        row.pop("load_minflt", None), row.pop("load_majflt", None)
-    row["logits1_match"] = mx.array_equal(logits1, r["logits1"]).item()
-    row["logits2_match"] = mx.array_equal(logits2, r["logits2"]).item()
-    return row
-
-
-def _warm_read(path):
-    c = load_prompt_cache(path)
-    mx.eval([x.state for x in c])
-    del c
 
 
 def lsof_entries(path: str) -> list[str]:
@@ -195,21 +116,11 @@ def main():
             mx.random.seed(args.seed)
             for n in args.n:
                 tokens = mx.random.randint(0, config["vocab_size"], (1, n))
-                cache = make_prompt_cache(model)
-                last = prefill(model, tokens, args.prefill_step, cache)
-                mx.eval(last, [c.state for c in cache])
-                assert cache_state_bytes(cache) == n * bpt, "(a) KV bytes/token mismatch"
-                tok1 = mx.argmax(last, axis=-1, keepdims=True)
-                path = os.path.join(tmp, f"kv_n{n}.safetensors")
-                fbytes = kvio.save_cache_uncached(path, cache, budget, n * bpt + (1 << 20))
-                logits1 = model(tok1, cache=cache)
-                tok2 = mx.argmax(logits1[:, -1, :], axis=-1, keepdims=True)
-                logits2 = model(tok2, cache=cache)
-                mx.eval(logits1, logits2, tok2)
-                refs[n] = dict(tokens=tokens, tok1=tok1, tok2=tok2, logits1=logits1,
-                               logits2=logits2, path=path, file_bytes=fbytes)
-                meta_extra.setdefault("reference", {})[n] = {"file_bytes": fbytes}
-                del cache, last
+                refs[n], info = measure.make_reference(model, tokens, args.prefill_step,
+                                                       measure.kv_path(tmp, n), budget,
+                                                       n * bpt + (1 << 20))
+                assert info["kv_bytes_per_token_measured"] == bpt, "(a) KV bytes/token mismatch"
+                meta_extra.setdefault("reference", {})[n] = info
             meta_extra["mapping_probe"] = probe_mapping(refs[args.n[0]]["path"])
             print("mapping probe:", meta_extra["mapping_probe"])
             run.write_json("meta.json", collect(vars(args), **meta_extra))
@@ -217,9 +128,9 @@ def main():
             for n in args.n:
                 r = refs[n]
                 for _ in range(args.warmup):
-                    timed(model, "recompute", r, args.prefill_step)
-                    _warm_read(r["path"])
-                    timed(model, "warm", r, args.prefill_step)
+                    measure.timed(model, "recompute", r, args.prefill_step)
+                    measure.warm_read(r["path"])
+                    measure.timed(model, "warm", r, args.prefill_step)
                 for rep in range(args.reps):
                     cold_purge_ms = None
                     for mode in modes:
@@ -228,13 +139,13 @@ def main():
                             row["purge_rc"], row["purge_ms"] = kvio.purge()
                             cold_purge_ms = row["purge_ms"]
                         if mode in ("warm", "warm_idle"):
-                            _warm_read(r["path"])
+                            measure.warm_read(r["path"])
                         if mode == "warm_idle":
                             row["idle_ms"] = cold_purge_ms if cold_purge_ms else args.idle_ms
                             time.sleep(row["idle_ms"] / 1e3)
                         if mode != "recompute":
                             row["resident_before"] = kvio.resident_fraction(r["path"])
-                        row.update(timed(model, mode, r, args.prefill_step))
+                        row.update(measure.timed(model, mode, r, args.prefill_step))
                         if mode != "recompute":
                             row["resident_after"] = kvio.resident_fraction(r["path"])
                         row["prep_ok"] = {"recompute": True,

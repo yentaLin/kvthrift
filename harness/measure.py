@@ -1,0 +1,147 @@
+"""Timed recompute / restore with a fixed continuation. Shared by bench/phase1_* and
+bench/diag_cold_decode (verified there, results/20261018_193546_diag_cold_decode_FORCED).
+
+Every mode runs the same continuation from the same state: a cache holding the N prompt
+tokens, then decode1 feeds tok1 (the reference next token) and decode2 feeds tok2 (the
+reference token after tok1). tok1/tok2 come from the reference pass, not from the row's
+own output, so inputs and endpoints are identical across modes; logits are compared
+bitwise against the reference.
+
+Timing points (perf_counter_ns; each after mx.eval + mx.synchronize unless noted):
+  t0        start; MLX buffer cache already cleared
+  t_ret     restore only: load_prompt_cache returned (no sync: mx.load is lazy)
+  t_kv      all K/V arrays materialized (explicit eval, part of the restore cost)
+  t_tok1    decode1 logits + argmax evaluated and the token read to host (.item())
+  t_tok2    same for decode2
+Per-row metrics: load_returned_ms = t_ret-t0, kv_eval_ms = t_kv-t_ret,
+kv_ready_ms = t_kv-t0, decode1_ms = t_tok1-t_kv, decode2_ms = t_tok2-t_tok1,
+e2e_first_token_ms = t_tok1-t0. Summaries take statistics of these per-row values,
+never sums of component medians.
+
+Process (minor, major) faults are read right after each timing point (~0.4 us each);
+diagnostic evidence only, not attributed to particular files.
+"""
+
+import os
+
+import mlx.core as mx
+from mlx_lm.models.cache import load_prompt_cache, make_prompt_cache
+
+from harness import kvio, validity, vmstat
+from harness.model import cache_dtype, cache_state_bytes
+from harness.timing import ms, now_ns, sync
+
+PHASES = ["load", "kv_eval", "decode1", "decode2"]
+TIMING_FIELDS = ["load_returned_ms", "kv_eval_ms", "kv_ready_ms", "decode1_ms", "decode2_ms",
+                 "e2e_first_token_ms"]
+FAULT_FIELDS = [f"{p}_{k}flt" for p in PHASES for k in ("min", "maj")]
+
+
+def reset_mlx_memory() -> int:
+    mx.clear_cache()
+    mx.reset_peak_memory()
+    return mx.get_cache_memory()
+
+
+def prefill(model, tokens, step, cache):
+    """Chunked prefill, same per-chunk eval/clear_cache as mlx_lm generate_step.
+    Returns last-position logits (lazy)."""
+    n = tokens.shape[1]
+    for i in range(0, n, step):
+        out = model(tokens[:, i:i + step], cache=cache)
+        if i + step < n:
+            mx.eval([c.state for c in cache])
+            mx.clear_cache()
+    return out[:, -1, :]
+
+
+def make_reference(model, tokens, step, path, budget, est_bytes) -> tuple[dict, dict]:
+    """Prefill once, write the KV file, and compute the fixed continuation.
+    Returns (ref for timed(), info for meta.json)."""
+    n = tokens.shape[1]
+    cache = make_prompt_cache(model)
+    last = prefill(model, tokens, step, cache)
+    mx.eval(last, [c.state for c in cache])
+    kv_bytes = cache_state_bytes(cache)
+    dtype = cache_dtype(cache)
+    tok1 = mx.argmax(last, axis=-1, keepdims=True)
+    t_w = now_ns()
+    fbytes = kvio.save_cache_uncached(path, cache, budget, est_bytes)
+    write_ms = ms(t_w, now_ns())
+    logits1 = model(tok1, cache=cache)
+    tok2 = mx.argmax(logits1[:, -1, :], axis=-1, keepdims=True)
+    logits2 = model(tok2, cache=cache)
+    mx.eval(logits1, logits2, tok2)
+    ref = dict(tokens=tokens, tok1=tok1, tok2=tok2, logits1=logits1, logits2=logits2,
+               path=path, file_bytes=fbytes)
+    info = {"kv_bytes_per_token_measured": kv_bytes / n, "kv_dtype": dtype,
+            "file_bytes": fbytes, "write_ms_nocache_fullfsync": write_ms,
+            "resident_after_write": kvio.resident_fraction(path),
+            "tok1": tok1.item(), "tok2": tok2.item()}
+    return ref, info
+
+
+def warm_read(path):
+    """Untimed read so every page of the KV file is in the page cache."""
+    c = load_prompt_cache(path)
+    mx.eval([x.state for x in c])
+    del c
+
+
+def _decode(model, cache, tok):
+    """One decode step; returns (logits, timestamp after the new token is on the host)."""
+    logits = model(tok, cache=cache)
+    y = mx.argmax(logits[:, -1, :], axis=-1)
+    sync(logits, y)
+    y.item()
+    return logits, now_ns()
+
+
+def _fault_fields(marks) -> dict:
+    out = {}
+    for p, (a, b) in zip(PHASES, zip(marks, marks[1:])):
+        out[f"{p}_minflt"], out[f"{p}_majflt"] = b[0] - a[0], b[1] - a[1]
+    return out
+
+
+def timed(model, mode: str, ref: dict, step: int) -> dict:
+    """One timed row. mode 'recompute' prefills; any other mode restores ref['path']."""
+    cache_before = reset_mlx_memory()
+    restore = mode not in ("recompute", "recompute_postpurge")
+    if not restore:
+        cache = make_prompt_cache(model)
+    sync()
+    b0 = validity.snap()
+    t0 = sync()
+    f0 = vmstat.proc_faults()
+    if restore:
+        cache = load_prompt_cache(ref["path"])
+        t_ret = now_ns()
+        f_ret = vmstat.proc_faults()
+        t_kv = sync([c.state for c in cache])
+    else:
+        last = prefill(model, ref["tokens"], step, cache)
+        t_ret, f_ret = None, f0
+        t_kv = sync(last, [c.state for c in cache])
+    f_kv = vmstat.proc_faults()
+    logits1, t_tok1 = _decode(model, cache, ref["tok1"])
+    f_1 = vmstat.proc_faults()
+    logits2, t_tok2 = _decode(model, cache, ref["tok2"])
+    f_2 = vmstat.proc_faults()
+    b1 = validity.snap()
+    row = {"t0_ns": t0, "t_end_ns": t_tok2, **validity.boundary_fields(b0, b1),
+           "load_returned_ms": ms(t0, t_ret) if restore else None,
+           "kv_eval_ms": ms(t_ret, t_kv) if restore else None,
+           "kv_ready_ms": ms(t0, t_kv), "decode1_ms": ms(t_kv, t_tok1),
+           "decode2_ms": ms(t_tok1, t_tok2), "e2e_first_token_ms": ms(t0, t_tok1),
+           "mlx_peak_bytes": mx.get_peak_memory(), "mlx_cache_bytes_before": cache_before,
+           **_fault_fields([f0, f_ret, f_kv, f_1, f_2])}
+    if not restore:  # no load phase; prefill faults are in kv_eval_*
+        row["load_minflt"] = row["load_majflt"] = None
+    row["logits1_match"] = mx.array_equal(logits1, ref["logits1"]).item()
+    row["logits2_match"] = mx.array_equal(logits2, ref["logits2"]).item()
+    return row
+
+
+def kv_path(tmp: str, n: int) -> str:
+    return os.path.join(tmp, f"kv_n{n}.safetensors")

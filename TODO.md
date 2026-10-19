@@ -32,13 +32,23 @@
         eval) -> decode cannot read the KV file. warm decode1 16.6 ms, warm_idle (600 ms
         sleep) 19.2-20.8 ms (+~3 ms), decode2 14.0-14.9 ms in every mode (penalty is
         first-step only). Recompute decode1 20.0-21.5 ms (+~4 ms vs warm), unexplained.
-  - [ ] Cold diagnostic (user-launched): does cold decode1 exceed warm_idle with
-        idle matched to that rep's purge_ms?
+  - [x] Cold diagnostic results/20261018_193546_diag_cold_decode_FORCED (12/12 valid):
+        cold decode1 30.8-34.6 ms vs warm_idle (idle = that rep's purge_ms) 20.0-22.3 ms
+        and warm 18.5 ms; decode2 13.9-14.6 ms. Process major faults in cold decode1
+        102-110 (0 in other modes). Supports a first-use penalty beyond the matched idle
+        effect. CLOSED (2026-10-18). Condition is named cold_after_global_purge.
+  - Caveats kept, not investigated: which files the decode1 major faults touch (no
+    attribution without evidence); recompute decode1 ~+2-4 ms vs warm; rep 1 of the
+    cold diagnostic had recompute 430 ms / warm decode1 27 ms while all rules passed.
 - [ ] Phase 1 caveat: for N not a multiple of KVCache.step (256), a prefilled cache is
       padded but a restored one is exactly N, so decode1 after restore does an extra
       concatenate (copy) that recompute does not. Matters for N=16, 64 in the grid.
-- [ ] Use e2e_first_token_ms (t0 -> first new token on host) as the cost-model metric
-      alongside kv_ready_ms, since decode1 differs by mode.
+- [x] Phase 1 bench uses harness.measure (shared with the diagnostic): fixed tok1/tok2
+      continuation, e2e_first_token_ms + kv_ready_ms + load/kv_eval/decode1/decode2
+      breakdown, per-phase process faults, condition labels, prep_ok (warm residency 1.0,
+      cold residency 0 + purge rc 0). Summaries: median/p90 of per-row values.
+      Verified non-cold: results/*_phase1_timing_check_FORCED (rows invalid: pressure 2).
+- [ ] Pilot: one final model (Llama-3.1-8B-Instruct-4bit), FP16 KV, N 256 1024, 3 reps.
 - [ ] Open from smoke: cold kv_ready has a large fixed cost (~17 ms at N=256 vs ~25 ms
       at N=1024); load_returned_ms cold 4.5-8 ms vs warm 0.2-0.5 ms. Raw pread baseline
       should separate SSD latency from safetensors/MLX overhead.
