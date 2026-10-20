@@ -20,7 +20,18 @@ never sums of component medians.
 
 Process (minor, major) faults are read right after each timing point (~0.4 us each);
 diagnostic evidence only, not attributed to particular files.
+
+KV cache capacity (mlx_lm KVCache, step = 256 slots): prefill allocates
+ceil(N/step)*step slots, a restored cache holds exactly N. decode1 must grow the cache
+(concatenate N slots + `step` zero slots, a copy) when capacity < N+1, i.e. always after
+a restore, but after a prefill only when N is a multiple of step. Both costs stay inside
+the timed region: prefill padding in kv_ready_ms, the decode1 expansion in decode1_ms,
+so e2e_first_token_ms includes the complete cost in every mode; a restore's
+kv_ready_ms does not include its later expansion. kv_capacity_end (read after t_tok2,
+outside timing) and decode1_expands_cache record what happened.
 """
+
+import math
 
 import os
 
@@ -35,6 +46,19 @@ PHASES = ["load", "kv_eval", "decode1", "decode2"]
 TIMING_FIELDS = ["load_returned_ms", "kv_eval_ms", "kv_ready_ms", "decode1_ms", "decode2_ms",
                  "e2e_first_token_ms"]
 FAULT_FIELDS = [f"{p}_{k}flt" for p in PHASES for k in ("min", "maj")]
+CACHE_FIELDS = ["kv_capacity_ready", "kv_capacity_end", "decode1_expands_cache"]
+
+
+def cache_capacity_fields(cache, n: int, restore: bool) -> dict:
+    """Capacity before decode1 (derived from the KVCache rule, see module docstring) and
+    after decode2 (measured). Lets the bench check the derivation row by row."""
+    step = getattr(type(cache[0]), "step", None)
+    keys = getattr(cache[0], "keys", None)
+    if step is None or keys is None or not hasattr(keys, "shape"):
+        return {"kv_capacity_ready": None, "kv_capacity_end": None, "decode1_expands_cache": None}
+    ready = n if restore else math.ceil(n / step) * step
+    return {"kv_capacity_ready": ready, "kv_capacity_end": keys.shape[2],
+            "decode1_expands_cache": ready < n + 1}
 
 
 def reset_mlx_memory() -> int:
@@ -140,6 +164,7 @@ def timed(model, mode: str, ref: dict, step: int) -> dict:
         row["load_minflt"] = row["load_majflt"] = None
     row["logits1_match"] = mx.array_equal(logits1, ref["logits1"]).item()
     row["logits2_match"] = mx.array_equal(logits2, ref["logits2"]).item()
+    row.update(cache_capacity_fields(cache, ref["tokens"].shape[1], restore))
     return row
 
 

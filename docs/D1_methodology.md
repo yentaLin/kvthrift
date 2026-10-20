@@ -13,15 +13,17 @@ D1 要回答三個假設與三個可行性問題，並產出 D3–D5 所需的 c
 | 編號 | 問題 | 目前狀態 |
 |---|---|---|
 | H1 | Wired 的 LLM 記憶體是否把其他 app 推入 compression 與 swap | 未開始（Phase 2） |
-| H2 | 在本機上，從 SSD restore 長 prefix 是否比 recompute 快；何處（若有）recompute 較快；memory pressure 如何改變結果 | **進行中**：僅 contiguous mlx_lm cache、FP16 KV、8B 探索性 pilot |
+| H2 | 在本機上，從 SSD restore 長 prefix 是否比 recompute 快；何處（若有）recompute 較快；memory pressure 如何改變結果 | **進行中**：contiguous mlx_lm cache、FP16 KV、8B；formal pilot r3 完成，N = 16…2048 cost-model sweep 待執行 |
 | H3 | 對話重用是否偏斜，write admission control 能否省 SSD 寫入 | 未開始（Phase 4，離線） |
 | F1 | `mx.set_wired_limit()` 能否在執行期調低，wired memory 是否真的下降 | 未開始（Phase 3） |
 | F2 | MLX 釋放的頁面（`clear_cache`, `set_cache_limit`）是否回到 macOS | 未開始（Phase 3） |
 | F3 | macOS memory-pressure 訊號觸發頻率與延遲 | 未開始（Phase 3） |
 
-**目前範圍**：Phase 0（preflight 與逐列有效性）與 Phase 1 的單一 model、兩個 prefix 長度
-（N = 256, 1024）、3 repetitions 的 **exploratory pilot**。所有 pilot 都是 `run_class = forced`
-（preflight 未通過），**不得用於結論**，也不擬合 cost model、不外推 crossover N*。
+**目前範圍**：Phase 0（preflight 與逐列有效性）與 Phase 1 的單一 model（Llama-3.1-8B、FP16 KV）。
+早期 pilot（r1、r2）為 `run_class = forced`，**不得用於結論**。第一個 formal run 為
+`results/20261019_231936_pilot_8b_16bit_clean_r3`（N = 256、1024，3 reps，24/24 valid）。
+下一步是 N = 16、64、128、256、512、1024、2048，5 reps 的 cost-model sweep；兩個 N 無法擬合
+cost model，因此 r3 不產生擬合係數。
 
 ---
 
@@ -190,19 +192,27 @@ cold 的 decode1 為 30.8–34.6 ms，高於 idle 時間與 purge 相同的 `war
 - 所有 pilot 皆為 forced/exploratory：swap used 遠高於 500 MiB 門檻，且有 pressure 2/4。
 - 8B pilot 的 recompute 列全部 invalid（長視窗內有背景 swap-in），因此**沒有可用的 recompute
   數據**，也不計算 speedup。
-- Prefill 對全部 N 個位置計算 lm_head logits，最後位置的 slice 會讓 (1, N, vocab) buffer 存活到
-  decode 結束（8B、N=1024 約 263 MB）；估計佔 N=1024 prefill FLOPs 約 6–7%（未實測）。
-  是否改為只算最後一個位置屬於方法論決策，尚未改動。
-- N 不是 `KVCache.step`（256）的倍數時，prefill 產生的 cache 有 padding，restore 的則沒有，
-  因此 restore 後的 decode1 會多一次 concatenate；N=16、64 的結果需注意此不對稱。
+- Prefill 對全部 N 個位置計算 lm_head logits（`meta.logits_policy`），最後位置的 slice 會讓
+  (1, N, vocab) buffer 存活到 decode 結束（8B、N=1024 約 263 MB）；估計佔 N=1024 prefill FLOPs
+  約 6–7%（未實測）。Phase 1 cost model 刻意保留此行為：**cost model 描述的是這個 mlx_lm 實作**，
+  與 serving engine（vllm-metal）的比對驗證尚未進行。
+- **Cache 擴充的不對稱**（mlx_lm `KVCache`，`step` = 256）：prefill 一次配置
+  `ceil(N/256)*256` 格，restore 的 cache 恰好 N 格。decode1 需要第 N+1 格時，若容量不足就會
+  concatenate（複製 N 格並新增 256 格）。因此 N = 16、64、128 時只有 restore 在 decode1 擴充；
+  N 為 256 的倍數時兩者都在 decode1 擴充。兩種成本都在計時區內：recompute 的 padding 算在
+  `kv_ready_ms`，restore 的擴充算在 `decode1_ms`，所以 `e2e_first_token_ms` 包含完整成本，
+  而 restore 的 `kv_ready_ms` 在 N < 256 時不含這次擴充。每列記錄 `kv_capacity_ready`（依規則推導）、
+  `kv_capacity_end`（t_tok2 後實測，計時區外）與 `decode1_expands_cache`；assertion (d) 檢查實測值
+  符合規則。1B 實測（`results/20261019_234028_grid_1b_check_FORCED`）與規則完全一致。
 - 輸入為隨機 token，而非真實對話文字。
 - Thermal 狀態只在開始（meta）與結束（`summary.json` end_state）記錄。
 - 單一機器、單一 macOS 版本；結果不代表其他 Apple Silicon 世代。
 
 **尚未實作**
 
-- Phase 1 完整網格：N = 16…8192（8B 視記憶體加 16384）、5 reps、raw pread baseline、
-  8-bit KV（max abs logit diff、64 步 top-1 一致率、檔案大小比）、cost model 擬合與 crossover N*。
+- Phase 1 其餘部分：N = 4096、8192（8B 視記憶體加 16384）、raw pread baseline、
+  8-bit KV（max abs logit diff、64 步 top-1 一致率、檔案大小比）、第二個最終模型（Qwen2.5-7B）。
+  目前 sweep 範圍為 8B、FP16 KV、N = 16…2048、5 reps。
 - Phase 1b：依 vllm-metal block size 的 paged 模擬（單檔 pread 與每 block 一檔）。
 - Phase 1c：vllm-metal #740 branch 內的 TTFT 驗證。
 - Phase 2（H1）、Phase 3（F1–F3）、Phase 4（H3）。
@@ -226,5 +236,26 @@ uv run python -m analysis.report results/<run_dir>
 - `C_validity_counts.png`：依 N 與 mode 的 valid/invalid/unknown 列數，另列 prep 失敗數。
 
 腳本不修改任何原始檔案；forced run 一律標示 EXPLORATORY；只有兩個 condition 都有可用列時
-才計算中位數比值；不擬合 cost model，也不外推 crossover。舊 schema（commit `7422d3f` 之前，
+才計算中位數比值；`analysis.report` 不擬合 cost model。舊 schema（commit `7422d3f` 之前，
 沒有 `e2e_first_token_ms`）的 run 會被明確拒絕。
+
+### Cost model（`analysis/phase1_costmodel.py`）
+
+```
+uv run python -m analysis.phase1_costmodel results/<run_dir>
+```
+
+- 只用 `validity == valid` 且 `prep_ok` 的**個別列**做 OLS（不是對中位數擬合）；被排除的列數與
+  每個 N 的 used/total 都會列出。
+- 對每個 condition 與每個指標（`kv_ready_ms`、`e2e_first_token_ms`）分別擬合：
+  recompute 類為 `a + b*N + c*N²`（ms、ms/token、ms/token²），restore 類為 `d + e*N`（ms、ms/token）。
+- `costmodel.json` 記錄係數與 SE、單位、量測範圍、R²、MAE、RMSE、最大殘差、每個 N 的中位數殘差。
+- 需要至少「參數數 + 2」個不同的 N。以下情況會標記：非物理（斜率為負、範圍內遞減或 ≤ 0）、
+  係數不確定（|係數| < 2 SE）、每個 N 的中位數相對殘差 > 15%。R² < 0.98 與負的二次項只列為 note。
+  `reliable` 另外要求 formal run 與 ≥ 7B 模型。
+- Crossover：**觀測**依據為各量測 N 的中位數正負號是否改變；**擬合**的交點只在量測範圍內以
+  interpolation 回報，不外推。
+- 保留 `cold_after_global_purge` 的 caveat；reference pass 的 KV 寫入時間不計入 restore 的回傳延遲
+  （僅列出供參考）。
+- 輸出 `costmodel.json`、`costmodel.md`、`figures/D_costmodel_kv_ready.png`、
+  `E_costmodel_e2e.png`、`F_costmodel_residuals.png`，並重新產生 `report.md`（含 cost model 連結）。

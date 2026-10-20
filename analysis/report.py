@@ -296,7 +296,8 @@ def write_report(run, meta, summary, rows, samples, figs):
         ["KV dtype (reference pass)", ", ".join(map(str, kv_dtype))],
         ["KV bytes/token (config)", meta.get("kv_bytes_per_token_expected", "unavailable")],
         ["mlx / mlx_lm", f"{meta.get('mlx')} / {meta.get('mlx_lm')}"],
-        ["python / macOS", f"{str(meta.get('python', '')).split()[0]} / {meta.get('macos')}"],
+        ["python / macOS", f"{(str(meta.get('python') or 'unavailable').split() or ['?'])[0]} / "
+                           f"{meta.get('macos', 'unavailable')}"],
         ["device", meta.get("device_info", {}).get("device_name", "unavailable")],
         ["git", f"{meta.get('git_sha', '')[:8]} (dirty={meta.get('git_dirty')})"],
         ["env (allowlist, set only)", env],
@@ -358,6 +359,12 @@ def write_report(run, meta, summary, rows, samples, figs):
           "background activity, so validity rates are not comparable across modes with "
           "different window lengths and say nothing about speed.", ""]
     L += ["## Figures", ""] + [f"![{name}](figures/{name})" for name in figs]
+    if (run / "costmodel.md").exists():
+        L += ["", "## Cost model", "",
+              "See [costmodel.md](costmodel.md) and costmodel.json (analysis/phase1_costmodel.py).", "",
+              *[f"![{n}](figures/{n})" for n in ("D_costmodel_kv_ready.png", "E_costmodel_e2e.png",
+                                                 "F_costmodel_residuals.png")
+                if (run / "figures" / n).exists()]]
 
     raw_cols = [c for c in ["n", "rep", "mode", "e2e_first_token_ms", "kv_ready_ms",
                             "decode1_ms", "decode2_ms", "mlx_peak_bytes", "swapins_delta",
@@ -369,10 +376,10 @@ def write_report(run, meta, summary, rows, samples, figs):
     (run / "report.md").write_text("\n".join(L) + "\n")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir", type=Path)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     run = args.run_dir.resolve()
     meta, summary, rows, samples = load(run)
     out = run / "figures"

@@ -40,9 +40,9 @@
   - Caveats kept, not investigated: which files the decode1 major faults touch (no
     attribution without evidence); recompute decode1 ~+2-4 ms vs warm; rep 1 of the
     cold diagnostic had recompute 430 ms / warm decode1 27 ms while all rules passed.
-- [ ] Phase 1 caveat: for N not a multiple of KVCache.step (256), a prefilled cache is
-      padded but a restored one is exactly N, so decode1 after restore does an extra
-      concatenate (copy) that recompute does not. Matters for N=16, 64 in the grid.
+- [x] Phase 1 caveat resolved as documented + recorded (not moved): for N < 256 (16, 64,
+      128) only restore expands the cache in decode1 (inside decode1_ms / e2e); recompute
+      pays padding inside kv_ready_ms. e2e_first_token_ms is the like-for-like metric.
 - [x] Phase 1 bench uses harness.measure (shared with the diagnostic): fixed tok1/tok2
       continuation, e2e_first_token_ms + kv_ready_ms + load/kv_eval/decode1/decode2
       breakdown, per-phase process faults, condition labels, prep_ok (warm residency 1.0,
@@ -61,6 +61,16 @@
 - [x] Sampler now starts before the model load (meta.model_load_window_ns) and logs
       pid_footprint (phys_footprint: includes Metal buffers; pid_rss does not),
       pid_pageins, pid_diskio_read. Timed path unchanged.
+- [x] Pilot r3 (formal): results/20261019_231936_pilot_8b_16bit_clean_r3 — preflight
+      passed, 24/24 valid, assertions passed, no swap activity. Kept unchanged.
+- [x] Cost-model sweep prepared (2026-10-19): per-row kv_capacity_ready/_end and
+      decode1_expands_cache + assertion (d); meta.kvcache, meta.n_order,
+      meta.logits_policy. Timed path unchanged. 1B grid check
+      results/20261019_234028_grid_1b_check_FORCED: 14/14 valid, (d) holds.
+- [x] analysis/phase1_costmodel.py + tests/test_costmodel.py (synthetic recovery,
+      guards, no extrapolation).
+- [ ] Run the 8B FP16 sweep: N 16 64 128 256 512 1024 2048, 5 reps (user-launched),
+      then `python -m analysis.phase1_costmodel <run>`.
 - [ ] Pilot 2 ran: results/20261019_150428_pilot_8b_16bit_exploratory_r2_FORCED
       (report + figures generated; first run with pid_footprint and sampled model load).
       Not yet analyzed.
@@ -70,7 +80,8 @@
 - [x] analysis/report.py: `uv run python -m analysis.report results/<run_dir>` writes
       report.md + figures/{A_e2e_first_token,B_memory_timeseries,C_validity_counts}.png.
       Standard analysis step after every run. Rejects pre-7422d3f schemas.
-- [ ] Decision needed (methodology, affects comparability): prefill computes lm_head
+- [x] Decided 2026-10-19: keep whole-prompt logits for Phase 1; cost model describes this
+      implementation, engine validation pending. Original note: prefill computes lm_head
       logits for all N positions and the `last` slice keeps the (1, N, vocab) buffer
       alive through decode1/decode2 in recompute rows (~263 MB fp16 at N=1024 for 8B;
       freed at row end by clear_cache). Restricting to last-token logits would cut
@@ -99,8 +110,8 @@
 ## Phase 1 — cost model (spec)
 - [ ] N grid 16..8192 (+16384 for 8B if no swap), raw pread baseline, 8-bit KV
       (introspect mlx_lm quantized cache), median + p90, interleaved order.
-- [ ] analysis/phase1_costmodel.py: fits, R^2, crossover N*, costmodel.json.
-      Must read runs_validated.csv and exclude run_class != formal and validity != valid.
+- [x] analysis/phase1_costmodel.py: fits, R^2, MAE, residuals, flags, observed vs
+      interpolated crossover (no extrapolation), costmodel.json/.md, figures D/E/F.
 
 ## Phase 1b — paged simulation mode
 - [ ] Split the KV of N tokens into blocks of the vllm-metal block size

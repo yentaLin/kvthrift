@@ -20,6 +20,7 @@ Assertions:
   (a) cache.state bytes / N == KV bytes/token from config.json (before any timing)
   (b) decode1 and decode2 logits after every mode are bitwise equal to the reference
   (c) per N, median cold kv_ready_ms > median warm kv_ready_ms (rows used in summaries)
+  (d) measured kv_capacity_end matches the KVCache growth rule (harness.measure)
 (b) and (c) are checked after all CSVs are written; failures exit with status 1.
 
 Preflight (harness.preflight) gates the start; --force runs anyway, labelled
@@ -37,6 +38,7 @@ import os
 import sys
 
 import mlx.core as mx
+from mlx_lm.models.cache import make_prompt_cache
 
 from harness import kvio, measure, validity
 from harness.meta import collect, end_state
@@ -51,7 +53,8 @@ CONDITION = {"recompute": "recompute", "warm": "warm_page_cache",
 FIELDS = (["n", "rep", "mode", "condition", "t0_ns", "t_end_ns", *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
            "logits1_match", "logits2_match", "file_bytes", "mlx_peak_bytes",
-           "mlx_cache_bytes_before", *measure.FAULT_FIELDS, *validity.BOUNDARY_FIELDS])
+           "mlx_cache_bytes_before", *measure.FAULT_FIELDS, *measure.CACHE_FIELDS,
+           *validity.BOUNDARY_FIELDS])
 SUMMARY_METRICS = ["kv_ready_ms", "e2e_first_token_ms", "decode1_ms", "decode2_ms",
                    "load_returned_ms", "kv_eval_ms"]
 
@@ -111,6 +114,10 @@ def main():
         "modes_order_per_rep": modes, "conditions": {m: CONDITION[m] for m in modes},
         "purge_cmd": kvio.PURGE_CMD if do_cold else None,
         "timing_points": "harness.measure docstring (t0, t_ret, t_kv, t_tok1, t_tok2)",
+        "n_order": args.n,
+        "logits_policy": ("prefill runs the model on all N positions, so lm_head logits are "
+                          "computed for every position (mlx_lm model __call__); the last "
+                          "position is sliced. Cost model describes this implementation."),
     }
 
     with kvio.KVTempDir() as tmp, Sampler(run.file("samples.csv"), args.sampler_hz):
@@ -120,6 +127,11 @@ def main():
         model, _, config, snapshot = load_model(args.model)
         meta_extra["model_load_window_ns"] = [t_load0, now_ns()]
         meta_extra["snapshot"] = str(snapshot)
+        probe = make_prompt_cache(model)
+        meta_extra["kvcache"] = {"class": type(probe[0]).__name__,
+                                 "step": getattr(type(probe[0]), "step", None),
+                                 "layers": len(probe)}
+        del probe
         try:
             # Reference pass per N: assertion (a), fixed continuation, write KV file once.
             mx.random.seed(args.seed)
@@ -164,6 +176,12 @@ def main():
                         }.get(mode, True)
                         if not (row["logits1_match"] and row["logits2_match"]):
                             failures.append(f"(b) N={n} rep={rep} {mode}: logits differ from reference")
+                        if row["kv_capacity_end"] is not None:
+                            step = meta_extra["kvcache"]["step"]
+                            want = row["kv_capacity_ready"] + (step if row["decode1_expands_cache"] else 0)
+                            if row["kv_capacity_end"] != want:
+                                failures.append(f"(d) N={n} rep={rep} {mode}: kv_capacity_end "
+                                                f"{row['kv_capacity_end']} != expected {want}")
                         log.write(row)
                     print(f"N={n} rep {rep + 1}/{args.reps} done")
         finally:

@@ -38,7 +38,7 @@ from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
 FIELDS = (["n", "rep", "mode", "t0_ns", "t_end_ns", "idle_ms", *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
            "logits1_match", "logits2_match", "mlx_peak_bytes", "mlx_cache_bytes_before",
-           *measure.FAULT_FIELDS, *validity.BOUNDARY_FIELDS])
+           *measure.FAULT_FIELDS, *measure.CACHE_FIELDS, *validity.BOUNDARY_FIELDS])
 SUMMARY_COLS = ["load_returned_ms", "kv_eval_ms", "kv_ready_ms", "decode1_ms", "decode2_ms",
                 "e2e_first_token_ms", "kv_eval_majflt", "decode1_majflt", "decode1_minflt"]
 
