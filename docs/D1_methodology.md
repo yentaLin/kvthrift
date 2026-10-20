@@ -259,3 +259,28 @@ uv run python -m analysis.phase1_costmodel results/<run_dir>
   （僅列出供參考）。
 - 輸出 `costmodel.json`、`costmodel.md`、`figures/D_costmodel_kv_ready.png`、
   `E_costmodel_e2e.png`、`F_costmodel_residuals.png`，並重新產生 `report.md`（含 cost model 連結）。
+
+### 論文版圖表（`analysis/paper.py`）
+
+```
+uv run python -m analysis.paper results/<run_dir> [--width single|double|both] [--yscale log|linear|both]
+```
+
+與診斷報表分開，輸出到 run 目錄下的 `paper_figures/`，不修改原始資料：
+
+- `latency_<width>_<yscale>.{pdf,png}`：x 軸 Prefix length (tokens)，y 軸 Time to first
+  generated token (ms)，指標為 `e2e_first_token_ms`。只畫 valid + prep_ok 的個別觀測（小 marker）
+  與中位數（短橫線）；缺資料不畫成零，圖內以文字註明「No valid samples」。只有在某 condition 有足夠的
+  不同 N 且沒有阻擋性 flag 時才畫擬合虛線（只在量測範圍內）；r3 只有兩個 N，因此不擬合、不推論 crossover。
+  log 軸不顯示次要刻度與次要格線。
+- `memory_<width>.{pdf,png}`：同一時間軸上的 operations（每個 condition 一列，短操作以最小可見寬度
+  繪製）、process footprint（連續取樣）與 MLX per-row peak（每列一個值，不連線、不與 footprint 相加）、
+  system compressor occupancy、system memory pressure；灰色區塊為 model load。整個 run 的 swap-in/out
+  皆為零時改以 caption 註記，不占 panel。此圖不作為其他 app 受影響的因果證據。
+- `captions.md`：每張圖的 caption（模型、snapshot、權重與 KV 精度、硬體、版本、reps 都放在 caption，
+  不放在標題）、valid／total 樣本表與排除原因。
+- 尺寸預設：單欄約 3.25 in、雙欄約 6.75 in（排版預設，非任何會議的官方規格）。PDF 為向量並嵌入
+  TrueType 字型；PNG 為 300 dpi。條件名稱固定為 Recompute、Warm restore、Restore after global purge、
+  Recompute after global purge，配色與 marker 固定對應 condition。
+- forced run 的每張圖與 caption 都標示 EXPLORATORY。每點只有 3–5 次重複時不報 tail latency。
+

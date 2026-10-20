@@ -70,7 +70,11 @@
 - [x] analysis/phase1_costmodel.py + tests/test_costmodel.py (synthetic recovery,
       guards, no extrapolation).
 - [ ] Run the 8B FP16 sweep: N 16 64 128 256 512 1024 2048, 5 reps (user-launched),
-      then `python -m analysis.phase1_costmodel <run>`.
+      then `python -m analysis.phase1_costmodel <run>` and `python -m analysis.paper <run>`.
+- [x] analysis/paper.py (2026-10-20): paper_figures/ with latency (single/double,
+      log/linear), compact memory timeline, captions.md (+ validity table). Validated on
+      r3: counts/medians match runs_validated.csv and summary.json; r3 source checksums
+      unchanged. tests/test_paper.py. .DS_Store now gitignored (it failed git_clean).
 - [ ] Pilot 2 ran: results/20261019_150428_pilot_8b_16bit_exploratory_r2_FORCED
       (report + figures generated; first run with pid_footprint and sampled model load).
       Not yet analyzed.
