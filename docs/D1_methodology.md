@@ -22,8 +22,11 @@ D1 要回答三個假設與三個可行性問題，並產出 D3–D5 所需的 c
 **目前範圍**：Phase 0（preflight 與逐列有效性）與 Phase 1 的單一 model（Llama-3.1-8B、FP16 KV）。
 早期 pilot（r1、r2）為 `run_class = forced`，**不得用於結論**。第一個 formal run 為
 `results/20261019_231936_pilot_8b_16bit_clean_r3`（N = 256、1024，3 reps，24/24 valid）。
-下一步是 N = 16、64、128、256、512、1024、2048，5 reps 的 cost-model sweep；兩個 N 無法擬合
-cost model，因此 r3 不產生擬合係數。
+兩個 N 無法擬合 cost model，因此 r3 不產生擬合係數。
+**下一步順序（2026-10-25 決定）**：(1) 受控 memory pressure 實驗：目前的 validity 規則會排除
+pressure ≠ 1 的列，所以閒置機器的數據無法回答 H2 中「pressure 如何改變結果」，需要把 pressure
+當成自變數；(2) N = 16、64、128、256、512、1024、2048，5 reps 的 cost-model sweep（閒置 baseline）；
+(3) Phase 1b paged 模擬與寫入成本；(4) Phase 1 其餘部分。
 
 ---
 

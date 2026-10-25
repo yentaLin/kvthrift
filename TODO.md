@@ -16,6 +16,19 @@
       columns and was on battery: invalid.)
 - [x] tests/test_validity.py (`uv run python -m tests.test_validity`).
 
+## Next steps — order (decided 2026-10-25)
+1. Controlled memory-pressure experiment (design + implement) — first. H2 asks how
+   pressure changes recompute vs restore, but the validity rules drop every row with
+   pressure != 1 or swap-ins, so idle-machine rows cannot answer it. Pressure must be an
+   independent variable (e.g. a separate non-MLX process that allocates and touches
+   memory to hold a target pressure level), with swap/pressure measured per row rather
+   than used to invalidate. Design to be agreed before implementing (rule 7).
+2. 8B FP16 sweep (idle baseline): N 16 64 128 256 512 1024 2048, 5 reps. Ready since
+   b904a7d (shuffled order, per-row thermal); needs a clean machine (reboot, preflight
+   with --cold). Serves as the baseline the pressure runs are compared against.
+3. Phase 1b paged simulation + measured KV write cost (not only reference-pass info).
+4. Phase 1 remainder: N up to 8192, 8-bit KV, Qwen2.5-7B.
+
 ## Before formal Phase 1 measurements
 - [ ] Clean baseline: swap used < 500 MiB and pressure == 1 (2026-10-18: 6.6 GiB swap,
       pressure 2; likely needs a reboot).
