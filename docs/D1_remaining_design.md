@@ -1,0 +1,212 @@
+# D1 其餘階段設計（草案，待一次確認）
+
+狀態：**設計草案，尚未實作**（2026-10-25）。涵蓋受控 pressure 實驗（已實作，見
+`docs/D1_pressure_design.md`）之後的所有階段。依 CLAUDE.md 規則 7，確認後才改程式。
+每個決定都附預設建議，彙整在第 8 節；全部照預設時，只需要回覆「照預設」。
+
+---
+
+## 0. 影響設計的已確認事實
+
+**vllm-metal（main @ 2b142a1）已有原生 KV offload**（`vllm_metal/v1/kv_offload/`），不需要 #740 branch：
+
+| 項目 | 實作 | 來源 |
+|---|---|---|
+| 結構 | host pool（staging，預設兩個 `max_model_len` request 的 KV）+ 可選的 `fs` 磁碟 tier | `config.py:default_host_pool_bytes`、`spec.py` |
+| 檔案配置 | **每個 chunk 一個檔**（`blocks_per_chunk` 個 block），`<root>/<hhh>/<hh>_g<group>/<hash>.bin` | upstream `tiering/fs/manager.py` |
+| 寫入 | 寫入 `.tmp` 再 `os.replace`；**macOS 沒有 `O_DIRECT`，所以是 buffered I/O**（寫入的資料會進 page cache） | upstream `fs/io.py:probe_o_direct` |
+| 讀取 | `os.readv` 直接讀進 host buffer，由 thread pool 執行 | upstream `fs/manager.py` |
+| 磁碟上限 | 有 cap 與 eviction（`fs_tier.py:_evict_to`） | vllm-metal |
+| 啟動檢查 | `probe_commit`：開機時強制常駐一段樣本，量 compressed + swapout bytes | `utils.py` |
+| Wired limit | worker 啟動時設成 `max_recommended`（約 11.8 GiB） | `utils.py:set_wired_limit` |
+
+**對設計的影響**：
+1. Phase 1b 的「每個 block 一個檔」實際上要改成「每個 chunk 一個檔」，chunk 大小設為參數。
+2. 引擎的寫入是 buffered I/O，offload 寫出的 KV 會**留在 page cache 佔用記憶體**。這和我們目前
+   用 F_NOCACHE 寫入的做法不同，必須當成一個因子。
+3. Phase 1c 可以直接在 main 上驗證（`--kv-offloading-size` + fs tier）。
+
+其他：mlx_lm 0.32.0 有 `QuantizedKVCache` 與 `KVCache.to_quantized(group_size=64, bits=4)`；
+Qwen2.5-7B-Instruct-4bit 在 HF cache 中**只有 config.json**（權重尚未下載）；本機有 `clang` 與 `swiftc`。
+
+---
+
+## 1. Phase 1 其餘部分（cost model 完整化）
+
+### 1.1 長 N
+- N = 4096、8192（8B 的 KV：8192 × 128 KiB = 1 GiB）。N = 16384 只在 N = 8192 沒有 swap 時才加。
+- prefill_step = 2048，所以 N > 2048 會分 chunk；cost model 依 chunk 分段擬合，不跨段外推。
+- 時間：8B 的 recompute 在 N = 8192 約 65 s/列。**N ≥ 4096 只跑 3 reps**（決定 R1）。
+  單一 run 約 15 分鐘，由你啟動。
+
+### 1.2 Raw pread baseline
+- 新 mode `raw_read`：用與 restore 相同的檔案，F_NOCACHE fd、8 MiB `pread` 循序讀進預先配置的
+  bytearray，不經 safetensors / MLX。cold（purge 後）與 warm 兩種。
+- 這樣 `kv_ready_ms(restore) − raw_read_ms` 就是 safetensors 解析 + MLX materialize 的開銷；
+  cold 約 17 ms 的固定成本可以拆成 SSD 延遲與軟體開銷。
+
+### 1.3 Recompute 對照：只算最後一個 token 的 logits
+- 新增 `--logits last`：prefill 時只把最後位置送進 lm_head（呼叫 `model.model(...)` 取 hidden states，
+  再對最後位置呼叫 lm_head）。預設仍是 `all`，cost model 維持描述目前的實作。
+- 目的：回應「recompute baseline 偏弱」的質疑，並解釋 8B recompute decode1 比 warm 多約 40 ms 的原因。
+  需要先 introspect 各模型的 `model.model` / `lm_head` 結構（規則 5）。
+
+### 1.4 8-bit KV
+- 用 `KVCache.to_quantized(group_size=64, bits=8)`，restore 與 reference 都是量化後的 cache；
+  assertion (b) 改成「與量化 reference 位元相同」。
+- 另外記錄：檔案大小比、量化 cache 對 FP16 reference 的最大 logit 絕對差，以及 64 步 greedy decode
+  的 top-1 一致率（不計時）。
+- 4-bit KV 列為可選（決定 R3）。
+
+### 1.5 第二個模型
+- Qwen2.5-7B-Instruct-4bit（56 KiB/token，GQA 比例不同）。需要下載權重，約 4.3 GB，由你執行（決定 R4）。
+- `Meta-Llama-3.1-8B-Instruct-4bit` 與 `Llama-3.1-8B-Instruct-4bit` 兩個 repo 都在 cache；只用 r3 用過的
+  `Llama-3.1-8B-Instruct-4bit @ 90215b22`。
+
+---
+
+## 2. Phase 1b：paged restore 與寫入成本（依 vllm-metal 實作重新設計）
+
+### 2.1 自變數
+
+| 因子 | 水準 | 說明 |
+|---|---|---|
+| 檔案配置 | `single`（一個檔，`preadv` 依 offset 讀每個 chunk）/ `per_chunk`（每 chunk 一個檔，同 fs tier） | |
+| `blocks_per_chunk` | 1、4、16（block = 16 tokens） | 執行前先 introspect vllm-metal 對該模型實際使用的 block size（`model_runner._paged_block_size`） |
+| 寫入方式 | `buffered`（同引擎：write + `os.replace`，不 fsync）/ `nocache_fsync`（目前 harness 的作法） | buffered 會讓檔案留在 page cache |
+| 讀取狀態 | warm / cold（purge + 所有檔案 mincore == 0）/ natural（沿用 pressure 實驗的 hold） | |
+| 讀取順序 | 循序 / 隨機 | 同一個 prefix 的 chunk 在磁碟上不一定連續 |
+| I/O threads | 1 / 4 | fs tier 用 thread pool。**threads 只做檔案 I/O、不碰 MLX**（規則 4），讀進 bytearray 後由主執行緒轉成 MLX array |
+| N | 256、1024、2048 | |
+
+### 2.2 量測
+
+- **讀取路徑**（計時）：開檔 → 讀出所有 chunk → 主執行緒組成每層 K/V（`mx.array` from buffer）→
+  `mx.eval` → decode1 / decode2（沿用 `harness.measure` 的端點）。另外分開記錄 `io_ms` 與 `assemble_ms`。
+- **寫入路徑**（計時，新增）：從已 eval 的 cache 寫出所有 chunk 的時間；每列記錄 `proc_rusage`
+  的 `diskio_byteswritten` 差值（實際 SSD 寫入量）、寫完後的 page-cache residency，以及寫入前後的
+  system free / compressor（buffered 寫入對記憶體的影響）。
+- Assertion (b)：重組後的 cache 的 decode logits 與 reference 位元相同。
+- 寫入預算：每個寫入的檔案都計入 `--max-write-gb`；N = 2048、`blocks_per_chunk` = 1 時是 128 個檔案。
+  KV 檔一律放在 `KVTempDir` 內，run 結束刪除。
+
+### 2.3 時間
+因子組合多，**不做完整因子設計**（決定B2）：先固定 threads = 1、循序，掃 配置 × chunk × 寫入方式 ×
+warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；再針對最接近引擎的組合
+（`per_chunk`、buffered）掃 threads 與順序。
+
+---
+
+## 3. Phase 1c：vllm-metal 端到端 TTFT 驗證
+
+- 用 main 上的原生 offload（不需要 #740）。`vllm serve` 8B，`--kv-offloading-size`，加 fs tier（root 放在
+  `KVTempDir` 同一磁碟，設 disk cap）。
+- 情境：同一個長 prefix（N = 1024、2048）的請求 → 用其他請求把 GPU prefix cache 擠掉 → 再送原 prefix。
+  量 TTFT（client 端，streaming 第一個 token）：
+  1. offload 關閉（必須 recompute）
+  2. offload 開啟、資料在 host pool
+  3. offload 開啟、只在 fs tier（host pool 也被擠掉）
+- 比較第 3 種 TTFT 與 Phase 1 / 1b cost model 的預測（restore cold/warm + scatter），差距即引擎額外開銷。
+- 每次 server 啟動都記錄 vllm / vllm-metal 的 git SHA 與完整 CLI。server 由你啟動（超過 2 分鐘）。
+- 需要確認的事：`blocks_per_chunk` 與 fs tier 的 CLI 參數名稱（實作前從程式碼 introspect，不猜）。
+
+---
+
+## 4. Phase 2：H1——wired 的 LLM 記憶體是否把其他 app 推入 compression 與 swap
+
+### 4.1 設計
+- **受害者 process**：沿用 `harness/hog.py` 的 `active` 模式，模擬一個有固定 working set W 的 app，
+  以速率 R 持續 touch。**新增**：每個 tick 記錄 touch 一批 page 的延遲（p50 / p99），以及自己的
+  `phys_footprint`、`pageins`（`proc_rusage`），因此 compression / swap 可以歸屬到受害者本身。
+- **LLM process**：載入 model → 重複 recompute（N = 2048）一段時間 → 釋放。
+- 因子：wired limit {0, max_recommended} × model {1B, Qwen3-4B, 8B} × 受害者 W {2, 4 GiB}
+  （R 固定 64 MiB/s，決定 H1-2）。
+- 階段標記（同一時間軸）：idle → model load → 推論迴圈 → model 釋放 → idle。
+
+### 4.2 量測與判定
+- 主要結果：受害者 touch 延遲 p99、受害者被壓縮 / swap 的量（由受害者 footprint 的變化與
+  system 計數器推算），按階段比較。
+- 對照：wired = 0 時，同樣的負載是否改成 LLM 自己被 page out（LLM 的 `pid_pageins`、decode 延遲）。
+- 「H1 成立」的事先定義：wired = max_recommended 時，受害者在推論階段的 p99 延遲比 idle 階段高 ≥ 2 倍，
+  且受害者被逐出的 bytes 超過 W 的 10%；wired = 0 時差距明顯較小。
+
+---
+
+## 5. Phase 3：可行性 F1–F3
+
+### F1：`mx.set_wired_limit()` 能否在執行期調低？wired memory 是否真的下降？
+- 用 max_recommended 載入 8B，跑幾步推論；接著依序把 limit 降到 50%、25%、0，每一步之後：
+  (a) 不做事等 10 s；(b) 再跑一步推論。
+- 量測：system `wire_count`（sampler，10 Hz）與 process `wired_size`（`proc_rusage` 已有此欄位），
+  下降的延遲（設定後到 wired 下降的時間）與下降量；以及調低後 decode 延遲的變化。
+- 預期但未驗證：MLX 的 residency set 可能要到下一次 GPU 工作才更新——所以 (a) (b) 分開量。
+
+### F2：MLX 釋放的頁面（`clear_cache`、`set_cache_limit`）是否回到 macOS？
+- 配置 X GiB 的 KV array（X = 1、2、4）→ eval → `del` → 量 `mx.get_cache_memory()`、process
+  footprint、system free → `mx.clear_cache()` → 再量；另一組改用 `mx.set_cache_limit(0)`。
+- 每個步驟之後等 2 s 再量，記錄回收延遲。
+- 在 L0 與 L2（pressure 實驗的負載）下各跑一次：有壓力時 macOS 是否更快收回。
+
+### F3：macOS memory-pressure 訊號的觸發頻率與延遲
+- 寫一個小的 Swift helper（`swiftc` 編譯，放 `tools/pressure_events.swift`），用
+  `DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical, .normal])` 訂閱，
+  每個事件印出 `mach_absolute_time`（與 `perf_counter_ns` 同一時鐘）。Python 端以獨立 process 啟動。
+- 用 `harness/hog.py` 的 staircase 製造壓力；同時以 100 Hz 輪詢 `kern.memorystatus_vm_pressure_level`。
+- 量測：事件延遲 = sysctl level 改變到事件送達的時間；每分鐘事件數；是否有 level 改變但沒有事件（遺漏）。
+- 安全：staircase 預設不進 critical（同 pressure 實驗）。
+
+---
+
+## 6. Phase 4：H3——對話重用是否偏斜，write admission control 能否省 SSD 寫入（離線）
+
+- **資料**：公開的多輪對話資料（預設 WildChat，不需要申請；LMSYS-Chat-1M 需要同意條款，列為可選，
+  決定 H3-1）。只下載、不修改；下載由你執行。
+- **處理**：用 Llama 3 tokenizer 把每輪的完整上下文 tokenize，依 block = 16 tokens 計算 block hash
+  （prefix chain hash，同 vLLM 的作法）。
+- **模擬**：一個有磁碟上限的 fs tier（LRU，同 `fs_tier.py` 的 eviction），比較以下寫入政策的
+  「SSD 寫入 bytes」與「restore 命中率」：
+  1. 全部寫入（引擎目前的行為）
+  2. 第二次出現才寫入（second-hit admission）
+  3. 只寫入長度 ≥ T 個 token 的 prefix
+  4. 依 Phase 1 cost model：只在「預期 restore 省下的時間 × 重用機率 > 寫入成本」時寫入
+- **偏斜**：各 prefix 的重用次數分布（Zipf 擬合、前 10% prefix 佔的重用比例）、重用間隔分布。
+- 全部離線、純 Python，不 import MLX；SSD 不會有實際寫入。
+
+---
+
+## 7. 建議的執行順序與時間
+
+| 順序 | 項目 | 需要你做的事 | 估計時間（你啟動的部分） |
+|---|---|---|---|
+| 1 | Pressure 實驗：校準 + L0/L1/L2 × 2 wired（8B） | 重開機、啟動 | 約 45 分鐘 |
+| 2 | 8B FP16 sweep（N ≤ 2048）× 2 wired | 啟動 | 約 16 分鐘 |
+| 3 | Phase 1 其餘：raw_read、`--logits last`、長 N、8-bit KV | 啟動 | 約 40 分鐘 |
+| 4 | Phase 1b paged + 寫入成本 | 啟動 | 約 10 分鐘 |
+| 5 | Phase 3 F1、F2（短，可與 4 同一天） | 啟動 | 約 10 分鐘 |
+| 6 | Phase 2 H1 | 啟動 | 約 30 分鐘 |
+| 7 | Phase 3 F3（需編譯 Swift helper） | 啟動 | 約 10 分鐘 |
+| 8 | Phase 1c vllm-metal TTFT | 啟動 server | 約 30 分鐘 |
+| 9 | Phase 4 H3（離線） | 下載資料 | 不需要機器保持乾淨 |
+| – | Qwen2.5-7B 重做第 2–4 項 | 下載權重 | 約 1 小時 |
+
+---
+
+## 8. 需要確認的決定（全部照預設時回覆「照預設」即可）
+
+| # | 問題 | 預設建議 |
+|---|---|---|
+| R1 | N ≥ 4096 的 reps | 3 reps（recompute 每列 30–65 s） |
+| R2 | 新增 `--logits last` recompute 對照 | 加，預設仍為 `all` |
+| R3 | KV 量化 | 8-bit 必做；4-bit 可選，之後再加 |
+| R4 | 第二個模型 | Qwen2.5-7B，等第 1–4 項完成後再下載與重跑 |
+| B1 | Phase 1b 檔案配置 | 依 vllm-metal：`single` 與 `per_chunk`，`blocks_per_chunk` ∈ {1, 4, 16} |
+| B2 | Phase 1b 因子設計 | 不做完整因子；先固定 threads = 1、循序，再對最接近引擎的組合掃 threads 與順序 |
+| B3 | 寫入方式 | buffered（同引擎）與 nocache_fsync 都量 |
+| C1 | Phase 1c 的基準 | 直接用 vllm-metal main 的原生 offload，放棄 #740 branch |
+| H1-1 | 受害者 process | 沿用 `hog.py` active 模式，新增每 tick 的 touch 延遲紀錄 |
+| H1-2 | Phase 2 因子 | wired {0, max_rec} × model {1B, Qwen3-4B, 8B} × W {2, 4 GiB}；R = 64 MiB/s |
+| F-1 | F3 的訊號來源 | Swift helper + `DispatchSource` memory pressure source |
+| F-2 | F1、F2 是否在壓力下也跑 | F2 在 L0 與 L2 各跑一次；F1 只在 L0 |
+| H3-1 | 對話資料 | WildChat；LMSYS-Chat-1M 可選 |
+| H3-2 | Admission 政策 | 上述 4 種；磁碟上限 {5, 20, 50 GB} |
+| X1 | 實作順序 | 依第 7 節；每完成一項都先跑 1B plumbing、commit，再給你啟動指令 |

@@ -33,6 +33,11 @@
    with --cold). Serves as the baseline the pressure runs are compared against.
 3. Phase 1b paged simulation + measured KV write cost (not only reference-pass info).
 4. Phase 1 remainder: N up to 8192, 8-bit KV, Qwen2.5-7B.
+Designs for everything after the pressure experiment (Phase 1 remainder, 1b, 1c on
+vllm-metal main's native offload, Phase 2 H1, Phase 3 F1-F3, Phase 4 H3) and the
+proposed run order: docs/D1_remaining_design.md (draft 2026-10-25, awaiting
+confirmation of section 8). Note: vllm-metal main already ships native KV offload
+(host pool + fs tier, buffered I/O, one file per chunk), so Phase 1c no longer needs #740.
 
 ## Before formal Phase 1 measurements
 - [ ] Clean baseline: swap used < 500 MiB and pressure == 1 (2026-10-18: 6.6 GiB swap,
