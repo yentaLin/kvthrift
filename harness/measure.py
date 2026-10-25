@@ -131,27 +131,42 @@ def quant_accuracy(model, tokens, step, kv_bits: int, steps: int = 64) -> dict:
             "top1_agreement": agree / steps, "steps": steps}
 
 
-def make_reference(model, tokens, step, path, budget, est_bytes,
-                   kv_bits: int = 16) -> tuple[dict, dict]:
-    """Prefill once (quantizing the cache when kv_bits < 16), write the KV file, and
-    compute the fixed continuation. Returns (ref for timed(), info for meta.json)."""
-    n = tokens.shape[1]
+def reference_cache(model, tokens, step, kv_bits: int = 16, before_decode=None):
+    """Prefill once (quantizing when kv_bits < 16), then the fixed continuation:
+    tok1 = argmax after prefill, tok2 = argmax after decoding tok1. before_decode(cache)
+    runs on the N-token cache before decode (e.g. to save it). Returns (ref, cache info)."""
     cache = make_prompt_cache(model)
     last = prefill(model, tokens, step, cache)
     quantize_cache(cache, kv_bits)
     mx.eval(last, [c.state for c in cache])
-    kv_bytes = cache_state_bytes(cache)
-    dtype = cache_dtype(cache)
+    info = {"kv_bytes": cache_state_bytes(cache), "kv_dtype": cache_dtype(cache)}
+    if before_decode is not None:
+        info.update(before_decode(cache) or {})
     tok1 = mx.argmax(last, axis=-1, keepdims=True)
-    t_w = now_ns()
-    fbytes = kvio.save_cache_uncached(path, cache, budget, est_bytes)
-    write_ms = ms(t_w, now_ns())
     logits1 = model(tok1, cache=cache)
     tok2 = mx.argmax(logits1[:, -1, :], axis=-1, keepdims=True)
     logits2 = model(tok2, cache=cache)
     mx.eval(logits1, logits2, tok2)
     ref = dict(tokens=tokens, tok1=tok1, tok2=tok2, logits1=logits1, logits2=logits2,
-               path=path, file_bytes=fbytes, kv_bits=kv_bits)
+               kv_bits=kv_bits)
+    return ref, info
+
+
+def make_reference(model, tokens, step, path, budget, est_bytes,
+                   kv_bits: int = 16) -> tuple[dict, dict]:
+    """Prefill once (quantizing the cache when kv_bits < 16), write the KV file, and
+    compute the fixed continuation. Returns (ref for timed(), info for meta.json)."""
+    n = tokens.shape[1]
+
+    def save(cache):
+        t_w = now_ns()
+        fbytes = kvio.save_cache_uncached(path, cache, budget, est_bytes)
+        return {"file_bytes": fbytes, "write_ms": ms(t_w, now_ns())}
+
+    ref, c = reference_cache(model, tokens, step, kv_bits, before_decode=save)
+    kv_bytes, dtype, fbytes, write_ms = c["kv_bytes"], c["kv_dtype"], c["file_bytes"], c["write_ms"]
+    tok1, tok2 = ref["tok1"], ref["tok2"]
+    ref.update(path=path, file_bytes=fbytes)
     info = {"kv_bytes_per_token_measured": kv_bytes / n, "kv_dtype": dtype, "kv_bits": kv_bits,
             "file_bytes": fbytes, "write_ms_nocache_fullfsync": write_ms,
             "resident_after_write": kvio.resident_fraction(path),
