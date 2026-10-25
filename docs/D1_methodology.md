@@ -39,6 +39,7 @@ pressure ≠ 1 的列，所以閒置機器的數據無法回答 H2 中「pressur
 | OS | macOS 26.6.2，page size 16 KiB | `meta.macos`, `meta.page_size` |
 | Python | 3.12.13（uv 管理，`uv.lock` 鎖定版本） | `meta.python` |
 | MLX / mlx_lm | 0.32.1 / 0.32.0 | `meta.mlx`, `meta.mlx_lm` |
+| Wired limit | `--wired-limit`：`max_recommended`（預設，同 vllm-metal）或 `0`（MLX 預設；2026-10-25 前的所有 run） | `meta.wired_limit` |
 | 環境變數 | 只記錄 allowlist（如 `HF_HUB_OFFLINE`、MLX 實際讀取的 `MLX_*`） | `meta.env` |
 
 **模型**（mlx-community，4-bit 權重）：

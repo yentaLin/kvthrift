@@ -75,6 +75,26 @@ def save_cache_uncached(path: str, cache, budget: WriteBudget, est_bytes: int) -
     return size
 
 
+def copy_uncached(src: str, dst: str, budget: WriteBudget) -> int:
+    """Byte copy through F_NOCACHE fds + F_FULLFSYNC, so neither file is pulled into
+    the page cache by the copy. Charged to the write budget. Returns bytes written."""
+    size = os.path.getsize(src)
+    budget.check(size)
+    fi = os.open(src, os.O_RDONLY)
+    fo = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        fcntl.fcntl(fi, fcntl.F_NOCACHE, 1)
+        fcntl.fcntl(fo, fcntl.F_NOCACHE, 1)
+        while chunk := os.read(fi, 8 << 20):
+            os.write(fo, chunk)
+        fcntl.fcntl(fo, fcntl.F_FULLFSYNC)
+    finally:
+        os.close(fi)
+        os.close(fo)
+    budget.charge(size)
+    return size
+
+
 # --- page-cache residency via mincore(2) -------------------------------------
 
 _libc = ctypes.CDLL(None, use_errno=True)

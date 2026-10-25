@@ -40,3 +40,19 @@ def cache_state_bytes(cache) -> int:
 
 def cache_dtype(cache) -> str:
     return str(cache[0].state[0].dtype)
+
+
+WIRED_POLICIES = ("0", "max_recommended")
+
+
+def apply_wired_limit(policy: str) -> dict:
+    """Set mx.set_wired_limit before the model loads. '0' is the MLX default (nothing
+    kept resident: weights can be compressed or swapped under pressure);
+    'max_recommended' is device_info()["max_recommended_working_set_size"], what
+    vllm-metal sets at worker start (vllm_metal/utils.py set_wired_limit).
+    Returns what was set, for meta.json."""
+    if policy not in WIRED_POLICIES:
+        raise ValueError(f"wired limit policy {policy!r} not in {WIRED_POLICIES}")
+    limit = 0 if policy == "0" else int(mx.device_info()["max_recommended_working_set_size"])
+    previous = mx.set_wired_limit(limit)
+    return {"policy": policy, "limit_bytes": limit, "previous_bytes": previous}

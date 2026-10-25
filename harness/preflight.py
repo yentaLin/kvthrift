@@ -62,11 +62,16 @@ def check_ac_power():
     return ("PASS" if src == "AC Power" else "FAIL"), (src or "unknown power source")
 
 
-def check_swap():
+def check_swap(gating: bool = True):
+    """gating=False (pressure runs after the L0 run): swap left over from the previous
+    pressure level is expected, so it is recorded as INFO instead of failing."""
     sw = vmstat.swap_usage()
     status = "PASS" if sw["used"] < SWAP_USED_MAX_BYTES else "FAIL"
-    return status, (f"used {sw['used'] / 2**20:.0f} MiB (limit {SWAP_USED_MAX_BYTES / 2**20:.0f}), "
-                    f"total {sw['total'] / 2**20:.0f} MiB")
+    detail = (f"used {sw['used'] / 2**20:.0f} MiB (limit {SWAP_USED_MAX_BYTES / 2**20:.0f}), "
+              f"total {sw['total'] / 2**20:.0f} MiB")
+    if not gating:
+        return "INFO", detail + " (not gating)"
+    return status, detail
 
 
 def check_pressure():
@@ -141,11 +146,12 @@ def info_lines() -> list[tuple[str, str, str]]:
 
 # --- driver ---------------------------------------------------------------------
 
-def run_checks(models: list[str], cold: bool = False, use_sudo: bool = True) -> dict:
+def run_checks(models: list[str], cold: bool = False, use_sudo: bool = True,
+               swap_gating: bool = True) -> dict:
     checks = [
         ("git_clean", *check_git_clean()),
         ("ac_power", *check_ac_power()),
-        ("swap", *check_swap()),
+        ("swap", *check_swap(swap_gating)),
         ("pressure", *check_pressure()),
         ("purge_available", *check_purge(cold, use_sudo)),
         *[(f"model:{m}", *check_model(m)) for m in models],
@@ -159,7 +165,7 @@ def run_checks(models: list[str], cold: bool = False, use_sudo: bool = True) -> 
     lines.append(f"PREFLIGHT {'PASS' if ok else 'FAIL'}")
     return {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "ok": ok, "cold_required": cold, "models": models,
+        "ok": ok, "cold_required": cold, "models": models, "swap_gating": swap_gating,
         "thresholds": {"swap_used_max_bytes": SWAP_USED_MAX_BYTES,
                        "disk_free_min_bytes": DISK_FREE_MIN_BYTES,
                        "pressure_level": PRESSURE_NORMAL},
@@ -168,11 +174,11 @@ def run_checks(models: list[str], cold: bool = False, use_sudo: bool = True) -> 
     }
 
 
-def gate(models: list[str], cold: bool, force: bool) -> dict:
+def gate(models: list[str], cold: bool, force: bool, swap_gating: bool = True) -> dict:
     """Run preflight for a bench. Exits unless it passed or `force` is set.
     run_class is 'formal' only if every gating check passed; otherwise 'forced'
     (excluded from scientific conclusions)."""
-    res = run_checks(models, cold=cold)
+    res = run_checks(models, cold=cold, swap_gating=swap_gating)
     print(res["text"])
     res["forced"] = force and not res["ok"]
     res["run_class"] = "formal" if res["ok"] else "forced"

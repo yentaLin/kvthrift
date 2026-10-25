@@ -27,7 +27,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.ticker import LogLocator, MaxNLocator, ScalarFormatter  # noqa: E402
 import pandas as pd  # noqa: E402
 
-MODE_ORDER = ["recompute", "recompute_postpurge", "warm", "cold", "warm_idle"]
+MODE_ORDER = ["recompute", "recompute_postpurge", "warm", "cold", "warm_idle",
+              "restore_natural"]
 # Reference categorical palette, fixed slot order (dataviz skill), plus distinct markers
 # so identity never relies on color alone.
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]

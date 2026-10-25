@@ -24,7 +24,8 @@ from harness import vmstat
 FIELDS = ["t_ns", "pid_rss", "pid_footprint", "pid_pageins", "pid_diskio_read",
           "vm_available", "vm_used", "wired_pages", "compressor_pages",
           "swap_used", "swapins", "swapouts", "pageins", "decompressions",
-          "pressure_level", "memorystatus_level", "on_ac", "thermal_pressure", "thermal_state", "cpu_pct"]
+          "compressions", "pressure_level", "memorystatus_level", "on_ac",
+          "thermal_pressure", "thermal_state", "cpu_pct"]
 
 
 def main():
@@ -66,7 +67,7 @@ def main():
                 "wired_pages": st["wire_count"], "compressor_pages": st["compressor_page_count"],
                 "swap_used": vmstat.swap_usage()["used"], "swapins": st["swapins"],
                 "swapouts": st["swapouts"], "pageins": st["pageins"],
-                "decompressions": st["decompressions"],
+                "decompressions": st["decompressions"], "compressions": st["compressions"],
                 "pressure_level": vmstat.pressure_level(),
                 "memorystatus_level": vmstat.sysctl_int("kern.memorystatus_level"),
                 "on_ac": vmstat.on_ac(), **vmstat.thermal(), "cpu_pct": psutil.cpu_percent(None),

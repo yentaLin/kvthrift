@@ -16,6 +16,15 @@ Each row gets validity = valid | invalid | unknown and invalid_reasons:
            cold file resident, purge failed)
   unknown  no rule observed broken, but coverage is missing (no boundary counters,
            sampler gap, power source unknown). Never treated as valid.
+
+Pressure runs (bench/pressure_recompute_vs_restore, run_kind = pressure) pass
+require_pressure_normal=False and allow_swapin=True: swap-ins and pressure != 1 are the
+condition under study and stay as recorded covariates. Instead, with hog rows given:
+  invalid  the load generator was not holding its target over the timed region
+           (hog state != hold or allocated < target in a bracketing hog sample),
+           or it was not running at all
+  unknown  no hog sample brackets the row; the level never settled (settled=False)
+Battery, cold purge/residency and coverage rules are unchanged.
 """
 
 import bisect
@@ -25,10 +34,10 @@ from harness import vmstat
 from harness.preflight import PRESSURE_NORMAL
 
 BOUNDARY_FIELDS = ["swapins_delta", "swapouts_delta", "pageins_delta",
-                   "decompressions_delta", "pressure_start", "pressure_end"]
+                   "decompressions_delta", "compressions_delta", "pressure_start", "pressure_end"]
 VALIDATED_FIELDS = ["run_class", "validity", "invalid_reasons", "pressure_max",
                     "sampler_n_in_window", "sampler_max_gap_ms", "on_ac_min"]
-_COUNTERS = ("swapins", "swapouts", "pageins", "decompressions")
+_COUNTERS = ("swapins", "swapouts", "pageins", "decompressions", "compressions")
 
 
 def snap() -> dict:
@@ -54,15 +63,51 @@ def _int(v):
     return None if v in (None, "") else int(v)
 
 
+def hog_rules(row: dict, hog_rows: list[dict], hog_ts: list[int], target_bytes: int,
+              settled: bool) -> tuple[list[str], list[str]]:
+    """(invalid, unknown) reasons for a pressure-run row; see module docstring."""
+    invalid, unknown = [], []
+    if not settled:
+        unknown.append("unsettled")
+    t0, t1 = _int(row.get("t0_ns")), _int(row.get("t_end_ns"))
+    if t0 is None or t1 is None:
+        return invalid, unknown
+    lo = bisect.bisect_right(hog_ts, t0) - 1
+    hi = bisect.bisect_left(hog_ts, t1)
+    if lo < 0 or hi >= len(hog_rows):
+        unknown.append("hog_not_bracketing")
+        return invalid, unknown
+    window = hog_rows[lo:hi + 1]
+    if any(h["state"] != "hold" or h["allocated_bytes"] < target_bytes for h in window):
+        invalid.append("hog_not_holding")
+    return invalid, unknown
+
+
+def settle_status(obs: list[tuple[float, int, int]], *, window_s: float,
+                  max_swapout_mib_s: float, page_size: int) -> bool:
+    """obs: (t_s, pressure_level, cumulative swapouts pages), oldest first. Settled when
+    the last window_s seconds have one pressure level and a swapout rate below the
+    limit. Needs observations spanning at least window_s."""
+    if len(obs) < 2 or obs[-1][0] - obs[0][0] < window_s:
+        return False
+    start = next(i for i, o in enumerate(obs) if o[0] >= obs[-1][0] - window_s)
+    win = obs[max(0, start - 1):]
+    if len({o[1] for o in win}) != 1:
+        return False
+    dt = win[-1][0] - win[0][0]
+    rate = (win[-1][2] - win[0][2]) * page_size / 2**20 / dt if dt > 0 else float("inf")
+    return rate < max_swapout_mib_s
+
+
 def validate_row(row: dict, samples: list[dict], sample_ts: list[int], *, max_gap_ms: float,
-                 require_pressure_normal: bool = True) -> dict:
+                 require_pressure_normal: bool = True, allow_swapin: bool = False) -> dict:
     invalid, unknown = [], []
 
     # 1. boundary counters
     sin = _int(row.get("swapins_delta"))
     if sin is None:
         unknown.append("no_boundary_counters")
-    elif sin > 0:
+    elif sin > 0 and not allow_swapin:
         invalid.append(f"swapin={sin}")
     boundary_p = [p for p in (_int(row.get("pressure_start")), _int(row.get("pressure_end")))
                   if p is not None]
@@ -115,15 +160,29 @@ def validate_row(row: dict, samples: list[dict], sample_ts: list[int], *, max_ga
 
 
 def validate(rows: list[dict], samples_path: str, *, run_class: str, sampler_hz: float,
-             require_pressure_normal: bool = True) -> list[dict]:
+             require_pressure_normal: bool = True, allow_swapin: bool = False,
+             hog_rows: list[dict] | None = None, hog_target_bytes: int = 0,
+             settled: bool = True) -> list[dict]:
     """Return copies of rows with VALIDATED_FIELDS added and `valid` = (validity == 'valid').
-    Rows are never dropped. Allowed sampler gap: 3 sample periods."""
+    Rows are never dropped. Allowed sampler gap: 3 sample periods. hog_rows (pressure
+    runs with a load generator) adds hog_rules."""
     samples = load_samples(samples_path)
     ts = [s["t_ns"] for s in samples]
+    hog_ts = [h["t_ns"] for h in hog_rows] if hog_rows is not None else None
     max_gap_ms = 3 * 1000.0 / sampler_hz
     out = []
     for r in rows:
         v = validate_row(r, samples, ts, max_gap_ms=max_gap_ms,
-                         require_pressure_normal=require_pressure_normal)
+                         require_pressure_normal=require_pressure_normal,
+                         allow_swapin=allow_swapin)
+        if hog_rows is not None or not settled:
+            inv, unk = hog_rules(r, hog_rows or [], hog_ts or [], hog_target_bytes, settled) \
+                if hog_rows is not None else ([], ["unsettled"])
+            reasons = [x for x in v["invalid_reasons"].split(";") if x]
+            v["invalid_reasons"] = ";".join(reasons + inv + unk)
+            if inv:
+                v["validity"] = "invalid"
+            elif unk and v["validity"] == "valid":
+                v["validity"] = "unknown"
         out.append({**r, "run_class": run_class, **v, "valid": v["validity"] == "valid"})
     return out

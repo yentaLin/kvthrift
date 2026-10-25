@@ -13,6 +13,9 @@ command-line order.
   warm                 restore; KV file verified fully in page cache   (warm_page_cache)
   cold                 sudo -n purge, verify residency == 0, restore   (cold_after_global_purge)
   recompute_postpurge  sudo -n purge, then prefill               (recompute_after_global_purge)
+--wired-limit (default max_recommended, as vllm-metal sets it) is applied with
+mx.set_wired_limit before the model loads and recorded in meta.wired_limit. Runs before
+2026-10-25 (r3 included) never set it, i.e. the MLX default 0.
 `purge` drops the whole unified buffer cache, not just the KV file, so "cold" means
 cold-after-global-purge: other file-backed pages are evicted too.
 
@@ -48,7 +51,8 @@ from mlx_lm.models.cache import make_prompt_cache
 
 from harness import kvio, measure, validity
 from harness.meta import collect, end_state
-from harness.model import expected_kv_bytes_per_token, load_config, load_model
+from harness.model import (WIRED_POLICIES, apply_wired_limit, expected_kv_bytes_per_token,
+                           load_config, load_model)
 from harness.preflight import gate
 from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
 from harness.timing import now_ns
@@ -82,6 +86,8 @@ def parse_args():
                     help="prompt tokens (mx.random) and mode order (random.Random)")
     ap.add_argument("--mode-order", choices=["shuffled", "fixed"], default="shuffled",
                     help="per-rep mode order (default: shuffled per N and rep)")
+    ap.add_argument("--wired-limit", choices=WIRED_POLICIES, default="max_recommended",
+                    help="mx.set_wired_limit policy (max_recommended = vllm-metal's setting)")
     ap.add_argument("--name", default="phase1")
     ap.add_argument("--force", action="store_true",
                     help="run even if preflight fails; labelled run_class=forced")
@@ -137,6 +143,7 @@ def main():
     with kvio.KVTempDir() as tmp, Sampler(run.file("samples.csv"), args.sampler_hz):
         meta_extra["kv_tmp_dir"] = tmp
         # Sampler is already running, so swap/pressure during the model load is observed.
+        meta_extra["wired_limit"] = apply_wired_limit(args.wired_limit)
         t_load0 = now_ns()
         model, _, config, snapshot = load_model(args.model)
         meta_extra["model_load_window_ns"] = [t_load0, now_ns()]

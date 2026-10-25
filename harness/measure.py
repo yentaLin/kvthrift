@@ -112,6 +112,25 @@ def make_reference(model, tokens, step, path, budget, est_bytes) -> tuple[dict, 
     return ref, info
 
 
+def gpu_wake(model, n_tokens: int = 16) -> dict:
+    """Untimed: prefill n_tokens zeros + one decode on a throwaway cache, never touching
+    a KV file. Used after an idle hold so the post-idle first-use penalty (seen as
+    warm_idle in bench/diag_cold_decode) stays outside the next timed row. It also
+    faults back any weights the system evicted during the hold, so its own duration and
+    process pageins are returned as covariates of that eviction."""
+    pr0 = vmstat.proc_rusage(os.getpid()) or {}
+    t0 = now_ns()
+    cache = make_prompt_cache(model)
+    out = model(mx.zeros((1, n_tokens), dtype=mx.int32), cache=cache)
+    out = model(mx.argmax(out[:, -1:, :], axis=-1), cache=cache)
+    t1 = sync(out)
+    pr1 = vmstat.proc_rusage(os.getpid()) or {}
+    del cache, out
+    mx.clear_cache()
+    return {"wake_ms": ms(t0, t1),
+            "wake_pid_pageins": (pr1["pageins"] - pr0["pageins"]) if pr0 and pr1 else None}
+
+
 def warm_read(path):
     """Untimed read so every page of the KV file is in the page cache."""
     c = load_prompt_cache(path)

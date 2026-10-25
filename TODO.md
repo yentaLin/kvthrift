@@ -17,7 +17,12 @@
 - [x] tests/test_validity.py (`uv run python -m tests.test_validity`).
 
 ## Next steps — order (decided 2026-10-25)
-1. Controlled memory-pressure experiment (design + implement) — first. H2 asks how
+1. Controlled memory-pressure experiment — implemented 2026-10-25
+   (docs/D1_pressure_design.md; harness/hog.py, bench/pressure_recompute_vs_restore.py,
+   analysis/pressure.py, tests/test_pressure.py). 1B plumbing OK. Open: restore_natural
+   mixes page-cache ageing with the post-sleep idle penalty (design doc section 13);
+   then calibration + L0/L1/L2 x wired {0, max_recommended} on 8B (user-launched).
+   Original note: H2 asks how
    pressure changes recompute vs restore, but the validity rules drop every row with
    pressure != 1 or swap-ins, so idle-machine rows cannot answer it. Pressure must be an
    independent variable (e.g. a separate non-MLX process that allocates and touches
