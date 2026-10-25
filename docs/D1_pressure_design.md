@@ -178,3 +178,25 @@ N = 16 剛好是 block 中 sleep 之後的第一列，這與 1B 診斷中 `warm_
   cache 做 1-token prefill），把閒置懲罰移出計時區；
 - (b) 不修改，但新增 matched 的 `warm_idle` 對照列（warm 讀取後 sleep 同樣時間），在分析時相減；
 - (c) 只用 block 中第二列以後的 natural 列。
+
+## 14. 校準不再以 swap 為阻擋條件（2026-10-25，經確認的方法變更）
+
+**觀察**（`results/20261025_132532_pressure_L0_wiredmax_recommended`，formal，60/60 valid）：
+重開機後 swap 為 0；載入 8B（wired = max_recommended）後 2.5 s 內 pressure 到 2、compressor 由
+2.7 GiB 增至 5.0 GiB，reference pass 與 settle 期間其他 process 被 swap out 約 810 MiB（計時開始後
+沒有新的 swapout）。因此每個 8B run 結束後 swap 約 750 MiB，超過 preflight 的 500 MiB 門檻。
+
+**變更**：`bench/pressure_recompute_vs_restore.py` 的校準不再以 swap 為阻擋條件，只記錄
+`meta.pre_load_state`（載入 model 前）與 `meta.start_state`（載入後）。只有 `--hog-gib 0`（L0）仍要求
+swap < 500 MiB。理由：校準不量延遲，只決定 L1 / L2 的負載大小，而 L1 / L2 本來就繼承先前 run 的 swap
+（決定 #7），在同樣的狀態下校準較一致。
+
+**執行順序**（兩段，各從重開機開始，兩次校準都緊接在一個 8B L0 run 之後）：
+
+1. 重開機 → L0（wired 0）→ 校準（max_recommended）→ L1（max_recommended）→ L2（max_recommended）
+2. 重開機 → L0（max_recommended，第二次，作為重開機後的重現性檢查）→ 校準（wired 0）→ L1（wired 0）→ L2（wired 0）
+
+剩下的不對稱：兩次校準之前的 L0 使用的 wired 設定不同，`pre_load_state` 會記錄實際的 swap 與 compressor。
+
+**留待第 2 項（閒置 sweep）決定**：同一個 L0 run 中 15 列 recompute 有 11 列在計時區內有 swap-in
+（其他 process 讀回頁面，單列最多 976 pages）。閒置規則下這些列都會是 invalid。

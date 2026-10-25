@@ -41,8 +41,9 @@ residency failure. Unknown: coverage gaps, hog not bracketing, level not settled
 Assertions (a), (b), (d) as in Phase 1; (c) (cold > warm) is not asserted, because under
 pressure warm may legitimately lose its page cache.
 
-Preflight: swap gates only calibration and --hog-gib 0 runs; later levels inherit swap
-from earlier ones (design decision 7), recorded in meta.start_state.
+Preflight: swap gates only --hog-gib 0 (L0) runs. Calibration and L1/L2 inherit swap
+from earlier runs (design decision 7; calibration since 2026-10-25, design doc section
+14), recorded in meta.pre_load_state (calibration) / meta.start_state.
 """
 
 import argparse
@@ -151,6 +152,7 @@ def calibrate(args, pre, run_class):
     meta = {"run_class": run_class, "run_kind": "pressure_calibration", "preflight": pre,
             "model": args.model, "staircase": args.calibrate}
     with Sampler(run.file("samples.csv"), args.sampler_hz):
+        meta["pre_load_state"] = system_state()   # swap / compressor left by earlier runs
         meta["wired_limit"] = apply_wired_limit(args.wired_limit)
         t_load0 = now_ns()
         load_model(args.model)
@@ -223,7 +225,7 @@ def main():
     args = parse_args()
     install_sigterm_handler()
     do_cold = not args.no_cold and not args.calibrate
-    swap_gating = bool(args.calibrate) or args.hog_gib == 0
+    swap_gating = not args.calibrate and args.hog_gib == 0
     pre = gate([args.model], cold=do_cold, force=args.force, swap_gating=swap_gating)
     if do_cold and pre["checks"]["purge_available"]["status"] != "PASS":
         sys.exit("cold mode needs passwordless `sudo -n /usr/sbin/purge`; rerun with --no-cold "
