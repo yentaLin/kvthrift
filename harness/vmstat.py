@@ -133,7 +133,8 @@ def proc_rusage(pid: int) -> dict | None:
     if _libproc.proc_pid_rusage(pid, _RUSAGE_INFO_V2, ctypes.byref(info)) != 0:
         return None
     return {k: getattr(info, k) for k in ("phys_footprint", "resident_size", "pageins",
-                                          "diskio_bytesread", "diskio_byteswritten")}
+                                          "diskio_bytesread", "diskio_byteswritten",
+                                          "wired_size")}
 
 
 # Thermal state. Two system signals, both cheap (~us after the first call), read
