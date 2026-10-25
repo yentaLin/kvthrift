@@ -33,6 +33,13 @@
    with --cold). Serves as the baseline the pressure runs are compared against.
 3. Phase 1b paged simulation + measured KV write cost (not only reference-pass info).
 4. Phase 1 remainder: N up to 8192, 8-bit KV, Qwen2.5-7B.
+Implemented 2026-10-25 on branch impl-remaining (all section-8 defaults): Phase 1
+extra modes (recompute_last, raw_warm/raw_cold), --kv-bits, --long-n/--long-reps and
+segmented cost-model fits; bench/phase1b_paged_restore.py (+ harness/paged_io.py);
+bench/phase1c_vllm_ttft.py; bench/phase2_h1_victim.py (hog touch latency);
+bench/phase3_mlx_memory.py (F1, F2); bench/phase3_f3_pressure_events.py +
+tools/pressure_events.swift; analysis/h3_reuse.py. MLX-free tests pass; 1B plumbing
+pending until the pressure runs are done (design doc section 10).
 Designs for everything after the pressure experiment (Phase 1 remainder, 1b, 1c on
 vllm-metal main's native offload, Phase 2 H1, Phase 3 F1-F3, Phase 4 H3) and the
 proposed run order: docs/D1_remaining_design.md (draft 2026-10-25, awaiting

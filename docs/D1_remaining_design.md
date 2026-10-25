@@ -1,8 +1,7 @@
 # D1 其餘階段設計（草案，待一次確認）
 
-狀態：**設計草案，尚未實作**（2026-10-25）。涵蓋受控 pressure 實驗（已實作，見
-`docs/D1_pressure_design.md`）之後的所有階段。依 CLAUDE.md 規則 7，確認後才改程式。
-每個決定都附預設建議，彙整在第 8 節；全部照預設時，只需要回覆「照預設」。
+狀態：**第 8 節全部照預設確認，程式已實作**（2026-10-25，branch `impl-remaining`）；
+MLX 相關的 1B plumbing 檢查尚未執行（見第 10 節）。實作與本文的差異見第 9 節。
 
 ---
 
@@ -210,3 +209,55 @@ warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；�
 | H3-1 | 對話資料 | WildChat；LMSYS-Chat-1M 可選 |
 | H3-2 | Admission 政策 | 上述 4 種；磁碟上限 {5, 20, 50 GB} |
 | X1 | 實作順序 | 依第 7 節；每完成一項都先跑 1B plumbing、commit，再給你啟動指令 |
+
+---
+
+## 9. 實作與設計的差異（依規則 7 明確列出）
+
+| 項目 | 設計 | 實作 | 原因 |
+|---|---|---|---|
+| R2 | `--logits last` 旗標 | Phase 1 bench 的額外 mode `recompute_last`（`--extra-modes`），與其他 mode 一起在每個 rep 隨機排序 | 同一個 run 內成對比較，不受跨 run 的漂移影響；`measure.prefill(logits="last")` 只對最後位置算 lm_head |
+| 1.2 raw read | 「8 MiB pread」 | 單執行緒 `preadv`，32 MiB 一次（與 MLX 0.32.1 `ParallelFileReader` 的批次大小相同）；新增 `raw_warm`、`raw_cold` 兩個 mode | 與 restore 的讀取粒度一致；MLX 的 reader 可能用多執行緒，這點列為 caveat |
+| 1.1 長 N | 依 chunk 分段擬合 | `phase1_costmodel` 主擬合只用 N ≤ prefill_step；N > prefill_step 另放在 `long_segment`（夠多 N 才擬合，否則只列中位數）；`raw_read` 另做線性擬合 | 不跨 regime 外推 |
+| 1.4 8-bit KV | – | `--kv-bits 8`；assertion (a) 用量化後的 bytes/token（packed + 每 64 個元素一組 fp16 scale/bias）；recompute 的量化在計時區內 | 與 mlx_lm generate 一致 |
+| 2 Phase 1b | 讀取狀態含 natural | 只有 `paged_warm`、`paged_cold`；natural 留給 pressure 實驗 | 1b 在閒置機器上跑，natural 沒有意義 |
+| 2 Phase 1b | 寫入計時 | 每個 (N, 配置, 寫入方式) 一列，**沒有 reps** | 寫入預算：step 1 約 4.9 GB；讀取與寫入方式無關，讀取用最後寫入的檔案 |
+| 2 Phase 1b | scatter 到 paged pool | 重組成 mlx_lm 的 contiguous `KVCache`（每層一個） | harness 的模型用 contiguous cache；真實的 paged scatter 由 Phase 1c 驗證 |
+| 3 Phase 1c | – | client 以 `/metrics` 前後差值確認每次命中的來源；沒看到命中的列標 `no_cache_hit_counted`，不丟棄 | fs tier 參數（`type`/`root_dir`/`max_size_gib`）取自 `fs_tier.py` 的 constructor，第一次啟動時要從 server log 確認 |
+| 4 H1 | 受害者被逐出的量 | 以受害者 `phys_footprint` 的下降當 proxy（只反映 swap，不含 compression），另外列 system compressions | macOS 沒有 per-process 的 compressed bytes |
+| 5 F1 | process wired | 同時記錄 system `wire_count` 與 `proc_rusage.wired_size`；以 system 為主 | Metal residency 是否算進 process wired_size 未經驗證 |
+| 5 F3 | – | 事件可以比 100 Hz 輪詢早最多 0.5 s 仍算 match | 輪詢本身有延遲 |
+| 6 H3 | – | 每輪的時間 = 對話 timestamp + 輪次 × 60 s（WildChat 沒有每輪時間）；cost_model 政策的 P(reuse) 依輪次線上估計（Laplace prior）；讀 `.parquet` 需要 `pyarrow`（未安裝，`uv add pyarrow` 由你決定） | 資料限制 |
+
+## 10. 尚未完成的驗證與啟動指令
+
+**你跑完 pressure 量測後，我會先跑這些 1B plumbing（每個 < 2 分鐘），再 merge 回 main：**
+Phase 1（`--extra-modes recompute_last raw_warm --kv-bits 8`、`--long-n` 小 N 版本）、Phase 1b（小 N、
+兩種配置）、F1、F2（小 size）、H1（短 phase）、F3（小 staircase）。Phase 1c 需要 server，H3 需要資料，
+這兩項只做了不連線的自測。
+
+**正式量測（8B，你啟動；merge 之後）：**
+
+```
+# 第 2 項：8B sweep × 2 wired
+uv run python -m bench.phase1_recompute_vs_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --n 16 64 128 256 512 1024 2048 --reps 5 --wired-limit max_recommended --name sweep_8b_16bit
+uv run python -m bench.phase1_recompute_vs_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --n 16 64 128 256 512 1024 2048 --reps 5 --wired-limit 0 --name sweep_8b_16bit
+# 第 3 項：Phase 1 其餘
+uv run python -m bench.phase1_recompute_vs_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --n 256 1024 2048 4096 8192 --reps 5 --extra-modes recompute_last raw_warm raw_cold --name phase1_long_8b
+uv run python -m bench.phase1_recompute_vs_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --n 16 64 128 256 512 1024 2048 --reps 5 --kv-bits 8 --name sweep_8b_kv8
+# 第 4 項：Phase 1b（step 1，再 step 2）
+uv run python -m bench.phase1b_paged_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --n 256 1024 2048 --reps 5 --max-write-gb 6
+uv run python -m bench.phase1b_paged_restore --model mlx-community/Llama-3.1-8B-Instruct-4bit --layouts per_chunk --blocks-per-chunk 1 --write-modes buffered --threads 1 4 --orders seq shuffled
+# 第 5 項：F1、F2（F2 在 L0 與 L2 各一次）
+uv run python -m bench.phase3_mlx_memory --experiment f1 --model mlx-community/Llama-3.1-8B-Instruct-4bit
+uv run python -m bench.phase3_mlx_memory --experiment f2
+uv run python -m bench.phase3_mlx_memory --experiment f2 --hog-gib <L2>
+# 第 6 項：H1（wired × model × W，共 12 個 run；示範一個）
+uv run python -m bench.phase2_h1_victim --model mlx-community/Llama-3.1-8B-Instruct-4bit --wired-limit max_recommended --victim-gib 4
+# 第 7 項：F3
+uv run python -m bench.phase3_f3_pressure_events --staircase 0.5 5 12
+# 第 8 項：Phase 1c（先依 bench/phase1c_vllm_ttft.py 的說明啟動 vllm serve）
+uv run python -m bench.phase1c_vllm_ttft --offload on --gpu-flush-tokens <G> --host-flush-tokens <H> --server-cmd "<vllm serve ...>"
+# 第 9 項：H3（先下載 WildChat 的 .jsonl 或 .parquet）
+uv run python -m analysis.h3_reuse <data files> --costmodel results/<8B sweep>/costmodel.json
+```
