@@ -56,8 +56,20 @@ def test_memory():
     m.touch(6 * hog.PAGE)                            # one full round
     assert m.maps[1][hog.PAGE + 8] == (before + 1) & 0xFF
     assert m.touched == 6 * hog.PAGE
+    lt = m.last_touch
+    assert lt["touch_pages"] == 6 and lt["touch_p50_us"] <= lt["touch_p99_us"] <= lt["touch_max_us"]
     m.release()
     assert m.allocated == 0 and not m.maps
+
+
+def test_read_rows(tmp):
+    path = os.path.join(tmp, "hog.csv")
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["t_ns", "state", "touch_ms", "touch_pages", "reason"])
+        w.writeheader()
+        w.writerow({"t_ns": 5, "state": "hold", "touch_ms": "1.5", "touch_pages": "", "reason": ""})
+    r = hog.read_rows(path)[0]
+    assert r == {"t_ns": 5, "state": "hold", "touch_ms": 1.5, "touch_pages": None, "reason": ""}, r
 
 
 def test_settle():
@@ -127,4 +139,5 @@ if __name__ == "__main__":
     test_settle()
     with tempfile.TemporaryDirectory() as tmp:
         test_pressure_validity(tmp)
+        test_read_rows(tmp)
     print("tests/test_pressure.py: all passed")

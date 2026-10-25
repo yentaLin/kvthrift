@@ -12,7 +12,9 @@ compressor works page by page; calibration checks it through the compressor rati
 
 Modes: idle (pages written once, never touched again, like a background app) or
 active (--touch-mib-s > 0: one byte per page rewritten round-robin while holding, so
-pages the kernel compressed or swapped out must come back).
+pages the kernel compressed or swapped out must come back). In active mode every page
+touch is timed (perf_counter_ns), and each tick logs touch_pages, touch_ms and the
+p50 / p99 / max per-page latency in us: the victim-side latency for Phase 2 (H1).
 
 hog.csv: one row per tick (--hz). state is ramp | hold | step | done | release.
 Safety, checked every tick; the first trigger releases all memory, writes the reason
@@ -47,7 +49,9 @@ PRESSURE_WARN, PRESSURE_CRITICAL = 2, 4
 EXIT_SAFETY = 3
 FIELDS = ["t_ns", "state", "target_bytes", "allocated_bytes", "touched_bytes", "footprint",
           "pressure_level", "swap_used", "swapouts_since_start_bytes", "compressor_pages",
-          "uncompressed_in_compressor_pages", "reason"]
+          "uncompressed_in_compressor_pages", "pid_pageins", "touch_pages", "touch_ms",
+          "touch_p50_us", "touch_p99_us", "touch_max_us", "reason"]
+TOUCH_FIELDS = ["touch_pages", "touch_ms", "touch_p50_us", "touch_p99_us", "touch_max_us"]
 
 
 @dataclass
@@ -93,6 +97,7 @@ class Memory:
         self.touched = 0
         self._cursor = 0
         self._block = memoryview(random.Random(0).randbytes(RANDOM_BLOCK))  # slices without copies
+        self.last_touch: dict = {}
 
     def add_chunk(self, nbytes: int):
         nbytes = _page_align(nbytes)
@@ -112,17 +117,28 @@ class Memory:
             return
         pages = [len(m) // PAGE for m in self.maps]
         total = sum(pages)
+        clock = time.perf_counter_ns
+        lat = []
+        t_start = clock()
         for _ in range(max(1, nbytes // PAGE)):
             p = self._cursor % total
             for i, n in enumerate(pages):
                 if p < n:
                     m = self.maps[i]
                     off = p * PAGE + 8
+                    t = clock()
                     m[off] = (m[off] + 1) & 0xFF
+                    lat.append(clock() - t)
                     break
                 p -= n
             self._cursor += 1
-        self.touched += max(1, nbytes // PAGE) * PAGE
+        self.touched += len(lat) * PAGE
+        lat.sort()
+        self.last_touch = {
+            "touch_pages": len(lat), "touch_ms": (clock() - t_start) / 1e6,
+            "touch_p50_us": lat[len(lat) // 2] / 1e3,
+            "touch_p99_us": lat[min(len(lat) - 1, int(len(lat) * 0.99))] / 1e3,
+            "touch_max_us": lat[-1] / 1e3}
 
     def release(self):
         for m in self.maps:
@@ -175,8 +191,9 @@ class Hog:
             "swap_used": swap_used, "swapouts_since_start_bytes": swapout_bytes,
             "compressor_pages": st["compressor_page_count"],
             "uncompressed_in_compressor_pages": st["total_uncompressed_pages_in_compressor"],
-            "reason": reason,
+            "pid_pageins": pr.get("pageins", -1), **self.mem.last_touch, "reason": reason,
         })
+        self.mem.last_touch = {}
         self.f.flush()
         return safety_reason({
             "pressure_level": pressure,
@@ -249,11 +266,18 @@ class Hog:
         return EXIT_SAFETY if reason else 0
 
 
+def _num(v: str):
+    if v == "":
+        return None
+    return float(v) if any(c in v for c in ".eE") else int(v)
+
+
 def read_rows(path: str) -> list[dict]:
-    """hog.csv rows with numeric columns as int (state/reason stay strings)."""
+    """hog.csv rows: numeric columns as int / float, empty as None (state/reason stay
+    strings)."""
     try:
         with open(path, newline="") as f:
-            return [{k: (v if k in ("state", "reason") else int(v)) for k, v in r.items()}
+            return [{k: (v if k in ("state", "reason") else _num(v)) for k, v in r.items()}
                     for r in csv.DictReader(f)]
     except FileNotFoundError:
         return []
