@@ -19,7 +19,8 @@ f1_steps.csv per fraction: wired before / end of idle / end of after_step, first
 the system wired pages fell by >= --drop-mib below the value at set time (None if
 never), decode_ms.
 
-F2. For each size in --sizes-gib: allocate an FP16 array of that size (eval), then
+F2. For each size in --sizes-gib: allocate an FP16 array of that size (eval, then
+clear_cache and --wait-s so generation temporaries are gone before 'allocated'), then
   variant clear_cache:  del -> poll --wait-s -> mx.clear_cache() -> poll --wait-s
   variant cache_limit0: mx.set_cache_limit(0) -> del -> poll --wait-s (limit restored after)
 Per poll: mx active / cache memory, process phys_footprint, system free pages. f2_steps.csv
@@ -162,6 +163,8 @@ def run_f2(args, run, poller, meta):
             poller.poll(1.0, "before", label)
             a = mx.random.normal((int(size * GIB) // 2,), dtype=mx.float16)
             mx.eval(a)
+            mx.clear_cache()  # drop generation temporaries: 'allocated' holds only the array
+            time.sleep(args.wait_s)
             held = poller.snap("allocated", label)
             steps.write({"size_gib": size, "variant": variant, "step": "allocated",
                          **{k: held[k] for k in ("mlx_active", "mlx_cache", "footprint", "free_pages")}})

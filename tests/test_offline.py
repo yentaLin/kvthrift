@@ -62,6 +62,12 @@ def test_skew_and_requests():
     assert rs[2]["tokens"] == [1, 1, 1]                   # whole history up to user turn 2
 
 
+def test_token_ids():
+    assert h3.token_ids([5, 6]) == [5, 6]
+    assert h3.token_ids({"input_ids": [5, 6], "attention_mask": [1, 1]}) == [5, 6]
+    assert h3.token_ids({"input_ids": [[5, 6]]}) == [5, 6]
+
+
 def test_metrics():
     text = """# HELP x
 vllm:prefix_cache_hits_total{model="m"} 10
@@ -79,5 +85,6 @@ if __name__ == "__main__":
     test_store()
     test_simulate()
     test_skew_and_requests()
+    test_token_ids()
     test_metrics()
     print("tests/test_offline.py: all passed")

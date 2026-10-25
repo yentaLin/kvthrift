@@ -108,7 +108,7 @@ def main():
     meta_extra = {"run_class": run_class, "preflight": pre, "model": args.model,
                   "snapshot": str(snapshot), "kv_bytes_per_token_expected": bpt,
                   "modes_order_per_rep": modes, "mlx_load_impl": (
-                      "mlx 0.32.1 include/mlx/io/load.h: mx.load -> lazy Load primitive over "
+                      f"mlx {mx.__version__} include/mlx/io/load.h: mx.load -> lazy Load primitive over "
                       "ParallelFileReader (fd + pread, 32 MiB batches, thread pool); libmlx "
                       "also imports mmap, so the runtime probe below is the evidence")}
 

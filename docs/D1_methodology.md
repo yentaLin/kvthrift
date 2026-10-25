@@ -38,7 +38,8 @@ pressure ≠ 1 的列，所以閒置機器的數據無法回答 H2 中「pressur
 | GPU working set | `max_recommended_working_set_size` 12713115648 B | `meta.device_info` |
 | OS | macOS 26.6.2，page size 16 KiB | `meta.macos`, `meta.page_size` |
 | Python | 3.12.13（uv 管理，`uv.lock` 鎖定版本） | `meta.python` |
-| MLX / mlx_lm | 0.32.1 / 0.32.0 | `meta.mlx`, `meta.mlx_lm` |
+| MLX / mlx_lm | 0.32.4 / 0.32.0（commit `a733235` 起；r3 與更早的 run 為 0.32.1） | `meta.mlx`, `meta.mlx_lm` |
+| vllm-metal | `dafa052`（0.32.0，editable，`../vllm-metal`） | `uv.lock` |
 | Wired limit | `--wired-limit`：`max_recommended`（預設，同 vllm-metal）或 `0`（MLX 預設；2026-10-25 前的所有 run） | `meta.wired_limit` |
 | 環境變數 | 只記錄 allowlist（如 `HF_HUB_OFFLINE`、MLX 實際讀取的 `MLX_*`） | `meta.env` |
 
@@ -77,7 +78,8 @@ KV 檔放在暫存目錄（含 `.metadata_never_index` 以避免 Spotlight 讀�
 | `recompute_postpurge` | `recompute_after_global_purge` | 同樣 purge，記錄 `purge_rc` | 從空 cache prefill |
 | `warm_idle`（僅 `bench/diag_cold_decode.py`） | – | warm 準備後 sleep，時間等於同一 rep 的 purge_ms | 從檔案 restore |
 
-Restore 路徑：`load_prompt_cache` → `mx.load`。依 MLX 0.32.1 標頭與執行期 `lsof` 探測，
+Restore 路徑：`load_prompt_cache` → `mx.load`。依 MLX 0.32.1 與 0.32.4 的標頭（`mlx/io/load.h`）與執行期 `lsof` 探測（0.32.4：
+`results/20261025_113157_plumb_diag_lsof_FORCED`），
 `mx.load` 建立 lazy 的 `Load` primitive，透過 `ParallelFileReader`（fd + pread，32 MiB 批次）
 讀取；檔案**不是** mmap，eval 後 fd 即關閉。每列 restore 後另記錄 `resident_after`（不計時）。
 

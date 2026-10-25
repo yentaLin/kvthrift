@@ -87,6 +87,15 @@ def load_conversations(paths: list[Path], limit: int | None) -> list[dict]:
     return out
 
 
+def token_ids(rendered) -> list[int]:
+    """apply_chat_template(tokenize=True) returns a list in transformers 4 and a
+    BatchEncoding (input_ids, attention_mask) in transformers 5."""
+    ids = rendered["input_ids"] if hasattr(rendered, "keys") else rendered
+    if ids and isinstance(ids[0], list):          # batched form of one conversation
+        ids = ids[0]
+    return [int(i) for i in ids]
+
+
 def requests_from(conversations: list[dict], render, turn_gap_s: float) -> list[dict]:
     """render(messages) -> token ids. One request per user turn, sorted by time."""
     reqs = []
@@ -247,7 +256,8 @@ def main(argv=None):
 
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(args.tokenizer_repo)
-    render = lambda msgs: tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=True)
+    render = lambda msgs: token_ids(tok.apply_chat_template(msgs, add_generation_prompt=True,
+                                                            tokenize=True))
     convs = load_conversations(args.data, args.max_conversations)
     reqs = requests_from(convs, render, args.turn_gap_s)
     for r in reqs:

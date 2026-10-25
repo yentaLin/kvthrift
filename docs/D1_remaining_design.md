@@ -1,7 +1,7 @@
 # D1 其餘階段設計（草案，待一次確認）
 
 狀態：**第 8 節全部照預設確認，程式已實作**（2026-10-25，branch `impl-remaining`）；
-MLX 相關的 1B plumbing 檢查尚未執行（見第 10 節）。實作與本文的差異見第 9 節。
+2026-10-25 已 merge 回 main，環境升到 MLX 0.32.4，1B plumbing 完成（見第 10 節）。實作與本文的差異見第 9 節。
 
 ---
 
@@ -229,7 +229,24 @@ warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；�
 | 5 F3 | – | 事件可以比 100 Hz 輪詢早最多 0.5 s 仍算 match | 輪詢本身有延遲 |
 | 6 H3 | – | 每輪的時間 = 對話 timestamp + 輪次 × 60 s（WildChat 沒有每輪時間）；cost_model 政策的 P(reuse) 依輪次線上估計（Laplace prior）；讀 `.parquet` 需要 `pyarrow`（未安裝，`uv add pyarrow` 由你決定） | 資料限制 |
 
-## 10. 尚未完成的驗證與啟動指令
+## 10. 驗證狀態與啟動指令
+
+**1B plumbing（MLX 0.32.4，2026-10-25，全部 forced：機器當時 pressure 2、swap 5.5 GiB）**：
+
+| 項目 | 結果目錄（`results/`） | 結果 |
+|---|---|---|
+| Phase 1 額外 mode | `20261025_113042_plumb_p1_extra_FORCED` | assertion 全過；`recompute_last` logits 位元相同；raw_warm 約 6.5 GB/s |
+| 8-bit KV | `*_plumb_p1_kv8_FORCED` | 17408 B/token（FP16 的 53%）；(b) 通過；64 步 top-1 一致率 1.0 |
+| 長 N / 多 chunk | `20261025_113130_plumb_p1_long_FORCED` | prefill_step 128 時多 chunk 的 logits 位元相同；costmodel 分段、paper 圖正常 |
+| mmap 探測 | `20261025_113157_plumb_diag_lsof_FORCED` | 與 0.32.1 相同：lazy 時開 fd，eval 後不持有，不是 mmap |
+| Pressure | `*_plumb_mlx0324_*` | L0、1 GiB、校準、跨 run 分析正常 |
+| Phase 1b | `*_plumb_p1b_FORCED` | (b) 通過；buffered 寫入後 residency 1.0、nocache 為 0.0 |
+| F1 / F2 | `*_plumb_f1_FORCED`、`*_plumb_f2_FORCED` | 正常；F2 修正：配置後先 `clear_cache` 再記錄基準（`mx.random.normal` 的暫存會被算進去） |
+| H1 / F3 | `*_plumb_h1_FORCED`、`*_plumb_f3_FORCED` | 正常（F3 的小 staircase 沒有觸發 pressure 轉換） |
+| H3 | 合成資料（scratchpad） | 修正：transformers 5 的 `apply_chat_template` 回傳 `BatchEncoding` |
+
+**未由我驗證**：所有需要 `sudo -n purge` 的 cold 路徑（`cold`、`raw_cold`、`paged_cold`；CLAUDE.md 規則 1）、
+Phase 1c（需要 server；`kv-profiling` 的環境沒有安裝 vLLM）。
 
 **你跑完 pressure 量測後，我會先跑這些 1B plumbing（每個 < 2 分鐘），再 merge 回 main：**
 Phase 1（`--extra-modes recompute_last raw_warm --kv-bits 8`、`--long-n` 小 N 版本）、Phase 1b（小 N、
