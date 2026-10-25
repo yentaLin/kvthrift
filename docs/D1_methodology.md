@@ -116,6 +116,18 @@ system 邊界計數（約 5 µs）在 `t0` 之前與 `t_tok2` 之後讀取，不
 
 ---
 
+### 4.1 額外 mode 與選項（2026-10-25 起，`--extra-modes`、`--kv-bits`）
+
+| mode / 選項 | 定義 | 計時 |
+|---|---|---|
+| `recompute_last` | prefill 時以 `model.model` 取 hidden states，只對最後位置呼叫 lm_head（`measure.prefill(logits="last")`）；KV 與 decode 不變 | 與 `recompute` 相同的端點 |
+| `raw_warm` / `raw_cold` | 不經 safetensors / MLX：一般 fd，單執行緒 `preadv` 每次 32 MiB 讀進預先配置的 bytearray（`measure.raw_read`）；warm 先讀一次檔案，cold 先 global purge，residency 規則同 warm / cold | `raw_read_ms`；沒有 decode |
+| `--kv-bits 8\|4` | reference、KV 檔與每列 recompute 都使用 `to_quantized(group_size=64, bits)`；recompute 的量化在 `t_kv` 之前；assertion (a) 使用量化後的 bytes/token；精度（首步 logits 最大差、64 步 top-1 一致率）在 reference pass 不計時量測 | 同上 |
+| `--long-n` / `--long-reps` | N ≥ long-n（預設 4096）只跑 long-reps（預設 3）次 | – |
+
+Cost model（`analysis/phase1_costmodel.py`）的主擬合只使用 N ≤ `prefill_step`；更長的 N 屬於多 chunk
+的 prefill，另外列在 `long_segment`。
+
 ## 5. Warmup、repetitions 與執行順序
 
 - 每個 N：reference pass → warmup（`--warmup`，預設 1 次：一次未計時 recompute、一次 warm 讀取、
