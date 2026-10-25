@@ -26,7 +26,6 @@ import time
 
 from harness import hog as hoglib
 from harness import vmstat
-from harness.meta import end_state
 from harness.preflight import REPO_ROOT, gate
 from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
 
@@ -83,6 +82,7 @@ def match_events(trans: list[tuple[int, int]], events: list[tuple[int, int]],
 
 
 def main():
+    from harness.meta import end_state  # imports MLX (versions); keep tests MLX-free
     args = parse_args()
     install_sigterm_handler()
     pre = gate([], cold=False, force=args.force)
