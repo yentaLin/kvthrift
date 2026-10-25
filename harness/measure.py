@@ -44,7 +44,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import load_prompt_cache, make_prompt_cache
 
 from harness import kvio, validity, vmstat
-from harness.model import cache_dtype, cache_state_bytes
+from harness.model import cache_dtype, cache_state_bytes, lm_head
 from harness.timing import ms, now_ns, sync
 
 PHASES = ["load", "kv_eval", "decode1", "decode2"]
@@ -74,24 +74,71 @@ def reset_mlx_memory() -> int:
     return mx.get_cache_memory()
 
 
-def prefill(model, tokens, step, cache):
+LOGITS_POLICIES = ("all", "last")
+KV_GROUP_SIZE = 64
+
+
+def prefill(model, tokens, step, cache, logits: str = "all"):
     """Chunked prefill, same per-chunk eval/clear_cache as mlx_lm generate_step.
-    Returns last-position logits (lazy)."""
+    Returns last-position logits (lazy).
+    logits='all': the model's own __call__, lm_head on every position of the last chunk
+    (the Phase 1 default). logits='last': model.model for hidden states, lm_head on the
+    last position only (what a serving engine computes); KV and decode are unchanged."""
     n = tokens.shape[1]
     for i in range(0, n, step):
-        out = model(tokens[:, i:i + step], cache=cache)
-        if i + step < n:
+        chunk = tokens[:, i:i + step]
+        last_chunk = i + step >= n
+        if logits == "last" and last_chunk:
+            h = model.model(chunk, cache=cache)
+            return lm_head(model, h[:, -1:, :])[:, -1, :]
+        out = model(chunk, cache=cache)
+        if not last_chunk:
             mx.eval([c.state for c in cache])
             mx.clear_cache()
     return out[:, -1, :]
 
 
-def make_reference(model, tokens, step, path, budget, est_bytes) -> tuple[dict, dict]:
-    """Prefill once, write the KV file, and compute the fixed continuation.
-    Returns (ref for timed(), info for meta.json)."""
+def quantize_cache(cache, kv_bits: int):
+    """In place: replace every KVCache entry with to_quantized(KV_GROUP_SIZE, kv_bits)
+    (mlx_lm maybe_quantize_kv_cache with quantized_kv_start=0). No-op for 16."""
+    if kv_bits != 16:
+        cache[:] = [c.to_quantized(group_size=KV_GROUP_SIZE, bits=kv_bits) for c in cache]
+    return cache
+
+
+def quant_accuracy(model, tokens, step, kv_bits: int, steps: int = 64) -> dict:
+    """Untimed accuracy of a kv_bits cache against FP16 for the same prompt: max abs
+    difference of the first decode logits, and top-1 agreement over `steps` decode steps
+    with teacher forcing (both caches are fed the FP16 greedy token)."""
+    ref_cache, q_cache = make_prompt_cache(model), make_prompt_cache(model)
+    last = prefill(model, tokens, step, ref_cache)
+    prefill(model, tokens, step, q_cache)
+    quantize_cache(q_cache, kv_bits)
+    tok = mx.argmax(last, axis=-1, keepdims=True)
+    agree, max_abs = 0, None
+    for k in range(steps):
+        lr = model(tok, cache=ref_cache)[:, -1, :]
+        lq = model(tok, cache=q_cache)[:, -1, :]
+        mx.eval(lr, lq)
+        if k == 0:
+            max_abs = mx.max(mx.abs(lr.astype(mx.float32) - lq.astype(mx.float32))).item()
+        tr, tq = mx.argmax(lr, axis=-1).item(), mx.argmax(lq, axis=-1).item()
+        agree += tr == tq
+        tok = mx.array([[tr]])
+    del ref_cache, q_cache
+    mx.clear_cache()
+    return {"kv_bits": kv_bits, "first_logits_max_abs_diff": max_abs,
+            "top1_agreement": agree / steps, "steps": steps}
+
+
+def make_reference(model, tokens, step, path, budget, est_bytes,
+                   kv_bits: int = 16) -> tuple[dict, dict]:
+    """Prefill once (quantizing the cache when kv_bits < 16), write the KV file, and
+    compute the fixed continuation. Returns (ref for timed(), info for meta.json)."""
     n = tokens.shape[1]
     cache = make_prompt_cache(model)
     last = prefill(model, tokens, step, cache)
+    quantize_cache(cache, kv_bits)
     mx.eval(last, [c.state for c in cache])
     kv_bytes = cache_state_bytes(cache)
     dtype = cache_dtype(cache)
@@ -104,8 +151,8 @@ def make_reference(model, tokens, step, path, budget, est_bytes) -> tuple[dict, 
     logits2 = model(tok2, cache=cache)
     mx.eval(logits1, logits2, tok2)
     ref = dict(tokens=tokens, tok1=tok1, tok2=tok2, logits1=logits1, logits2=logits2,
-               path=path, file_bytes=fbytes)
-    info = {"kv_bytes_per_token_measured": kv_bytes / n, "kv_dtype": dtype,
+               path=path, file_bytes=fbytes, kv_bits=kv_bits)
+    info = {"kv_bytes_per_token_measured": kv_bytes / n, "kv_dtype": dtype, "kv_bits": kv_bits,
             "file_bytes": fbytes, "write_ms_nocache_fullfsync": write_ms,
             "resident_after_write": kvio.resident_fraction(path),
             "tok1": tok1.item(), "tok2": tok2.item()}
@@ -154,10 +201,12 @@ def _fault_fields(marks) -> dict:
     return out
 
 
-def timed(model, mode: str, ref: dict, step: int) -> dict:
-    """One timed row. mode 'recompute' prefills; any other mode restores ref['path']."""
+def timed(model, mode: str, ref: dict, step: int, logits: str = "all") -> dict:
+    """One timed row. mode 'recompute' prefills; any other mode restores ref['path'].
+    With ref['kv_bits'] < 16 a recompute quantizes its cache inside the timed region
+    (before t_kv), as mlx_lm generate does; a restore loads the quantized file."""
     cache_before = reset_mlx_memory()
-    restore = mode not in ("recompute", "recompute_postpurge")
+    restore = not mode.startswith("recompute")
     if not restore:
         cache = make_prompt_cache(model)
     sync()
@@ -171,7 +220,8 @@ def timed(model, mode: str, ref: dict, step: int) -> dict:
         f_ret = vmstat.proc_faults()
         t_kv = sync([c.state for c in cache])
     else:
-        last = prefill(model, ref["tokens"], step, cache)
+        last = prefill(model, ref["tokens"], step, cache, logits=logits)
+        quantize_cache(cache, ref.get("kv_bits", 16))
         t_ret, f_ret = None, f0
         t_kv = sync(last, [c.state for c in cache])
     f_kv = vmstat.proc_faults()
@@ -195,6 +245,39 @@ def timed(model, mode: str, ref: dict, step: int) -> dict:
     row["logits2_match"] = mx.array_equal(logits2, ref["logits2"]).item()
     row.update(cache_capacity_fields(cache, ref["tokens"].shape[1], restore))
     return row
+
+
+RAW_CHUNK = 32 << 20  # MLX 0.32.1 ParallelFileReader batch size (docs/D1_methodology.md)
+RAW_FIELDS = ["raw_read_ms", "raw_bytes"]
+
+
+def raw_read(path: str) -> dict:
+    """Timed baseline without safetensors or MLX: plain fd, sequential pread of
+    RAW_CHUNK bytes into one preallocated bytearray, same file and the same page-cache
+    state as a restore row. Single-threaded (MLX's reader may use several threads).
+    Boundary counters and thermal are taken like timed()."""
+    size = os.path.getsize(path)
+    buf = bytearray(size)
+    view = memoryview(buf)
+    th0 = vmstat.thermal()
+    b0 = validity.snap()
+    t0 = now_ns()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        off = 0
+        while off < size:
+            got = os.preadv(fd, [view[off:off + RAW_CHUNK]], off)
+            if got <= 0:
+                raise OSError(f"short read at {off} of {size}")
+            off += got
+    finally:
+        os.close(fd)
+    t1 = now_ns()
+    b1 = validity.snap()
+    th1 = vmstat.thermal()
+    return {"t0_ns": t0, "t_end_ns": t1, "raw_read_ms": ms(t0, t1), "raw_bytes": size,
+            **validity.boundary_fields(b0, b1),
+            **{f"{k}_{end}": th[k] for end, th in (("start", th0), ("end", th1)) for k in th}}
 
 
 def kv_path(tmp: str, n: int) -> str:

@@ -19,12 +19,15 @@ TRUE = {"recompute": (40.0, 7.5, 3e-4), "recompute_postpurge": (45.0, 7.5, 3e-4)
 # recompute(N) = restore(N): 7.488 N + 3e-4 N^2 = 160 -> N ~ 21.3 (warm), inside [16, 64]
 
 
-def make_run(root: Path, ns, reps=5, invalid_every=0, rng=np.random.default_rng(0)):
+def make_run(root: Path, ns, reps=5, invalid_every=0, rng=np.random.default_rng(0),
+             long_offset=0.0, raw=False):
+    """long_offset is added to every mode above prefill_step (2048), so a fit that mixed
+    the regimes would be visibly wrong. raw adds raw_warm rows (raw_read_ms only)."""
     run = root / "synthetic_run"
     run.mkdir()
     meta = {"model": "mlx-community/Llama-3.1-8B-Instruct-4bit", "run_class": "formal",
             "snapshot": "/x/snapshots/90215b22", "mlx": "0.32.1", "mlx_lm": "0.32.0",
-            "git_sha": "deadbeef", "page_size": 16384,
+            "git_sha": "deadbeef", "page_size": 16384, "prefill_step": 2048,
             "reference": {str(n): {"kv_dtype": "mlx.core.float16",
                                    "write_ms_nocache_fullfsync": 0.13 * n} for n in ns}}
     (run / "meta.json").write_text(json.dumps(meta))
@@ -34,7 +37,7 @@ def make_run(root: Path, ns, reps=5, invalid_every=0, rng=np.random.default_rng(
         for r in range(reps):
             for mode, cond in MODES.items():
                 c = TRUE[mode]
-                base = np.polyval(c[::-1], n)
+                base = np.polyval(c[::-1], n) + (long_offset if n > 2048 else 0)
                 y = base * (1 + rng.normal(0, 0.01))
                 k += 1
                 bad = invalid_every and k % invalid_every == 0
@@ -45,8 +48,16 @@ def make_run(root: Path, ns, reps=5, invalid_every=0, rng=np.random.default_rng(
                              "validity": "invalid" if bad else "valid",
                              "invalid_reasons": "swapin=1" if bad else "", "run_class": "formal"})
                 t += int(y * 1e6) + 10_000_000
+            if raw:
+                y = (2.0 + 0.01 * n) * (1 + rng.normal(0, 0.01))
+                rows.append({"n": n, "rep": r, "mode": "raw_warm", "condition": "raw_read_warm",
+                             "t0_ns": t, "t_end_ns": t + int(y * 1e6), "raw_read_ms": y,
+                             "prep_ok": True, "validity": "valid", "invalid_reasons": "",
+                             "run_class": "formal"})
+                t += int(y * 1e6) + 10_000_000
+    fields = list(dict.fromkeys(k for r in rows for k in r))
     with open(run / "runs_validated.csv", "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         w.writerows(rows)
     with open(run / "samples.csv", "w", newline="") as f:
@@ -84,6 +95,25 @@ def test_full_grid():
         assert "## Cost model" in (run / "report.md").read_text()
 
 
+def test_long_segment_and_raw():
+    with tempfile.TemporaryDirectory() as d:
+        run = make_run(Path(d), [16, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+                       long_offset=500.0, raw=True)
+        import sys
+        sys.argv = ["x", str(run)]
+        cm.main()
+        out = json.loads((run / "costmodel.json").read_text())
+        rec = out["models"]["recompute"]["kv_ready_ms"]
+        assert rec["measured_range_n"] == [16, 2048], rec["measured_range_n"]
+        assert abs(rec["coef"][1] - 7.5) / 7.5 < 0.05, rec["coef"]   # offset rows not mixed in
+        assert "raw_warm" not in out["models"]                       # no decode: no crossover
+        long = out["long_segment"]["recompute"]["kv_ready_ms"]
+        assert long["status"] == "insufficient_data", long
+        assert set(map(int, long["observed_medians_ms"])) == {4096, 8192}   # JSON keys
+        raw = out["raw_read"]["raw_warm"]
+        assert raw["status"] == "ok" and abs(raw["coef"][1] - 0.01) / 0.01 < 0.1, raw["coef"]
+
+
 def test_guards():
     # two N only -> insufficient for both forms
     r = cm.fit([256, 256, 1024, 1024], [1, 1.1, 4, 4.1], "linear")
@@ -103,4 +133,5 @@ def test_guards():
 if __name__ == "__main__":
     test_guards()
     test_full_grid()
+    test_long_segment_and_raw()
     print("tests/test_costmodel.py: all passed")

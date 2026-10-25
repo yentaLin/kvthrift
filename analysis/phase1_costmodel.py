@@ -18,6 +18,12 @@ median residual > 15 %); "reliable" also requires a formal run of a >= 7B model.
 R^2 < 0.98 and a negative quadratic term are reported as notes (non-blocking). Crossover is
 reported from observed medians at measured N; a fitted crossover is reported only as
 interpolation inside the measured range, never extrapolated.
+
+Chunked prefill (design R1): N > meta.prefill_step is a different regime (several
+prefill chunks), so the main fits use N <= prefill_step only. Rows above it get their
+own fit in costmodel.json "long_segment" when they have enough distinct N, otherwise
+only their observed medians. raw_read modes (no decode) get a linear fit of raw_read_ms
+in "raw_read" and take no part in the crossover.
 """
 
 import argparse
@@ -26,11 +32,12 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 
 from analysis import report as rep
 
 METRICS = ["kv_ready_ms", "e2e_first_token_ms"]
-RECOMPUTE = {"recompute", "recompute_postpurge"}
+RECOMPUTE = {"recompute", "recompute_postpurge", "recompute_last"}
 FINAL_MODELS = ("Llama-3.1-8B", "Qwen2.5-7B")  # CLAUDE.md: cost model only from >= 7B
 R2_MIN, REL_RESID_MAX = 0.98, 0.15
 
@@ -221,7 +228,12 @@ def main():
     args = ap.parse_args()
     run = args.run_dir.resolve()
     meta, summary, rows, samples = rep.load(run)
-    modes = rep.modes_in(rows)
+    all_modes = rep.modes_in(rows)
+    raw_modes = [m for m in all_modes if m.startswith("raw_")]
+    modes = [m for m in all_modes if m not in raw_modes]
+    step = int(meta.get("prefill_step") or 2048)
+    long_rows = rows[rows.n > step]
+    rows = rows[rows.n <= step]
     ns = sorted(int(n) for n in rows.n.unique())
     exploratory = rep.exploratory(meta)
     debug_model = not any(k in meta.get("model", "") for k in FINAL_MODELS)
@@ -257,6 +269,24 @@ def main():
                     "observed": observed_crossover(rows, metric, rec, res_mode, ns),
                     "fitted_interpolation": fitted_crossover(fr, fs, lo, hi)}
 
+    long_segment = {}
+    for mode in modes:
+        ok = long_rows[(long_rows["mode"] == mode) & long_rows.usable]
+        long_segment[mode] = {}
+        for metric in METRICS:
+            res = fit(ok.n, ok[metric], _form(mode)) if len(ok) else {"status": "no rows"}
+            res["observed_medians_ms"] = {int(n): float(g.median())
+                                          for n, g in ok.groupby("n")[metric]}
+            long_segment[mode][metric] = res
+    raw_read = {}
+    for mode in raw_modes:
+        sub = pd.concat([rows, long_rows])
+        ok = sub[(sub["mode"] == mode) & sub.usable]
+        res = fit(ok.n, ok["raw_read_ms"], "linear")
+        res["observed_medians_ms"] = {int(n): float(g.median())
+                                      for n, g in ok.groupby("n")["raw_read_ms"]}
+        raw_read[mode] = res
+
     conditions = {m: rows.loc[rows["mode"] == m, "condition"].iloc[0] for m in modes}
     write_ms = {int(n): v.get("write_ms_nocache_fullfsync")
                 for n, v in meta.get("reference", {}).items()}
@@ -271,6 +301,8 @@ def main():
         "thresholds": {"r2_min": R2_MIN, "per_n_median_rel_residual_max": REL_RESID_MAX},
         "sample_counts": counts, "excluded_rows": int((~rows.usable).sum()),
         "models": models, "crossover": cross,
+        "prefill_step": step, "main_fit_range": f"N <= {step}",
+        "long_segment": long_segment, "raw_read": raw_read,
         "kv_write_ms_reference_pass": write_ms,
         "caveats": [
             "cold_after_global_purge: purge drops the whole unified buffer cache, not only "
@@ -286,10 +318,13 @@ def main():
     }
     (run / "costmodel.json").write_text(json.dumps(out, indent=2))
 
+    # every non-raw row, long N included; fits are drawn over their own range only
+    plot_rows = pd.concat([rows, long_rows])
+    plot_rows = plot_rows[~plot_rows["mode"].isin(raw_modes)]
     figs = run / "figures"
     figs.mkdir(exist_ok=True)
     for metric, name in zip(METRICS, ("D_costmodel_kv_ready.png", "E_costmodel_e2e.png")):
-        plot_metric(rows, models, metric, meta, figs / name)
+        plot_metric(plot_rows, models, metric, meta, figs / name)
     plot_residuals(models, modes, meta, figs / "F_costmodel_residuals.png")
     write_md(run, out, modes, ns)
     rep.main([str(run)])

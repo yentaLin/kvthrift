@@ -16,6 +16,16 @@ command-line order.
 --wired-limit (default max_recommended, as vllm-metal sets it) is applied with
 mx.set_wired_limit before the model loads and recorded in meta.wired_limit. Runs before
 2026-10-25 (r3 included) never set it, i.e. the MLX default 0.
+Extra modes (--extra-modes, appended to every rep and shuffled with the others):
+  recompute_last  prefill with lm_head on the last position only (measure.prefill
+                  logits='last'), the logits work a serving engine does   (recompute_last_logits)
+  raw_warm        plain pread of the KV file, page cache warm, no
+                  safetensors / MLX (measure.raw_read)                     (raw_read_warm)
+  raw_cold        same after sudo -n purge, residency 0 required          (raw_read_cold)
+--kv-bits 8|4 quantizes the KV cache (mlx_lm to_quantized, group 64): the reference,
+the KV file and every recompute (inside timing) use the quantized cache; (a) checks the
+quantized bytes/token; meta.reference[N].quant_accuracy compares with FP16 (untimed).
+--long-n / --long-reps: N >= long-n use long-reps reps (design R1: 3 reps from 4096).
 `purge` drops the whole unified buffer cache, not just the KV file, so "cold" means
 cold-after-global-purge: other file-backed pages are evicted too.
 
@@ -59,15 +69,20 @@ from harness.timing import now_ns
 
 CONDITION = {"recompute": "recompute", "warm": "warm_page_cache",
              "cold": "cold_after_global_purge",
-             "recompute_postpurge": "recompute_after_global_purge"}
+             "recompute_postpurge": "recompute_after_global_purge",
+             "recompute_last": "recompute_last_logits", "raw_warm": "raw_read_warm",
+             "raw_cold": "raw_read_cold"}
+EXTRA_MODES = ("recompute_last", "raw_warm", "raw_cold")
+PURGED = ("cold", "recompute_postpurge", "raw_cold")
+FILE_MODES = ("warm", "cold", "raw_warm", "raw_cold")
 FIELDS = (["n", "rep", "order_in_rep", "mode", "condition", "t0_ns", "t_end_ns",
            *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
            "logits1_match", "logits2_match", "file_bytes", "mlx_peak_bytes",
            "mlx_cache_bytes_before", *measure.FAULT_FIELDS, *measure.CACHE_FIELDS,
-           *measure.THERMAL_FIELDS, *validity.BOUNDARY_FIELDS])
+           *measure.THERMAL_FIELDS, *measure.RAW_FIELDS, *validity.BOUNDARY_FIELDS])
 SUMMARY_METRICS = ["kv_ready_ms", "e2e_first_token_ms", "decode1_ms", "decode2_ms",
-                   "load_returned_ms", "kv_eval_ms"]
+                   "load_returned_ms", "kv_eval_ms", "raw_read_ms"]
 
 
 def parse_args():
@@ -86,6 +101,10 @@ def parse_args():
                     help="prompt tokens (mx.random) and mode order (random.Random)")
     ap.add_argument("--mode-order", choices=["shuffled", "fixed"], default="shuffled",
                     help="per-rep mode order (default: shuffled per N and rep)")
+    ap.add_argument("--extra-modes", nargs="*", choices=EXTRA_MODES, default=[])
+    ap.add_argument("--kv-bits", type=int, choices=[16, 8, 4], default=16)
+    ap.add_argument("--long-n", type=int, default=4096, help="N from which --long-reps apply")
+    ap.add_argument("--long-reps", type=int, default=3)
     ap.add_argument("--wired-limit", choices=WIRED_POLICIES, default="max_recommended",
                     help="mx.set_wired_limit policy (max_recommended = vllm-metal's setting)")
     ap.add_argument("--name", default="phase1")
@@ -107,17 +126,21 @@ def main():
     run_class = pre["run_class"]
 
     config = load_config(args.model)
-    bpt_expected = expected_kv_bytes_per_token(config)
-    est = {n: n * bpt_expected + (1 << 20) for n in args.n}
+    bpt_expected = expected_kv_bytes_per_token(config, args.kv_bits, measure.KV_GROUP_SIZE)
+    est = {n: int(n * bpt_expected) + (1 << 20) for n in args.n}
+    reps_for = {n: args.long_reps if n >= args.long_n else args.reps for n in args.n}
+    if "raw_cold" in args.extra_modes and not do_cold:
+        sys.exit("raw_cold needs purge; drop --no-cold or remove raw_cold")
     budget = kvio.WriteBudget(args.max_write_gb)
     budget.check(sum(est.values()))  # fail before doing anything
 
     run = RunDir(args.name, run_class)
     print(f"results -> {run.path}")
-    modes = ["recompute", "warm"] + (["cold", "recompute_postpurge"] if do_cold else [])
+    modes = (["recompute", "warm"] + (["cold", "recompute_postpurge"] if do_cold else [])
+             + list(args.extra_modes))
     order_rng = random.Random(args.seed)
     mode_orders = {n: [order_rng.sample(modes, len(modes)) if args.mode_order == "shuffled"
-                       else list(modes) for _ in range(args.reps)] for n in args.n}
+                       else list(modes) for _ in range(reps_for[n])] for n in args.n}
     log = CsvLog(run.file("runs.csv"), FIELDS)
     failures: list[str] = []
     refs = {}
@@ -130,6 +153,7 @@ def main():
         "kv_bytes_per_token_expected": bpt_expected,
         "sampler_covers_model_load": True,
         "prefill_step": args.prefill_step, "warmup": args.warmup, "reps": args.reps,
+        "reps_per_n": reps_for, "kv_bits": args.kv_bits, "kv_group_size": measure.KV_GROUP_SIZE,
         "modes": modes, "mode_order": args.mode_order, "mode_orders": mode_orders,
         "conditions": {m: CONDITION[m] for m in modes},
         "purge_cmd": kvio.PURGE_CMD if do_cold else None,
@@ -160,7 +184,11 @@ def main():
                 tokens = mx.random.randint(0, config["vocab_size"], (1, n))
                 mx.eval(tokens)
                 ref, info = measure.make_reference(model, tokens, args.prefill_step,
-                                                   measure.kv_path(tmp, n), budget, est[n])
+                                                   measure.kv_path(tmp, n), budget, est[n],
+                                                   kv_bits=args.kv_bits)
+                if args.kv_bits != 16:
+                    info["quant_accuracy"] = measure.quant_accuracy(
+                        model, tokens, args.prefill_step, args.kv_bits)
                 bpt = info["kv_bytes_per_token_measured"]
                 assert bpt == bpt_expected, (
                     f"(a) N={n}: measured {bpt} B/token != config {bpt_expected} B/token")
@@ -177,25 +205,35 @@ def main():
                     measure.warm_read(r["path"])
                     measure.timed(model, "warm", r, args.prefill_step)
 
-                for rep in range(args.reps):
+                for rep in range(reps_for[n]):
                     for pos, mode in enumerate(mode_orders[n][rep]):
                         row = {"n": n, "rep": rep, "order_in_rep": pos, "mode": mode,
                                "condition": CONDITION[mode],
                                "file_bytes": r["file_bytes"]}
-                        if mode in ("cold", "recompute_postpurge"):
+                        if mode in PURGED:
                             row["purge_rc"], row["purge_ms"] = kvio.purge()
-                        if mode == "warm":
+                        if mode in ("warm", "raw_warm"):
                             measure.warm_read(r["path"])
-                        if mode in ("warm", "cold"):
+                        if mode in FILE_MODES:
                             row["resident_before"] = kvio.resident_fraction(r["path"])
-                        row.update(measure.timed(model, mode, r, args.prefill_step))
-                        if mode in ("warm", "cold"):
+                        if mode.startswith("raw_"):
+                            row.update(measure.raw_read(r["path"]))
+                        else:
+                            row.update(measure.timed(
+                                model, mode, r, args.prefill_step,
+                                logits="last" if mode == "recompute_last" else "all"))
+                        if mode in FILE_MODES:
                             row["resident_after"] = kvio.resident_fraction(r["path"])
                         row["prep_ok"] = {
                             "warm": row.get("resident_before") == 1.0,
+                            "raw_warm": row.get("resident_before") == 1.0,
                             "cold": row.get("resident_before") == 0.0 and row.get("purge_rc") == 0,
+                            "raw_cold": row.get("resident_before") == 0.0 and row.get("purge_rc") == 0,
                             "recompute_postpurge": row.get("purge_rc") == 0,
                         }.get(mode, True)
+                        if mode.startswith("raw_"):
+                            log.write(row)
+                            continue
                         if not (row["logits1_match"] and row["logits2_match"]):
                             failures.append(f"(b) N={n} rep={rep} {mode}: logits differ from reference")
                         if row["kv_capacity_end"] is not None:
@@ -205,7 +243,7 @@ def main():
                                 failures.append(f"(d) N={n} rep={rep} {mode}: kv_capacity_end "
                                                 f"{row['kv_capacity_end']} != expected {want}")
                         log.write(row)
-                    print(f"N={n} rep {rep + 1}/{args.reps} done")
+                    print(f"N={n} rep {rep + 1}/{reps_for[n]} done")
         finally:
             log.close()
 
@@ -287,9 +325,10 @@ def summarize(rows, ns, modes):
                 "condition": CONDITION[mode], "used": len(ok), "total": len(rs),
                 "not_valid": sum(not r["valid"] for r in rs),
                 "prep_failed": sum(not r["prep_ok"] for r in rs),
-                **{m: _stats([r[m] for r in ok]) for m in SUMMARY_METRICS},
+                **{m: _stats([r.get(m) for r in ok]) for m in SUMMARY_METRICS},
                 "e2e_first_token_ms_median_all_rows": quantile(
-                    [r["e2e_first_token_ms"] for r in rs], 0.5),
+                    [r["e2e_first_token_ms"] for r in rs
+                     if r.get("e2e_first_token_ms") is not None], 0.5),
             }
             if mode in ("warm", "cold") and rs:
                 res = [r["resident_before"] for r in rs]
@@ -327,8 +366,8 @@ def render_md(summary, args, modes):
               "Statistics are over per-row values (valid + prep_ok rows); columns are not additive.", "",
               "| N | condition | used/total | kv_ready ms med [p90] | e2e first token ms med [p90] "
               "| decode1 ms med | decode2 ms med | load_ret ms med | kv_eval ms med "
-              "| e2e med, all rows (not for conclusions) |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| raw read ms med | e2e med, all rows (not for conclusions) |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, per in summary["per_n"].items():
         for mode in modes:
             s = per[mode]
@@ -336,7 +375,8 @@ def render_md(summary, args, modes):
             lines.append(f"| {n} | {s['condition']} | {s['used']}/{s['total']} | "
                          f"{_mp(s['kv_ready_ms'])} | {_mp(s['e2e_first_token_ms'])} | "
                          f"{med('decode1_ms')} | {med('decode2_ms')} | {med('load_returned_ms')} | "
-                         f"{med('kv_eval_ms')} | {_f(s['e2e_first_token_ms_median_all_rows'])} |")
+                         f"{med('kv_eval_ms')} | {med('raw_read_ms')} | "
+                         f"{_f(s['e2e_first_token_ms_median_all_rows'])} |")
     if "recompute_postpurge" in modes:
         lines += ["", "## Global purge effect on recompute", "",
                   "| N | metric | recompute median ms | after global purge median ms | ratio |",
