@@ -102,7 +102,11 @@
       per-process counters (getrusage ru_majflt / task_info) to tell self from others.
 - [x] meta.json records an explicit env allowlist (HF_HUB_OFFLINE, HF caches, MLX_* names
       read by libmlx 0.32.1, ...); never the whole environment.
-- [ ] Thermal state is recorded only at start (meta) and end (summary.json end_state).
+- [x] Thermal per row (2026-10-24): thermal_{pressure,state}_{start,end} outside the timed
+      region (OS thermal pressure level via notify, NSProcessInfo.thermalState) and in the
+      10 Hz sampler; summary counts rows above nominal. Recorded, not a validity rule.
+- [x] Mode order shuffled per (N, rep) by default (2026-10-24), random.Random(--seed),
+      meta.mode_orders + order_in_rep; --mode-order fixed reproduces earlier runs.
 
 ## Dependencies (tracked; block only their phase)
 - Phase 1 final cost model: download mlx-community/Meta-Llama-3.1-8B-Instruct-4bit and

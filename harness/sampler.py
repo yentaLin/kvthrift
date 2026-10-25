@@ -8,7 +8,8 @@ macOS), comparable with runs.csv timestamps.
 Swap columns are the Mach swapins/swapouts page counters (harness.vmstat), not
 psutil's sin/sout, which on macOS are file pageins/pageouts.
 pid_rss excludes MLX/Metal buffers; pid_footprint (proc_pid_rusage phys_footprint)
-includes them. pid_pageins / pid_diskio_read are per-process cumulative counters.
+includes them. thermal_pressure / thermal_state are the OS throttling levels
+(harness.vmstat.thermal). pid_pageins / pid_diskio_read are per-process cumulative counters.
 """
 
 import argparse
@@ -23,7 +24,7 @@ from harness import vmstat
 FIELDS = ["t_ns", "pid_rss", "pid_footprint", "pid_pageins", "pid_diskio_read",
           "vm_available", "vm_used", "wired_pages", "compressor_pages",
           "swap_used", "swapins", "swapouts", "pageins", "decompressions",
-          "pressure_level", "memorystatus_level", "on_ac", "cpu_pct"]
+          "pressure_level", "memorystatus_level", "on_ac", "thermal_pressure", "thermal_state", "cpu_pct"]
 
 
 def main():
@@ -68,7 +69,7 @@ def main():
                 "decompressions": st["decompressions"],
                 "pressure_level": vmstat.pressure_level(),
                 "memorystatus_level": vmstat.sysctl_int("kern.memorystatus_level"),
-                "on_ac": vmstat.on_ac(), "cpu_pct": psutil.cpu_percent(None),
+                "on_ac": vmstat.on_ac(), **vmstat.thermal(), "cpu_pct": psutil.cpu_percent(None),
             })
             f.flush()
             time.sleep(max(0.0, period - (time.perf_counter_ns() - t) / 1e9))

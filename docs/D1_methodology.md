@@ -116,8 +116,12 @@ system 邊界計數（約 5 µs）在 `t0` 之前與 `t_tok2` 之後讀取，不
 
 - 每個 N：reference pass → warmup（`--warmup`，預設 1 次：一次未計時 recompute、一次 warm 讀取、
   一次未計時 warm restore）→ `--reps` 次計時 repetitions。
-- 每個 rep 內 mode **交錯執行**，順序為 `recompute, warm, cold, recompute_postpurge`
-  （`--no-cold` 時只有前兩者）；N 依命令列順序依序處理。
+- 每個 rep 內 mode **交錯執行**。預設 `--mode-order shuffled`：每個 (N, rep) 各自隨機排列
+  `recompute, warm, cold, recompute_postpurge`（`--no-cold` 時只有前兩者），順序在計時開始前以
+  `random.Random(--seed)` 一次產生，記錄於 `meta.mode_orders`，每列另記 `order_in_rep`。
+  目的是避免固定的前後關係（例如 warm 永遠緊接在數秒的 recompute 之後）與溫度漂移固定偏向某個 mode。
+  `--mode-order fixed` 保留上述固定順序（2026-10-24 之前的 run 皆為固定順序）。
+  N 依命令列順序依序處理；warmup 順序固定。
 - Pilot 使用 3 reps；規格要求正式量測為 5 reps。p90 在 3 筆資料下意義有限。
 
 ---
@@ -160,6 +164,8 @@ AC 電源、swap used < 500 MiB、`kern.memorystatus_vm_pressure_level == 1`、�
 | Process | `pid_footprint` | `proc_pid_rusage` `phys_footprint`（含 MLX/Metal buffer） | commit `099ac6b` 起才記錄 |
 | Process | `pid_rss` | psutil | **不含** MLX/Metal buffer，不可代表模型記憶體 |
 | Process | `pid_pageins`, `pid_diskio_read` | `proc_pid_rusage` | commit `099ac6b` 起才記錄 |
+| System | `thermal_pressure_{start,end}` | notify key `com.apple.system.thermalpressurelevel`（0 nominal、1 moderate、2 heavy、3 trapping、4 sleeping） | 逐列在計時區外讀取；是 OS 的降頻等級，不是溫度；sampler 也以 10 Hz 記錄 |
+| System | `thermal_state_{start,end}` | `NSProcessInfo.thermalState`（0 nominal、1 fair、2 serious、3 critical） | 同上；較粗 |
 | MLX | `mlx_peak_bytes` | `mx.get_peak_memory()`，每列重設 | 只有逐列峰值，沒有時間序列 |
 
 注意：psutil 在 macOS 上的 `swap_memory().sin/.sout` 其實是 file pageins/pageouts，不是 swap；
@@ -189,9 +195,10 @@ cold 的 decode1 為 30.8–34.6 ms，高於 idle 時間與 purge 相同的 `war
 
 **已知限制**
 
-- 所有 pilot 皆為 forced/exploratory：swap used 遠高於 500 MiB 門檻，且有 pressure 2/4。
-- 8B pilot 的 recompute 列全部 invalid（長視窗內有背景 swap-in），因此**沒有可用的 recompute
-  數據**，也不計算 speedup。
+- Pilot r1、r2 為 forced/exploratory：swap used 遠高於 500 MiB 門檻，且有 pressure 2/4，
+  recompute 列全部 invalid（長視窗內有背景 swap-in）。Formal pilot r3（N = 256、1024，3 reps）
+  24/24 valid，是目前唯一可用於結論的 8B 數據；兩個 N 不足以擬合 cost model。
+- r3 與更早的 run 使用固定 mode 順序，且沒有逐列 thermal 紀錄。
 - Prefill 對全部 N 個位置計算 lm_head logits（`meta.logits_policy`），最後位置的 slice 會讓
   (1, N, vocab) buffer 存活到 decode 結束（8B、N=1024 約 263 MB）；估計佔 N=1024 prefill FLOPs
   約 6–7%（未實測）。Phase 1 cost model 刻意保留此行為：**cost model 描述的是這個 mlx_lm 實作**，
@@ -205,7 +212,9 @@ cold 的 decode1 為 30.8–34.6 ms，高於 idle 時間與 purge 相同的 `war
   `kv_capacity_end`（t_tok2 後實測，計時區外）與 `decode1_expands_cache`；assertion (d) 檢查實測值
   符合規則。1B 實測（`results/20261019_234028_grid_1b_check_FORCED`）與規則完全一致。
 - 輸入為隨機 token，而非真實對話文字。
-- Thermal 狀態只在開始（meta）與結束（`summary.json` end_state）記錄。
+- Thermal 只記錄、不作為 validity 規則：逐列的開始/結束值與 sampler 時間序列；
+  `summary.json` 的 `thermal_nonnominal_rows` 計算開始或結束高於 nominal 的列數。
+  OS 等級是粗略的，等級為 0 不代表時脈沒有變化。
 - 單一機器、單一 macOS 版本；結果不代表其他 Apple Silicon 世代。
 
 **尚未實作**

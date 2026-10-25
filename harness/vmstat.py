@@ -134,3 +134,43 @@ def proc_rusage(pid: int) -> dict | None:
         return None
     return {k: getattr(info, k) for k in ("phys_footprint", "resident_size", "pageins",
                                           "diskio_bytesread", "diskio_byteswritten")}
+
+
+# Thermal state. Two system signals, both cheap (~us after the first call), read
+# outside timed regions. Neither is a temperature; both are the OS's own throttling
+# levels, which is what changes GPU/CPU clocks.
+#   thermal_pressure  notify key com.apple.system.thermalpressurelevel (<OSThermalNotification.h>):
+#                     0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping
+#   thermal_state     NSProcessInfo.thermalState: 0 nominal, 1 fair, 2 serious, 3 critical
+# -1 means the value could not be read.
+_THERMAL_KEY = b"com.apple.system.thermalpressurelevel"
+_therm_token = ctypes.c_int(0)
+_therm_ok = _libc.notify_register_check(_THERMAL_KEY, ctypes.byref(_therm_token)) == 0
+
+try:
+    ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+    _objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    _objc.objc_getClass.restype = ctypes.c_void_p
+    _objc.sel_registerName.restype = ctypes.c_void_p
+    _send_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", _objc))
+    _send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", _objc))
+    _process_info = _send_ptr(_objc.objc_getClass(b"NSProcessInfo"),
+                              _objc.sel_registerName(b"processInfo"))
+    _sel_thermal = _objc.sel_registerName(b"thermalState")
+except OSError:
+    _process_info = None
+
+
+def thermal_pressure() -> int:
+    state = _u64(0)
+    if not _therm_ok or _libc.notify_get_state(_therm_token, ctypes.byref(state)) != 0:
+        return -1
+    return int(state.value)
+
+
+def thermal_state() -> int:
+    return int(_send_long(_process_info, _sel_thermal)) if _process_info else -1
+
+
+def thermal() -> dict:
+    return {"thermal_pressure": thermal_pressure(), "thermal_state": thermal_state()}

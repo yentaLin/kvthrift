@@ -134,10 +134,11 @@ def fig_latency(rows, meta, path):
                 ax.text(x, 0.07, f"no valid\ndata\n0/{len(sub)}", ha="center", va="bottom",
                         fontsize=7, color=INK2, transform=ax.get_xaxis_transform())
         ax.scatter([], [], marker=marker, color=color, s=36, label=cond)
-    ax.set_yscale("log")
-    ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1, 1.5, 2, 3, 4, 5, 6, 7, 8)))
-    ax.yaxis.set_major_formatter(ScalarFormatter())
-    ax.yaxis.set_minor_locator(LogLocator(base=10, subs=()))
+    if rows["usable"].any():  # log scale needs at least one positive point
+        ax.set_yscale("log")
+        ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1, 1.5, 2, 3, 4, 5, 6, 7, 8)))
+        ax.yaxis.set_major_formatter(ScalarFormatter())
+        ax.yaxis.set_minor_locator(LogLocator(base=10, subs=()))
     ax.set_xticks(range(len(ns)), [f"N={n}" for n in ns])
     ax.set_xlim(-0.6, len(ns) - 0.4)
     ax.set_ylabel("e2e_first_token_ms (log scale)")
@@ -304,7 +305,8 @@ def write_report(run, meta, summary, rows, samples, figs):
         ["run_class / preflight failures", f"{meta.get('run_class')} / {failed or 'none'}"],
         ["reps / warmup / prefill_step", f"{meta.get('reps')} / {meta.get('warmup')} / "
                                          f"{meta.get('prefill_step')}"],
-        ["mode order per rep", meta.get("modes_order_per_rep")],
+        ["mode order per rep", meta.get("modes_order_per_rep")
+                               or f"{meta.get('mode_order')} (meta.mode_orders; row order_in_rep)"],
     ])
     L += ["", "## Unavailable metrics", "", *[f"- {u}" for u in unavailable(meta, rows, samples)]]
 

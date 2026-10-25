@@ -18,6 +18,11 @@ kv_ready_ms = t_kv-t0, decode1_ms = t_tok1-t_kv, decode2_ms = t_tok2-t_tok1,
 e2e_first_token_ms = t_tok1-t0. Summaries take statistics of these per-row values,
 never sums of component medians.
 
+Thermal (vmstat.thermal: OS thermal pressure level and NSProcessInfo.thermalState) is
+read before the boundary snapshot at the start and after it at the end, outside the
+timed region (~20 us each): thermal_{pressure,state}_{start,end}. Recorded only; not a
+validity rule.
+
 Process (minor, major) faults are read right after each timing point (~0.4 us each);
 diagnostic evidence only, not attributed to particular files.
 
@@ -47,6 +52,8 @@ TIMING_FIELDS = ["load_returned_ms", "kv_eval_ms", "kv_ready_ms", "decode1_ms", 
                  "e2e_first_token_ms"]
 FAULT_FIELDS = [f"{p}_{k}flt" for p in PHASES for k in ("min", "maj")]
 CACHE_FIELDS = ["kv_capacity_ready", "kv_capacity_end", "decode1_expands_cache"]
+THERMAL_FIELDS = ["thermal_pressure_start", "thermal_pressure_end",
+                  "thermal_state_start", "thermal_state_end"]
 
 
 def cache_capacity_fields(cache, n: int, restore: bool) -> dict:
@@ -135,6 +142,7 @@ def timed(model, mode: str, ref: dict, step: int) -> dict:
     if not restore:
         cache = make_prompt_cache(model)
     sync()
+    th0 = vmstat.thermal()
     b0 = validity.snap()
     t0 = sync()
     f0 = vmstat.proc_faults()
@@ -153,13 +161,15 @@ def timed(model, mode: str, ref: dict, step: int) -> dict:
     logits2, t_tok2 = _decode(model, cache, ref["tok2"])
     f_2 = vmstat.proc_faults()
     b1 = validity.snap()
+    th1 = vmstat.thermal()
     row = {"t0_ns": t0, "t_end_ns": t_tok2, **validity.boundary_fields(b0, b1),
            "load_returned_ms": ms(t0, t_ret) if restore else None,
            "kv_eval_ms": ms(t_ret, t_kv) if restore else None,
            "kv_ready_ms": ms(t0, t_kv), "decode1_ms": ms(t_kv, t_tok1),
            "decode2_ms": ms(t_tok1, t_tok2), "e2e_first_token_ms": ms(t0, t_tok1),
            "mlx_peak_bytes": mx.get_peak_memory(), "mlx_cache_bytes_before": cache_before,
-           **_fault_fields([f0, f_ret, f_kv, f_1, f_2])}
+           **_fault_fields([f0, f_ret, f_kv, f_1, f_2]),
+           **{f"{k}_{end}": th[k] for end, th in (("start", th0), ("end", th1)) for k in th}}
     if not restore:  # no load phase; prefill faults are in kv_eval_*
         row["load_minflt"] = row["load_majflt"] = None
     row["logits1_match"] = mx.array_equal(logits1, ref["logits1"]).item()

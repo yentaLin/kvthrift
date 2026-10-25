@@ -3,7 +3,12 @@
     uv run python -m bench.phase1_recompute_vs_restore \
         --model mlx-community/Llama-3.2-1B-Instruct-4bit --n 256 1024 --reps 5
 
-Modes per rep, interleaved in this order (condition label in parentheses):
+Modes per rep (condition label in parentheses). By default (--mode-order shuffled) each
+(N, rep) runs them in its own random order, drawn up front from random.Random(--seed)
+and recorded in meta.mode_orders and per row as order_in_rep; this keeps a fixed
+neighbour (e.g. warm always right after a multi-second recompute) and thermal drift from
+biasing one mode. --mode-order fixed keeps the listed order. N are processed in
+command-line order.
   recompute            prefill N tokens from an empty cache            (recompute)
   warm                 restore; KV file verified fully in page cache   (warm_page_cache)
   cold                 sudo -n purge, verify residency == 0, restore   (cold_after_global_purge)
@@ -35,6 +40,7 @@ runs_validated.csv.
 
 import argparse
 import os
+import random
 import sys
 
 import mlx.core as mx
@@ -50,11 +56,12 @@ from harness.timing import now_ns
 CONDITION = {"recompute": "recompute", "warm": "warm_page_cache",
              "cold": "cold_after_global_purge",
              "recompute_postpurge": "recompute_after_global_purge"}
-FIELDS = (["n", "rep", "mode", "condition", "t0_ns", "t_end_ns", *measure.TIMING_FIELDS,
+FIELDS = (["n", "rep", "order_in_rep", "mode", "condition", "t0_ns", "t_end_ns",
+           *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
            "logits1_match", "logits2_match", "file_bytes", "mlx_peak_bytes",
            "mlx_cache_bytes_before", *measure.FAULT_FIELDS, *measure.CACHE_FIELDS,
-           *validity.BOUNDARY_FIELDS])
+           *measure.THERMAL_FIELDS, *validity.BOUNDARY_FIELDS])
 SUMMARY_METRICS = ["kv_ready_ms", "e2e_first_token_ms", "decode1_ms", "decode2_ms",
                    "load_returned_ms", "kv_eval_ms"]
 
@@ -71,7 +78,10 @@ def parse_args():
     ap.add_argument("--no-cold", action="store_true",
                     help="skip cold and recompute_postpurge (no sudo needed)")
     ap.add_argument("--sampler-hz", type=float, default=10.0)
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0,
+                    help="prompt tokens (mx.random) and mode order (random.Random)")
+    ap.add_argument("--mode-order", choices=["shuffled", "fixed"], default="shuffled",
+                    help="per-rep mode order (default: shuffled per N and rep)")
     ap.add_argument("--name", default="phase1")
     ap.add_argument("--force", action="store_true",
                     help="run even if preflight fails; labelled run_class=forced")
@@ -99,6 +109,9 @@ def main():
     run = RunDir(args.name, run_class)
     print(f"results -> {run.path}")
     modes = ["recompute", "warm"] + (["cold", "recompute_postpurge"] if do_cold else [])
+    order_rng = random.Random(args.seed)
+    mode_orders = {n: [order_rng.sample(modes, len(modes)) if args.mode_order == "shuffled"
+                       else list(modes) for _ in range(args.reps)] for n in args.n}
     log = CsvLog(run.file("runs.csv"), FIELDS)
     failures: list[str] = []
     refs = {}
@@ -111,7 +124,8 @@ def main():
         "kv_bytes_per_token_expected": bpt_expected,
         "sampler_covers_model_load": True,
         "prefill_step": args.prefill_step, "warmup": args.warmup, "reps": args.reps,
-        "modes_order_per_rep": modes, "conditions": {m: CONDITION[m] for m in modes},
+        "modes": modes, "mode_order": args.mode_order, "mode_orders": mode_orders,
+        "conditions": {m: CONDITION[m] for m in modes},
         "purge_cmd": kvio.PURGE_CMD if do_cold else None,
         "timing_points": "harness.measure docstring (t0, t_ret, t_kv, t_tok1, t_tok2)",
         "n_order": args.n,
@@ -157,8 +171,9 @@ def main():
                     measure.timed(model, "warm", r, args.prefill_step)
 
                 for rep in range(args.reps):
-                    for mode in modes:
-                        row = {"n": n, "rep": rep, "mode": mode, "condition": CONDITION[mode],
+                    for pos, mode in enumerate(mode_orders[n][rep]):
+                        row = {"n": n, "rep": rep, "order_in_rep": pos, "mode": mode,
+                               "condition": CONDITION[mode],
                                "file_bytes": r["file_bytes"]}
                         if mode in ("cold", "recompute_postpurge"):
                             row["purge_rc"], row["purge_ms"] = kvio.purge()
@@ -206,6 +221,11 @@ def main():
             key = reason.split("=")[0]
             reasons[key] = reasons.get(key, 0) + 1
     summary["invalid_reason_counts"] = reasons
+    # Thermal is recorded, not a validity rule: count rows that started or ended above nominal.
+    summary["thermal_nonnominal_rows"] = sum(
+        any((r.get(f) or 0) > 0 for f in measure.THERMAL_FIELDS) for r in rows)
+    summary["thermal_max"] = {f: max((r[f] for r in rows if r.get(f) is not None), default=None)
+                              for f in measure.THERMAL_FIELDS}
     summary["end_state"] = end_state()
     if do_cold:
         for n in args.n:
@@ -318,6 +338,9 @@ def render_md(summary, args, modes):
             for m, e in per["purge_effect_on_recompute"].items():
                 lines.append(f"| {n} | {m} | {_f(e['recompute_median'])} | "
                              f"{_f(e['postpurge_median'])} | {_f(e['ratio'], 3)} |")
+    lines += ["", f"Mode order: {args.mode_order} per rep (meta.mode_orders). Thermal (recorded, "
+              f"not a validity rule): {summary['thermal_nonnominal_rows']} rows above nominal at "
+              f"start or end; max {summary['thermal_max']}"]
     lines += ["", f"KV bytes written: {summary['write_bytes_total']}",
               "Assertions: " + ("all passed" if not summary["failures"] else
                                 "; ".join(summary["failures"]))]
