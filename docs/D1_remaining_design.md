@@ -324,3 +324,13 @@ HCache、IMPRESS、LMCache、Cake），主流 offloading 論文幾乎一定報�
 
 不另做實驗：本研究的 restore 是同步、整檔載入，代表沒有 pipelining 時的上限成本；Phase 1c 量到的是
 vllm-metal 實際的 offload 路徑。在報告限制一節說明。
+
+### 11.5 Server 環境（2026-10-26）
+
+Phase 1c 的 `vllm serve` 使用 `../vllm-metal/.venv-vllm-metal`：由 `../vllm-metal`（`dafa052`，與 harness 的
+editable 依賴同一份原始碼）執行 `./install.sh` 建立，含 vLLM v0.32.0 的預編譯 wheel、editable 的 vllm-metal
+與 native 元件。使用者自己的 fork（`~/Developer/vllm-metal`，`608bbdb`）不再使用、也未修改。
+啟動前 `source ../vllm-metal/.venv-vllm-metal/bin/activate`；`bench/phase1c_*` 的 client 仍以 `uv run`
+在 kv-profiling 的環境執行。
+
+8B 的 Phase 1 run 一律加 `--swapin-rule record`（使用者決定，2026-10-26）。

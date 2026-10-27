@@ -1,6 +1,8 @@
 """Phase 1c: end-to-end TTFT on vllm-metal's native KV offload (main, no #740 branch).
 Design: docs/D1_remaining_design.md section 3. Client only; never imports MLX. The
-server is started by you (it runs for minutes, CLAUDE.md rule 2), e.g. offload on:
+server is started by you (it runs for minutes, CLAUDE.md rule 2) from the server
+environment built from ../vllm-metal (`source ../vllm-metal/.venv-vllm-metal/bin/activate`;
+docs/D1_remaining_design.md section 11.5), e.g. offload on:
 
     vllm serve mlx-community/Llama-3.1-8B-Instruct-4bit --max-model-len 4096 \
         --kv-offloading-size 1 --kv-offloading-backend native \
