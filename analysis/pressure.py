@@ -9,6 +9,11 @@ pressure.md, and figures:
       valid + prep_ok rows only; levels without usable rows are marked, never zero.
   P2  e2e_first_token_ms vs swap-ins in the timed region (system-wide), per mode.
   P3  resident_before vs hog GiB for warm and restore_natural.
+Replicates (design doc section 11.3): "Across runs" takes each run's median per
+(wired, hog GiB, N, mode) and reports the number of runs and sessions (boots: meta
+boot_time, else the run's date), their mean, min and max, and the spread (max - min) /
+mean; the per-run recompute / restore ratio is aggregated the same way. A condition with
+one run is marked "single run".
 Process-level pageins (pid_pageins_delta) are tabulated next to system swap-ins so
 "we were paged" can be told from "someone else swapped". Never modifies input runs.
 Forced runs are labelled EXPLORATORY.
@@ -43,6 +48,8 @@ def load_runs(paths: list[Path]) -> pd.DataFrame:
         df["wired_limit"] = meta.get("wired_limit", {}).get("policy")
         df["settled"] = meta.get("settle", {}).get("settled")
         df["model"] = meta.get("model")
+        df["session"] = (f"boot {meta['boot_time']}" if meta.get("boot_time")
+                         else f"date {p.name[:8]}")
         frames.append(df)
     rows = pd.concat(frames, ignore_index=True)
     rows["usable"] = rows["validity"].eq("valid") & rows["prep_ok"].astype(bool)
@@ -67,6 +74,26 @@ def table(rows) -> list[str]:
     return md_table(["wired", "hog GiB", "level", "N", "mode", "used/total", "e2e med ms",
                      "kv_ready med ms", "decode1 med ms", "resident_before med",
                      "swapins med (system)", "pageins med (process)", "pressure max"], body)
+
+
+def replicates(rows) -> list[str]:
+    ok = rows[rows["usable"]]
+    per_run = (ok.groupby(["wired_limit", "hog_gib", "n", "mode", "run", "session"])
+               ["e2e_first_token_ms"].median().reset_index())
+    rec = per_run[per_run["mode"] == "recompute"].set_index(["run", "n"])["e2e_first_token_ms"]
+    per_run["ratio"] = [rec.get((r.run, r.n)) / r.e2e_first_token_ms
+                        if r.mode != "recompute" and (r.run, r.n) in rec.index else None
+                        for r in per_run.itertuples()]
+    body = []
+    for key, g in per_run.groupby(["wired_limit", "hog_gib", "n", "mode"]):
+        e, k = g["e2e_first_token_ms"], len(g)
+        ratio = g["ratio"].dropna()
+        body.append([*map(str, key), str(k), str(g["session"].nunique()),
+                     _f(e.mean()), _f(e.min()), _f(e.max()),
+                     f"{(e.max() - e.min()) / e.mean():.1%}" if k > 1 else "single run",
+                     f"{ratio.mean():.1f} [{ratio.min():.1f}, {ratio.max():.1f}]" if len(ratio) else "–"])
+    return md_table(["wired", "hog GiB", "N", "mode", "runs", "sessions", "mean of run medians ms",
+                     "min", "max", "spread", "recompute / this: mean [min, max]"], body)
 
 
 def ratios(rows) -> list[str]:
@@ -189,6 +216,7 @@ def main(argv=None):
           "covariates in these runs; system counters are not attributed to a process.", "",
           "## Per condition", "", *table(rows), "",
           "## recompute / restore (median e2e)", "", *ratios(rows), "",
+          "## Across runs (replicates)", "", *replicates(rows), "",
           "## Figures", "", "![P1](figures/P1_e2e_vs_load.png)", "",
           "![P2](figures/P2_e2e_vs_swapins.png)", "", "![P3](figures/P3_residency.png)", ""]
     (out / "pressure.md").write_text("\n".join(L))

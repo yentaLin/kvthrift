@@ -40,8 +40,17 @@ def _cmd(args) -> str:
         return f"<error: {e}>"
 
 
+def boot_time() -> int | None:
+    """kern.boottime (epoch seconds). Runs with the same value share one boot: a
+    'session' for the replicate analysis (design doc section 11.3)."""
+    import re
+    m = re.search(r"sec = (\d+)", _cmd(["sysctl", "-n", "kern.boottime"]))
+    return int(m.group(1)) if m else None
+
+
 def collect(args: dict, **extra) -> dict:
     return {
+        "boot_time": boot_time(),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "argv": sys.argv,
         "args": args,
