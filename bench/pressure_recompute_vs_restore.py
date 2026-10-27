@@ -89,6 +89,9 @@ def parse_args():
     ap.add_argument("--stop-after-warn-steps", type=int, default=2)
     ap.add_argument("--level-label", default="L0")
     ap.add_argument("--hog-gib", type=float, default=0.0)
+    ap.add_argument("--hog-from-calibration", action="store_true",
+                    help="take --hog-gib from the newest calibration run with the same "
+                         "--wired-limit: its suggested <level-label> (L1 / L2); L0 -> 0")
     ap.add_argument("--hog-mode", choices=["idle", "active"], default="idle")
     ap.add_argument("--touch-mib-s", type=float, default=0.0)
     ap.add_argument("--ramp-gib-s", type=float, default=1.0)
@@ -221,8 +224,37 @@ def suggest_levels(steps: list[dict], max_swapout_mib_s: float) -> dict:
                     "compressor +256 MiB; L2 = smallest step held at pressure 2"}
 
 
+def latest_calibration(wired_limit: str) -> tuple[str, dict]:
+    """(run dir name, summary['suggested']) of the newest calibration run whose
+    meta.wired_limit.policy is wired_limit."""
+    from harness.preflight import REPO_ROOT
+    import json
+    runs = sorted((REPO_ROOT / "results").glob("*_pressure_calibration*"), reverse=True)
+    for r in runs:
+        try:
+            meta = json.loads((r / "meta.json").read_text())
+            summary = json.loads((r / "summary.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if (meta.get("wired_limit") or {}).get("policy") == wired_limit:
+            return r.name, summary["suggested"]
+    sys.exit(f"no calibration run with --wired-limit {wired_limit} in results/")
+
+
 def main():
     args = parse_args()
+    if args.hog_from_calibration and not args.calibrate:
+        if args.level_label == "L0":
+            args.hog_gib, args.hog_gib_source = 0.0, "L0"
+        else:
+            name, sug = latest_calibration(args.wired_limit)
+            gib = sug.get(f"{args.level_label}_gib")
+            if gib is None:
+                sys.exit(f"{name} suggests no {args.level_label} (suggested: {sug}); "
+                         "pass --hog-gib explicitly")
+            args.hog_gib, args.hog_gib_source = float(gib), name
+        print(f"--hog-from-calibration: {args.level_label} = {args.hog_gib} GiB "
+              f"({args.hog_gib_source})")
     install_sigterm_handler()
     do_cold = not args.no_cold and not args.calibrate
     swap_gating = not args.calibrate and args.hog_gib == 0
