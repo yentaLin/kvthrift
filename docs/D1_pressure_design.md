@@ -200,3 +200,18 @@ swap < 500 MiB。理由：校準不量延遲，只決定 L1 / L2 的負載大小
 
 **留待第 2 項（閒置 sweep）決定**：同一個 L0 run 中 15 列 recompute 有 11 列在計時區內有 swap-in
 （其他 process 讀回頁面，單列最多 976 pages）。閒置規則下這些列都會是 invalid。
+
+### 14.1 實際執行紀錄與順序調整（2026-10-26）
+
+- 第一段完成：`20261025_134128_pressure_L0_wired0`（60/60 valid；結束時 swap 2.9 GiB，遠高於
+  max_recommended L0 的 0.75 GiB）、`20261025_134936_pressure_calibration`（max_recommended，
+  建議 L1 = 3.5 GiB、L2 = 4.5 GiB）。
+- `20261025_135400_pressure_L1_wiredmax_recommended` **中斷**：開始 110 s 後停止（rep 1 的 7 列），
+  沒有 summary / runs_validated；負載 process 以 SIGTERM 正常釋放（reason = stopped），不是安全限制觸發。
+  不納入分析。L2（max_recommended）沒有執行。
+- 因為 wired 0 的 L0 留下的 swap 比 max_recommended 多約 4 倍，**每段都改成以 L0（wired 0）開頭**，
+  讓每次校準的起點都是「剛跑完一個 wired 0 的 L0」：
+  1. 第二段（進行中）：L0（wired 0，第二次，作為重現性檢查）→ 校準（wired 0）→ L1（wired 0）→ L2（wired 0）
+  2. 第三段（重開機）：L0（wired 0，第三次）→ 校準（max_recommended，重做）→ L1（max_recommended）→
+     L2（max_recommended）
+  L0（max_recommended）已有 `20261025_132532`；它的重現性檢查改在第 2 項 sweep 中進行。
