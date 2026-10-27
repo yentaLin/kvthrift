@@ -26,6 +26,11 @@ Extra modes (--extra-modes, appended to every rep and shuffled with the others):
 the KV file and every recompute (inside timing) use the quantized cache; (a) checks the
 quantized bytes/token; meta.reference[N].quant_accuracy compares with FP16 (untimed).
 --long-n / --long-reps: N >= long-n use long-reps reps (design R1: 3 reps from 4096).
+Partial hits (--partial-fracs P..., --partial-states cold|warm; design doc section 11.1):
+mode partial<100P>_<state> restores the first k = round(P*N/BLOCK)*BLOCK tokens from their
+own k-token KV file and prefills the other N - k (measure.timed_partial); (b) compares
+with a partial reference made the same way (measure.make_partial_reference). N where k
+would be 0 or N get no partial rows. FP16 KV only.
 `purge` drops the whole unified buffer cache, not just the KV file, so "cold" means
 cold-after-global-purge: other file-backed pages are evicted too.
 
@@ -75,14 +80,25 @@ CONDITION = {"recompute": "recompute", "warm": "warm_page_cache",
 EXTRA_MODES = ("recompute_last", "raw_warm", "raw_cold")
 PURGED = ("cold", "recompute_postpurge", "raw_cold")
 FILE_MODES = ("warm", "cold", "raw_warm", "raw_cold")
+PARTIAL_BLOCK = 16  # tokens; vllm-metal block size, so k is a whole number of blocks
+
+
+def partial_k(n: int, frac: float) -> int:
+    return round(frac * n / PARTIAL_BLOCK) * PARTIAL_BLOCK
+
+
+def partial_mode(frac: float, state: str) -> str:
+    return f"partial{round(frac * 100)}_{state}"
 FIELDS = (["n", "rep", "order_in_rep", "mode", "condition", "t0_ns", "t_end_ns",
            *measure.TIMING_FIELDS,
            "purge_rc", "purge_ms", "resident_before", "resident_after", "prep_ok",
            "logits1_match", "logits2_match", "file_bytes", "mlx_peak_bytes",
            "mlx_cache_bytes_before", *measure.FAULT_FIELDS, *measure.CACHE_FIELDS,
-           *measure.THERMAL_FIELDS, *measure.RAW_FIELDS, *validity.BOUNDARY_FIELDS])
+           *measure.THERMAL_FIELDS, *measure.RAW_FIELDS, *measure.PARTIAL_FIELDS,
+           *validity.BOUNDARY_FIELDS])
 SUMMARY_METRICS = ["kv_ready_ms", "e2e_first_token_ms", "decode1_ms", "decode2_ms",
-                   "load_returned_ms", "kv_eval_ms", "raw_read_ms"]
+                   "load_returned_ms", "kv_eval_ms", "raw_read_ms", "partial_restore_ms",
+                   "partial_prefill_ms"]
 
 
 def parse_args():
@@ -103,6 +119,9 @@ def parse_args():
                     help="per-rep mode order (default: shuffled per N and rep)")
     ap.add_argument("--extra-modes", nargs="*", choices=EXTRA_MODES, default=[])
     ap.add_argument("--kv-bits", type=int, choices=[16, 8, 4], default=16)
+    ap.add_argument("--partial-fracs", type=float, nargs="*", default=[],
+                    help="partial-hit fractions of N restored from SSD (e.g. 0.25 0.5 0.75)")
+    ap.add_argument("--partial-states", nargs="+", choices=["cold", "warm"], default=["cold"])
     ap.add_argument("--long-n", type=int, default=4096, help="N from which --long-reps apply")
     ap.add_argument("--long-reps", type=int, default=3)
     ap.add_argument("--wired-limit", choices=WIRED_POLICIES, default="max_recommended",
@@ -131,16 +150,30 @@ def main():
     reps_for = {n: args.long_reps if n >= args.long_n else args.reps for n in args.n}
     if "raw_cold" in args.extra_modes and not do_cold:
         sys.exit("raw_cold needs purge; drop --no-cold or remove raw_cold")
+    if args.partial_fracs and args.kv_bits != 16:
+        sys.exit("--partial-fracs supports FP16 KV only")
+    if "cold" in args.partial_states and args.partial_fracs and not do_cold:
+        sys.exit("partial cold rows need purge; drop --no-cold or use --partial-states warm")
+    partials = {partial_mode(f, s): (f, s) for f in args.partial_fracs for s in args.partial_states}
+    for m, (f, s) in partials.items():
+        CONDITION[m] = f"partial_{round(f * 100)}pct_{s}"
+    for n in args.n:
+        est[n] += sum(partial_k(n, f) * int(bpt_expected) + (1 << 20) for f in args.partial_fracs)
     budget = kvio.WriteBudget(args.max_write_gb)
     budget.check(sum(est.values()))  # fail before doing anything
 
     run = RunDir(args.name, run_class)
     print(f"results -> {run.path}")
     modes = (["recompute", "warm"] + (["cold", "recompute_postpurge"] if do_cold else [])
-             + list(args.extra_modes))
+             + list(args.extra_modes) + list(partials))
+
+    def modes_for(n):
+        return [m for m in modes if m not in partials or 0 < partial_k(n, partials[m][0]) < n]
+
     order_rng = random.Random(args.seed)
-    mode_orders = {n: [order_rng.sample(modes, len(modes)) if args.mode_order == "shuffled"
-                       else list(modes) for _ in range(reps_for[n])] for n in args.n}
+    mode_orders = {n: [order_rng.sample(modes_for(n), len(modes_for(n)))
+                       if args.mode_order == "shuffled" else modes_for(n)
+                       for _ in range(reps_for[n])] for n in args.n}
     log = CsvLog(run.file("runs.csv"), FIELDS)
     failures: list[str] = []
     refs = {}
@@ -192,6 +225,17 @@ def main():
                 bpt = info["kv_bytes_per_token_measured"]
                 assert bpt == bpt_expected, (
                     f"(a) N={n}: measured {bpt} B/token != config {bpt_expected} B/token")
+                ref["partials"] = {}
+                for f in args.partial_fracs:
+                    k = partial_k(n, f)
+                    if not 0 < k < n:
+                        continue
+                    part, pinfo = measure.make_partial_reference(
+                        model, ref, k, args.prefill_step,
+                        os.path.join(tmp, f"kv_n{n}_k{k}.safetensors"), budget,
+                        int(k * bpt_expected) + (1 << 20))
+                    ref["partials"][f] = part
+                    info.setdefault("partial", {})[f] = pinfo
                 refs[n] = ref
                 meta_extra.setdefault("reference", {})[n] = info
                 print(f"N={n}: (a) ok, {bpt:.0f} B/token {info['kv_dtype']}, "
@@ -210,6 +254,24 @@ def main():
                         row = {"n": n, "rep": rep, "order_in_rep": pos, "mode": mode,
                                "condition": CONDITION[mode],
                                "file_bytes": r["file_bytes"]}
+                        if mode in partials:
+                            frac, state = partials[mode]
+                            part = r["partials"][frac]
+                            row["file_bytes"] = part["file_bytes"]
+                            if state == "cold":
+                                row["purge_rc"], row["purge_ms"] = kvio.purge()
+                            else:
+                                measure.warm_read(part["path"])
+                            row["resident_before"] = kvio.resident_fraction(part["path"])
+                            row.update(measure.timed_partial(model, r, part, args.prefill_step))
+                            row["resident_after"] = kvio.resident_fraction(part["path"])
+                            row["prep_ok"] = (row["resident_before"] == 1.0 if state == "warm" else
+                                              row["resident_before"] == 0.0 and row.get("purge_rc") == 0)
+                            if not (row["logits1_match"] and row["logits2_match"]):
+                                failures.append(f"(b) N={n} rep={rep} {mode}: logits differ from "
+                                                "the partial reference")
+                            log.write(row)
+                            continue
                         if mode in PURGED:
                             row["purge_rc"], row["purge_ms"] = kvio.purge()
                         if mode in ("warm", "raw_warm"):

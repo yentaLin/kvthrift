@@ -23,7 +23,9 @@ Chunked prefill (design R1): N > meta.prefill_step is a different regime (severa
 prefill chunks), so the main fits use N <= prefill_step only. Rows above it get their
 own fit in costmodel.json "long_segment" when they have enough distinct N, otherwise
 only their observed medians. raw_read modes (no decode) get a linear fit of raw_read_ms
-in "raw_read" and take no part in the crossover.
+in "raw_read" and take no part in the crossover. Partial-hit modes (partial<P>_<state>)
+are neither recompute nor restore: no fit; "partial" lists their per-N medians of
+e2e_first_token_ms, kv_ready_ms and partial_prefill_ms (hit ratio -> latency).
 """
 
 import argparse
@@ -230,7 +232,8 @@ def main():
     meta, summary, rows, samples = rep.load(run)
     all_modes = rep.modes_in(rows)
     raw_modes = [m for m in all_modes if m.startswith("raw_")]
-    modes = [m for m in all_modes if m not in raw_modes]
+    partial_modes = [m for m in all_modes if m.startswith("partial")]
+    modes = [m for m in all_modes if m not in raw_modes and m not in partial_modes]
     step = int(meta.get("prefill_step") or 2048)
     long_rows = rows[rows.n > step]
     rows = rows[rows.n <= step]
@@ -287,6 +290,15 @@ def main():
                                       for n, g in ok.groupby("n")["raw_read_ms"]}
         raw_read[mode] = res
 
+    partial = {}
+    for mode in partial_modes:
+        sub = pd.concat([rows, long_rows])
+        ok = sub[(sub["mode"] == mode) & sub.usable]
+        partial[mode] = {int(n): {m: float(g[m].median()) for m in
+                                  ("e2e_first_token_ms", "kv_ready_ms", "partial_prefill_ms")
+                                  if m in g} | {"used": int(len(g)), "k": int(g["partial_k"].iloc[0])}
+                         for n, g in ok.groupby("n")}
+
     conditions = {m: rows.loc[rows["mode"] == m, "condition"].iloc[0] for m in modes}
     write_ms = {int(n): v.get("write_ms_nocache_fullfsync")
                 for n, v in meta.get("reference", {}).items()}
@@ -302,7 +314,7 @@ def main():
         "sample_counts": counts, "excluded_rows": int((~rows.usable).sum()),
         "models": models, "crossover": cross,
         "prefill_step": step, "main_fit_range": f"N <= {step}",
-        "long_segment": long_segment, "raw_read": raw_read,
+        "long_segment": long_segment, "raw_read": raw_read, "partial": partial,
         "kv_write_ms_reference_pass": write_ms,
         "caveats": [
             "cold_after_global_purge: purge drops the whole unified buffer cache, not only "
@@ -320,7 +332,7 @@ def main():
 
     # every non-raw row, long N included; fits are drawn over their own range only
     plot_rows = pd.concat([rows, long_rows])
-    plot_rows = plot_rows[~plot_rows["mode"].isin(raw_modes)]
+    plot_rows = plot_rows[~plot_rows["mode"].isin(raw_modes + partial_modes)]
     figs = run / "figures"
     figs.mkdir(exist_ok=True)
     for metric, name in zip(METRICS, ("D_costmodel_kv_ready.png", "E_costmodel_e2e.png")):

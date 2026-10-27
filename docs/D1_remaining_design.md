@@ -278,3 +278,49 @@ uv run python -m bench.phase1c_vllm_ttft --offload on --gpu-flush-tokens <G> --h
 # 第 9 項：H3（先下載 WildChat 的 .jsonl 或 .parquet）
 uv run python -m analysis.h3_reuse <data files> --costmodel results/<8B sweep>/costmodel.json
 ```
+
+---
+
+## 11. 對齊主流論文的三項補強（2026-10-26，使用者要求，預設值如下）
+
+依期中報告的文獻對照（vLLM、FlexGen、CachedAttention、CacheGen、InfiniGen、Mooncake、CacheBlend、
+HCache、IMPRESS、LMCache、Cake），主流 offloading 論文幾乎一定報告「負載下的 TTFT / throughput」與
+「部分命中」，並以多次執行報告變異；本研究原本只有單一請求、完全命中、每條件一個 run。
+
+### 11.1 部分命中（Phase 1，`--partial-fracs`）
+
+- 新 mode `partial{P}_{warm|cold}`：restore 前 k = round(P × N / 16) × 16 個 token 的 KV（另存一個 k-token
+  檔），再 prefill 剩下的 N − k 個 token，接著 decode1 / decode2（同一組 tok1 / tok2）。計時端點同
+  `harness.measure`；`kv_ready_ms` = restore + 剩餘 prefill，另記 `partial_prefill_ms`。
+- 參考值：reference pass 以相同方式（先 prefill k、再 prefill N − k，同一個 cache）產生 partial reference
+  logits；assertion (b) 對 partial reference 位元比對，並記錄與完全 reference 的最大 logit 差與 argmax 是否相同
+  （分段 prefill 的浮點數結果不保證與單次 prefill 位元相同）。
+- 預設 P ∈ {0.25, 0.5, 0.75}、狀態 cold（SSD 是 offload 的實際來源；warm 可用 `--partial-states warm cold`）。
+  與 recompute（P = 0）和 cold restore（P = 1）一起構成「命中比例 → 延遲」曲線。
+
+### 11.2 負載下的端到端量測（Phase 1c，`bench/phase1c_load.py`）
+
+- 以多輪對話 trace 重放到 `vllm serve`：**session** 依 Poisson 到達（速率 λ sessions/s），session 內各輪依序送出，
+  上一輪回應完成後等 think time（指數分布，平均 `--think-s`，預設 5 s）再送下一輪；每輪送出到該輪為止的完整
+  對話（trace 中的 user 與 assistant 文字），`max_tokens` = `--max-tokens`（預設 64）。這是 open-loop 的
+  session 到達、closed-loop 的輪次，讓 prefix 自然重用。
+- 每個請求記錄：送出時間、TTFT、TPOT（第一個 token 之後每 token 平均間隔）、E2E、prompt / completion token 數
+  （取自 usage）、是否錯誤。每個 λ 持續 `--duration-s`（預設 180 s），之後等所有在途請求完成。
+- 每個 λ 的前後 scrape `/metrics`（prefix cache、kv_offload、preemption 計數），差值記入摘要。
+- 摘要：每個 λ 的 TTFT / TPOT p50、p90、p99，完成請求數 / s、output tokens / s，以及 goodput（TTFT ≤
+  `--slo-ttft-ms` 且 TPOT ≤ `--slo-tpot-ms` 的請求比例）。比較 offload 開與關兩個 server（各一個 run）。
+- 資料：WildChat 的 `.jsonl`（或 `.parquet`，需要 pyarrow）；沒有資料時 `--synthetic` 產生多輪隨機文字對話，
+  只用於 plumbing。
+- 不 import MLX；HTTP 用 httpx（已在環境中），I/O 執行緒不碰 MLX。
+
+### 11.3 重複量測與變異
+
+- 每個 run 的 `meta.json` 新增 `boot_time`（`kern.boottime`），同一次開機的 run 屬於同一個 session。
+- 正式結論的每個條件至少 2 個 session；`analysis/pressure.py` 新增跨 run 彙總：同條件各 run 的中位數取平均，
+  並列出 run 數、最小 / 最大值與 session 數；只有 1 個 run 的條件標示「單一 run」。
+- 報告中跨 run 比較以這個彙總為準；同一 run 內的比值（recompute ÷ restore）仍是主要指標。
+
+### 11.4 載入與計算重疊
+
+不另做實驗：本研究的 restore 是同步、整檔載入，代表沒有 pipelining 時的上限成本；Phase 1c 量到的是
+vllm-metal 實際的 offload 路徑。在報告限制一節說明。

@@ -262,6 +262,74 @@ def timed(model, mode: str, ref: dict, step: int, logits: str = "all") -> dict:
     return row
 
 
+PARTIAL_FIELDS = ["partial_k", "partial_restore_ms", "partial_prefill_ms"]
+
+
+def make_partial_reference(model, ref: dict, k: int, step: int, path: str, budget,
+                           est_bytes: int) -> tuple[dict, dict]:
+    """Partial hit (design doc section 11.1): prefill the first k prompt tokens, save that
+    k-token cache as the 'offloaded' prefix, then prefill the remaining N - k tokens on the
+    same cache and decode the reference tok1 / tok2. The timed partial row repeats exactly
+    this split (restore k, prefill N - k), so its logits are compared with these; split
+    prefill need not be bitwise equal to one full prefill, so the difference to the full
+    reference is recorded as info."""
+    tokens = ref["tokens"]
+    cache = make_prompt_cache(model)
+    head = prefill(model, tokens[:, :k], step, cache)
+    mx.eval(head, [c.state for c in cache])
+    fbytes = kvio.save_cache_uncached(path, cache, budget, est_bytes)
+    last = prefill(model, tokens[:, k:], step, cache)
+    mx.eval(last)
+    logits1 = model(ref["tok1"], cache=cache)
+    logits2 = model(ref["tok2"], cache=cache)
+    mx.eval(logits1, logits2)
+    diff = mx.max(mx.abs(logits1.astype(mx.float32) - ref["logits1"].astype(mx.float32))).item()
+    same = (mx.argmax(logits1[:, -1, :]) == mx.argmax(ref["logits1"][:, -1, :])).item()
+    part = {"k": k, "path": path, "file_bytes": fbytes, "logits1": logits1, "logits2": logits2}
+    info = {"k": k, "file_bytes": fbytes, "first_logits_max_abs_diff_vs_full": diff,
+            "argmax_same_as_full": bool(same),
+            "resident_after_write": kvio.resident_fraction(path)}
+    return part, info
+
+
+def timed_partial(model, ref: dict, part: dict, step: int) -> dict:
+    """One timed partial-hit row: t0 -> restore the k-token file (load + eval) ->
+    prefill the remaining N - k tokens -> t_kv -> decode1 / decode2 (same end points as
+    timed()). kv_ready_ms covers restore + prefill; both parts are also reported."""
+    cache_before = reset_mlx_memory()
+    tokens, k = ref["tokens"], part["k"]
+    sync()
+    th0 = vmstat.thermal()
+    b0 = validity.snap()
+    t0 = sync()
+    f0 = vmstat.proc_faults()
+    cache = load_prompt_cache(part["path"])
+    t_ret = now_ns()
+    f_ret = vmstat.proc_faults()
+    t_restored = sync([c.state for c in cache])
+    last = prefill(model, tokens[:, k:], step, cache)
+    t_kv = sync(last, [c.state for c in cache])
+    f_kv = vmstat.proc_faults()
+    logits1, t_tok1 = _decode(model, cache, ref["tok1"])
+    f_1 = vmstat.proc_faults()
+    logits2, t_tok2 = _decode(model, cache, ref["tok2"])
+    f_2 = vmstat.proc_faults()
+    b1 = validity.snap()
+    th1 = vmstat.thermal()
+    return {"t0_ns": t0, "t_end_ns": t_tok2, **validity.boundary_fields(b0, b1),
+            "load_returned_ms": ms(t0, t_ret), "kv_eval_ms": ms(t_ret, t_restored),
+            "partial_k": k, "partial_restore_ms": ms(t0, t_restored),
+            "partial_prefill_ms": ms(t_restored, t_kv),
+            "kv_ready_ms": ms(t0, t_kv), "decode1_ms": ms(t_kv, t_tok1),
+            "decode2_ms": ms(t_tok1, t_tok2), "e2e_first_token_ms": ms(t0, t_tok1),
+            "mlx_peak_bytes": mx.get_peak_memory(), "mlx_cache_bytes_before": cache_before,
+            **_fault_fields([f0, f_ret, f_kv, f_1, f_2]),
+            **{f"{key}_{end}": th[key] for end, th in (("start", th0), ("end", th1)) for key in th},
+            "logits1_match": mx.array_equal(logits1, part["logits1"]).item(),
+            "logits2_match": mx.array_equal(logits2, part["logits2"]).item(),
+            "kv_capacity_ready": None, "kv_capacity_end": None, "decode1_expands_cache": None}
+
+
 RAW_CHUNK = 32 << 20  # MLX 0.32.1 ParallelFileReader batch size (docs/D1_methodology.md)
 RAW_FIELDS = ["raw_read_ms", "raw_bytes"]
 
