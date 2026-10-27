@@ -49,6 +49,12 @@ Assertions:
 Preflight (harness.preflight) gates the start; --force runs anyway, labelled
 run_class=forced (results dir suffix _FORCED), excluded from conclusions.
 
+--swapin-rule record (2026-10-26, for 8B; design doc section 11): swap-ins inside a timed
+region are recorded (swapins_delta) instead of invalidating the row, as in the pressure
+runs, because loading an 8B model on 16 GB pushes other processes to swap and they page
+back during long recompute windows. Pressure != 1, battery and the cold rules still
+invalidate. Default strict keeps the original rule.
+
 Validity (harness.validity): runs.csv is written live (raw). After the sampler stops,
 runs_validated.csv adds validity = valid|invalid|unknown per row. prep_ok is separate:
 warm rows need resident_before == 1.0, cold rows purge rc 0 and residency 0.
@@ -124,6 +130,9 @@ def parse_args():
     ap.add_argument("--partial-states", nargs="+", choices=["cold", "warm"], default=["cold"])
     ap.add_argument("--long-n", type=int, default=4096, help="N from which --long-reps apply")
     ap.add_argument("--long-reps", type=int, default=3)
+    ap.add_argument("--swapin-rule", choices=["strict", "record"], default="strict",
+                    help="strict: a swap-in in a timed region invalidates the row; "
+                         "record: kept as a covariate (8B on 16 GB)")
     ap.add_argument("--wired-limit", choices=WIRED_POLICIES, default="max_recommended",
                     help="mx.set_wired_limit policy (max_recommended = vllm-metal's setting)")
     ap.add_argument("--name", default="phase1")
@@ -192,6 +201,7 @@ def main():
         "purge_cmd": kvio.PURGE_CMD if do_cold else None,
         "timing_points": "harness.measure docstring (t0, t_ret, t_kv, t_tok1, t_tok2)",
         "n_order": args.n,
+        "swapin_rule": args.swapin_rule,
         "logits_policy": ("prefill runs the model on all N positions, so lm_head logits are "
                           "computed for every position (mlx_lm model __call__); the last "
                           "position is sliced. Cost model describes this implementation."),
@@ -310,7 +320,8 @@ def main():
             log.close()
 
     rows = validity.validate(log.rows, run.file("samples.csv"), run_class=run_class,
-                             sampler_hz=args.sampler_hz)
+                             sampler_hz=args.sampler_hz,
+                             allow_swapin=args.swapin_rule == "record")
     vlog = CsvLog(run.file("runs_validated.csv"),
                   FIELDS + validity.VALIDATED_FIELDS + ["valid"])
     for row in rows:
@@ -421,6 +432,9 @@ def render_md(summary, args, modes):
         lines += [f"> **RUN CLASS: {summary['run_class'].upper()}.** Preflight failed and the run "
                   "was forced. Exploratory only; exclude from all conclusions.", ""]
     vc = summary["validity_counts"]
+    if args.swapin_rule == "record":
+        lines += ["> Swap-in rule: **record** — swap-ins in timed regions are covariates "
+                  "(swapins_delta), not violations.", ""]
     lines += [f"prefill_step={args.prefill_step}, reps={args.reps}, warmup={args.warmup}", "",
               f"Rows: {vc['valid']} valid, {vc['invalid']} invalid, {vc['unknown']} unknown; "
               f"{summary['prep_failed']} failed prep. Reasons: "
