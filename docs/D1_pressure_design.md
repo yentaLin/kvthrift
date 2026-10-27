@@ -215,3 +215,15 @@ swap < 500 MiB。理由：校準不量延遲，只決定 L1 / L2 的負載大小
   2. 第三段（重開機）：L0（wired 0，第三次）→ 校準（max_recommended，重做）→ L1（max_recommended）→
      L2（max_recommended）
   L0（max_recommended）已有 `20261025_132532`；它的重現性檢查改在第 2 項 sweep 中進行。
+
+### 14.2 第二段實際紀錄（2026-10-26）
+
+順序與原計畫不同（手動輸入的數值與佔位符造成），以實際執行為準：
+1. `20261026_221755_pressure_L0_wired0`：60/60 valid；與 10/25 的 L0（wired 0）相比 recompute 快 13–16%，
+   與 max_recommended 的 L0 只差 3–5%（跨開機的變異大於 wired 設定的差異）。
+2. `20261026_223207_pressure_calibration`：誤用 **max_recommended**（計畫為 wired 0），因此本段改為
+   max_recommended 段；建議 L1 = 3.0、L2 = 3.5 GiB（起始 swap 230 MiB，10/25 為 2.9 GiB）。
+3. `20261026_223344_pressure_L2_wiredmax_recommended`：負載 **4.5 GiB**（10/25 校準的 L2 值，超出本次校準
+   範圍），60/60 valid，計時期間 pressure 皆為 2。分析時標為 **L2+**，依實際負載大小分組，不與本段 L2 混用。
+4. 本段 L1（3.0 GiB）與 L2（3.5 GiB）在 L2+ 之後執行，會繼承它留下的 swap（記錄於 start_state）。
+   自 `d20e58b` 起以 `--hog-from-calibration` 取值，不再手動輸入。
