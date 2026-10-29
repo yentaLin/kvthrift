@@ -117,7 +117,7 @@ def git_sha(path: Path) -> str:
 def main():
     from harness.meta import end_state  # imports MLX (versions); keep tests MLX-free
     args = parse_args()
-    pre = gate([], cold=False, force=args.force)
+    pre = gate([], cold=False, force=args.force, swap_gating=False)  # server already running
     run = RunDir(f"{args.name}_offload{args.offload}", pre["run_class"])
     print(f"results -> {run.path}")
     rng = random.Random(args.seed)

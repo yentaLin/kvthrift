@@ -199,7 +199,9 @@ def summarize_rate(rows: list[dict], makespan_s: float, slo_ttft: float, slo_tpo
 def main(argv=None):
     from harness.meta import end_state  # imports MLX (versions); keep tests MLX-free
     args = parse_args(argv)
-    pre = gate([], cold=False, force=args.force)
+    # The server (8B) is already running when the client starts, so swap is recorded
+    # (INFO), not gating; git, power, pressure and disk still gate.
+    pre = gate([], cold=False, force=args.force, swap_gating=False)
     rng = random.Random(args.seed)
     if args.synthetic:
         convs = synthetic_conversations(args.synthetic, rng)
