@@ -384,3 +384,11 @@ CPU 負載或溫度。假設：背景程式佔用 GPU（媒體分析、Spotlight
 與 `bench/diag_gpu_speed.py`（開機後每 10 s 一組探測：prefill、decode、matmul、只讀頻寬，持續 20 min）。plumbing
 時其他程式就佔了 32–37% 的 GPU 時間（iconservicesagent、Claude app、runningboardd）。GPU 時脈要用
 `sudo powermetrics`，由使用者自行在另一個分頁執行（規則 1）。
+
+第一次診斷（`results/20261029_184823_diag_gpu_speed`，開機後 1.5–21 min，Claude app 關閉，powermetrics 同步記錄）：
+整段都是「快」的狀態（decode 中位數 76.5 ms，同 pressure 實驗中快的那群），沒有切換；探測期間 GPU 在
+1277 MHz（M1 最高檔）、active 約 97%。per-process `accumulatedGPUTime` 中 TextInputSwitcher 佔 48%，但 powermetrics
+的 GPU active residency 中位數只有 16%、該程式 CPU 為 0%：這個計數包含掛著等待的 command buffer，**不能當成實際
+佔用**，只能看誰有提交 GPU 工作。假設：慢的開機中 GPU 被限制在較低一檔（1278 → 1128 / 1081 MHz 約差 13–18%）。
+下一步：在更多次開機重複「powermetrics + diag」，直到抓到慢的狀態，比較兩者的 GPU active frequency。
+`analysis/diag_gpu.py` 把 powermetrics 的時脈對齊到每次探測。

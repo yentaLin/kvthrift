@@ -36,7 +36,7 @@ from harness.preflight import REPO_ROOT, gate
 from harness.runner import CsvLog, RunDir, Sampler, install_sigterm_handler
 from harness.timing import ms, now_ns, sync
 
-FIELDS = ["t_ns", "probe", "min_since_boot", "prefill_ms_tok", "decode_ms", "matmul_tflops",
+FIELDS = ["t_ns", "wall_start", "wall_end", "probe", "min_since_boot", "prefill_ms_tok", "decode_ms", "matmul_tflops",
           "read_gbs", "thermal_pressure", "thermal_state", "pressure_level"]
 
 
@@ -116,8 +116,10 @@ def main():
             k = 0
             while time.monotonic() < t_end:
                 t = time.monotonic()
+                w0 = time.time()
                 r = probe(model, tokens, args.decode_steps, a, x)
-                log.write({"t_ns": now_ns(), "probe": k,
+                log.write({"t_ns": now_ns(), "wall_start": round(w0, 3), "wall_end": round(time.time(), 3),
+                           "probe": k,
                            "min_since_boot": round((time.time() - boot) / 60, 2), **r,
                            **vmstat.thermal(), "pressure_level": vmstat.pressure_level()})
                 if k % 6 == 0:
