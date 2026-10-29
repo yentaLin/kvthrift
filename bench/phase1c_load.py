@@ -62,6 +62,8 @@ def parse_args(argv=None):
     ap.add_argument("--think-s", type=float, default=5.0)
     ap.add_argument("--max-turns", type=int, default=4)
     ap.add_argument("--max-tokens", type=int, default=64)
+    ap.add_argument("--max-conversations", type=int, default=2000,
+                    help="conversations read from --data (read in batches; stops early)")
     ap.add_argument("--max-prompt-chars", type=int, default=12000,
                     help="skip conversations whose last turn exceeds this (keeps under max-model-len)")
     ap.add_argument("--slo-ttft-ms", type=float, default=2000.0)
@@ -207,7 +209,7 @@ def main(argv=None):
         convs = synthetic_conversations(args.synthetic, rng)
     else:
         from analysis.h3_reuse import load_conversations
-        convs = load_conversations(args.data, None)
+        convs = load_conversations(args.data, args.max_conversations)
     sessions = sessions_from(convs, args.max_turns, args.max_prompt_chars)
     rng.shuffle(sessions)
     if not sessions:

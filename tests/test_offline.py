@@ -68,6 +68,19 @@ def test_token_ids():
     assert h3.token_ids({"input_ids": [[5, 6]]}) == [5, 6]
 
 
+def test_parquet_limit(tmp):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from pathlib import Path
+    conv = [[{"role": "user", "content": f"q{i}"}] for i in range(1200)]
+    path = Path(tmp) / "w.parquet"
+    pq.write_table(pa.table({"conversation": conv, "timestamp": [float(i) for i in range(1200)],
+                             "other": list(range(1200))}), path, row_group_size=300)
+    out = h3.load_conversations([path], limit=700)
+    assert len(out) == 700 and out[-1]["conversation"][0]["content"] == "q699"
+    assert out[3]["timestamp"] == 3.0
+
+
 def test_metrics():
     text = """# HELP x
 vllm:prefix_cache_hits_total{model="m"} 10
@@ -91,5 +104,8 @@ if __name__ == "__main__":
     test_simulate()
     test_skew_and_requests()
     test_token_ids()
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        test_parquet_limit(tmp)
     test_metrics()
     print("tests/test_offline.py: all passed")

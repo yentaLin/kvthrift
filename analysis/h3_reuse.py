@@ -72,10 +72,15 @@ def load_conversations(paths: list[Path], limit: int | None) -> list[dict]:
                 import pyarrow.parquet as pq
             except ImportError:
                 sys.exit("reading .parquet needs pyarrow: `uv add pyarrow`, or convert to .jsonl")
-            for row in pq.read_table(p, columns=None).to_pylist():
-                out.append({"conversation": row.get("conversation"), "timestamp": _ts(row.get("timestamp"))})
-                if limit and len(out) >= limit:
-                    return out
+            # batches, so a limit stops reading early (a WildChat shard is ~230 MB)
+            pf = pq.ParquetFile(p)
+            cols = [c for c in ("conversation", "timestamp") if c in pf.schema_arrow.names]
+            for batch in pf.iter_batches(batch_size=500, columns=cols):
+                for row in batch.to_pylist():
+                    out.append({"conversation": row.get("conversation"),
+                                "timestamp": _ts(row.get("timestamp"))})
+                    if limit and len(out) >= limit:
+                        return out
         else:
             with open(p) as f:
                 for line in f:
