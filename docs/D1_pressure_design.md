@@ -227,3 +227,19 @@ swap < 500 MiB。理由：校準不量延遲，只決定 L1 / L2 的負載大小
    範圍），60/60 valid，計時期間 pressure 皆為 2。分析時標為 **L2+**，依實際負載大小分組，不與本段 L2 混用。
 4. 本段 L1（3.0 GiB）與 L2（3.5 GiB）在 L2+ 之後執行，會繼承它留下的 swap（記錄於 start_state）。
    自 `d20e58b` 起以 `--hog-from-calibration` 取值，不再手動輸入。
+
+### 14.3 第三到第五段與 S6 的實際紀錄（2026-10-28／29）
+
+| 段 | 開機 | run | 結果 |
+|---|---|---|---|
+| 3（wired 0） | 10/28 23:09 | L0、校準（3.0 / 3.5）、L1 3.0、L2 3.5 | L0、L1 60/60；L2 57 valid，最後幾列 pressure 達 critical，負載安全限制觸發（`critical`）而停止 |
+| 3 之後 | 同上 | 校準（max_recommended，`20261028_234446`） | 未重開機即執行，起始 swap 2.7 GiB、wired 6.4 GiB；建議 L1 = None、L2 = 5.5，**不使用** |
+| 4（max_recommended） | 10/28 23:5x | L0、校準（2.5 / 3.0）、L1 2.5、L2 3.0 | 全部 60/60 |
+| 5（wired 0） | 10/29 15:5x | 校準（重開機後立即，前面沒有 L0：0.5 / 1.0）、L1 0.5、L2 1.0 | L1：系統 swapout 超過 10 GB，負載的 SSD 保護觸發（`swapout`），46 valid；L2：重開機時尚未跑完（51 列、無 summary），**排除** |
+| S6 | 10/29 16:0x | `20261029_160924_phase1_partial_8b`（部分命中，swapin-rule record） | 105/105 valid，assertion 全過 |
+
+觀察（寫入期中報告）：
+- 校準的 L1（pressure 1）在量測時多半變成 pressure 2：量測時 bench 本身多佔記憶體（reference KV、KV 檔的 page cache）。只有第五段（重開機後立即校準）的 L1、L2 真正在 pressure 1。
+- 校準結果高度依賴起始狀態：同為 wired 0，L0 之後校準得 3.0 / 3.5 GiB，重開機後立即校準得 0.5 / 1.0 GiB。
+- N = 2048 的 recompute 依開機分成兩群：16.2–16.8 s（10/25、10/26、10/29 下午）與 19.4–19.7 s（10/25 wired 0、10/28 兩次開機），與 wired 設定和壓力水準無關；同一次開機內不同水準的差異 < 2%。restore 相對穩定（cold 213–237 ms）。原因未知（thermal 皆為 nominal）。
+- 第五段 L1（wired 0、0.5 GiB）計時期間 swapout 9.3 GiB、swapin 3.3 GiB，但延遲與同期 run 相同：代價落在 SSD 寫入，而非延遲。
