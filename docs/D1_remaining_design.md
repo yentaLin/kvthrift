@@ -352,3 +352,23 @@ editable 依賴同一份原始碼）執行 `./install.sh` 建立，含 vLLM v0.3
 0.93 s（GPU prefix 命中）。client 的 `/metrics` 解析保留 `transfer_type`（GPU_to_CPU = 寫出、CPU_to_GPU = 讀回）。
 
 client：速率 0.05 / 0.1 / 0.2 sessions/s，各 180 s；`--max-turns 4`、`--think-s 5`、`--max-tokens 64`。
+
+### 11.7 S7 結果（2026-10-29）
+
+`results/20261029_172941_phase1c_load_offloadon` 與 `results/20261029_175749_phase1c_load_offloadoff`：兩組送出完全相同
+的 117 個請求（同一亂數種子：相同對話、相同到達與 think 時間；prompt token 數逐一相同），0 錯誤。兩次是不同的開機
+（offload 開：client 開始時 swap 0.54 GiB；offload 關：重開機後，swap 0）。
+
+| sessions/s | 請求 | TTFT p50 開 / 關 | TTFT p99 開 / 關 | GPU prefix 命中 開 / 關 | 寫出 | 讀回 |
+|---|---|---|---|---|---|---|
+| 0.05 | 18 | 3.73 / 3.57 s | 12.1 / 17.5 s | 47.4% / 47.4% | 796 MiB | 0 |
+| 0.1 | 25 | 3.92 / 4.04 s | 21.9 / 24.3 s | 43.5% / 43.5% | 962 MiB | 0 |
+| 0.2 | 74 | 6.48 / 7.12 s | 27.9 / 28.7 s | 38.7% / 41.3% | 2402 MiB | 240 MiB（外部命中 1088 token） |
+
+逐請求配對：offload 開 / 關的 TTFT 中位數比值，每個 session 第一輪（不可能命中 offload）為 1.16–1.25。0.05 與 0.1
+兩個速率 offload 沒有讀回任何東西、GPU 命中率完全相同，卻仍有 9–18% 的差異：這是開機之間的差異（與 pressure
+實驗的約 15–20% 一致）；offload 的寫出時間總計 0.45–1.62 s（每請求約 25 ms），不足以解釋。
+
+結論：在這個設定與負載下，offload 的效果小於開機間的雜訊，**無法量出好處**；可確定的是寫出遠多於讀回
+（共寫出約 4.1 GiB、讀回 240 MiB，磁碟上 3.9 GB）。要量出效果需要同一次開機內交替、或 ABBA 重複
+（開／關／關／開，各一次開機），並提高到 offload 實際會被讀回的負載（≥ 0.2 sessions/s，或更小的 GPU cache）。
