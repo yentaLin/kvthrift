@@ -90,13 +90,22 @@ def scrape(url) -> dict:
 
 
 def parse_metrics(text: str) -> dict:
-    """Prometheus text: samples whose names contain METRIC_KEYS, summed over label sets."""
+    """Prometheus text: samples whose names contain METRIC_KEYS, summed over label sets,
+    except that a transfer_type label (vllm:kv_offload_*: GPU_to_CPU = stored,
+    CPU_to_GPU = restored) stays in the key as name[transfer_type]. *_created
+    (timestamps) and *_bucket (histogram buckets) are skipped."""
+    import re
     out = {}
     for line in text.splitlines():
         if line.startswith("#") or not any(k in line for k in METRIC_KEYS):
             continue
         name, _, value = line.rpartition(" ")
         key = name.split("{")[0]
+        if key.endswith(("_created", "_bucket")):
+            continue
+        tt = re.search(r'transfer_type="([^"]+)"', name)
+        if tt:
+            key = f"{key}[{tt.group(1)}]"
         try:
             out[key] = out.get(key, 0.0) + float(value)
         except ValueError:

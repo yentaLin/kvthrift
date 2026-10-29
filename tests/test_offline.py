@@ -74,9 +74,14 @@ vllm:prefix_cache_hits_total{model="m"} 10
 vllm:prefix_cache_hits_total{model="n"} 5
 vllm:kv_offload_fs_store_bytes 2048
 vllm:num_requests_running 3
+vllm:kv_offload_total_bytes_total{engine="0",transfer_type="GPU_to_CPU"} 100
+vllm:kv_offload_total_bytes_total{engine="0",transfer_type="CPU_to_GPU"} 7
+vllm:kv_offload_total_bytes_created{engine="0",transfer_type="GPU_to_CPU"} 1.79e+09
 """
     m = parse_metrics(text)
-    assert m == {"vllm:prefix_cache_hits_total": 15.0, "vllm:kv_offload_fs_store_bytes": 2048.0}, m
+    assert m == {"vllm:prefix_cache_hits_total": 15.0, "vllm:kv_offload_fs_store_bytes": 2048.0,
+                 "vllm:kv_offload_total_bytes_total[GPU_to_CPU]": 100.0,
+                 "vllm:kv_offload_total_bytes_total[CPU_to_GPU]": 7.0}, m
     assert delta(m, {**m, "vllm:prefix_cache_hits_total": 20.0}) == {"vllm:prefix_cache_hits_total": 5.0}
 
 

@@ -334,3 +334,21 @@ editable 依賴同一份原始碼）執行 `./install.sh` 建立，含 vLLM v0.3
 在 kv-profiling 的環境執行。
 
 8B 的 Phase 1 run 一律加 `--swapin-rule record`（使用者決定，2026-10-26）。
+
+### 11.6 S7 的 server 設定（2026-10-29，冒煙測試後定案）
+
+依 `../vllm-metal/docs/kv_offloading.md`。offload 開、關兩個 server 除了 offload 參數外完全相同：
+
+| 參數 | 值 | 理由 |
+|---|---|---|
+| `--max-model-len` | 4096 | client 只取最後一輪 ≤ 12000 字元的對話（約 3000 token）+ 64 個輸出 token |
+| `--num-gpu-blocks-override` | 512（8192 token，約 1 GiB KV） | 讓 GPU 的 prefix cache 只容得下少數對話，被擠掉的 prefix 才會走 offload；不設時 GPU cache 會大到 offload 幾乎用不到 |
+| `--kv-offloading-size` | 1（GiB host pool） | 小於 GPU 以外的可用記憶體，讓部分 block 只留在磁碟 tier |
+| fs tier | `root_dir` = `~/kvprof_store`，`max_size_gib` = 20 | 每次 offload-on 的 server 啟動前先刪除（block 檔以內容 hash 命名，會跨重啟重用） |
+| `ulimit -n` | 10240 | 預設 2048 時 server 會警告，磁碟 tier 在負載下會開很多 block 檔 |
+
+冒煙測試（offload 開、1B 以外的正式 8B、2 個請求）：server 79 s 就緒；host pool 1.07 GB；磁碟 tier 為 buffered I/O
+（macOS 沒有 O_DIRECT）；第一個約 2000 token 的請求 12.2 s 並寫出 134 MB 到 host pool，相同的第二個請求
+0.93 s（GPU prefix 命中）。client 的 `/metrics` 解析保留 `transfer_type`（GPU_to_CPU = 寫出、CPU_to_GPU = 讀回）。
+
+client：速率 0.05 / 0.1 / 0.2 sessions/s，各 180 s；`--max-turns 4`、`--think-s 5`、`--max-tokens 64`。
