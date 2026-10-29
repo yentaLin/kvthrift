@@ -372,3 +372,15 @@ client：速率 0.05 / 0.1 / 0.2 sessions/s，各 180 s；`--max-turns 4`、`--t
 結論：在這個設定與負載下，offload 的效果小於開機間的雜訊，**無法量出好處**；可確定的是寫出遠多於讀回
 （共寫出約 4.1 GiB、讀回 240 MiB，磁碟上 3.9 GB）。要量出效果需要同一次開機內交替、或 ABBA 重複
 （開／關／關／開，各一次開機），並提高到 offload 實際會被讀回的負載（≥ 0.2 sessions/s，或更小的 GPU cache）。
+
+### 11.8 開機間 GPU 速度差異的診斷（2026-10-29）
+
+現有數據：N = 2048 的 prefill（每 token 7.9–8.2 vs 9.2–9.5 ms，+16%）與 decode（74–81 vs 88–97 ms，+18%）
+一起變慢，restore 的讀檔（kv_eval）不變，所以是 GPU 整體變慢，不是某個 kernel。S6 run（開機後 4.5 min 開始）
+在開機後約 9 min 突然由慢轉快（decode 92 → 78 ms），同時 CPU 使用率低（2–18%）、thermal nominal：不是
+CPU 負載或溫度。假設：背景程式佔用 GPU（媒體分析、Spotlight、或我們自己的 Claude app 在渲染輸出）。
+
+工具：`harness/gpu_sampler.py`（ioreg 的 AGXDeviceUserClient `accumulatedGPUTime`，每個 process 的 GPU 時間，不需 sudo）
+與 `bench/diag_gpu_speed.py`（開機後每 10 s 一組探測：prefill、decode、matmul、只讀頻寬，持續 20 min）。plumbing
+時其他程式就佔了 32–37% 的 GPU 時間（iconservicesagent、Claude app、runningboardd）。GPU 時脈要用
+`sudo powermetrics`，由使用者自行在另一個分頁執行（規則 1）。
