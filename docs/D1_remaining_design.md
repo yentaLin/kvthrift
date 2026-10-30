@@ -427,3 +427,35 @@ CPU 負載或溫度。假設：背景程式佔用 GPU（媒體分析、Spotlight
 佔用**，只能看誰有提交 GPU 工作。假設：慢的開機中 GPU 被限制在較低一檔（1278 → 1128 / 1081 MHz 約差 13–18%）。
 下一步：在更多次開機重複「powermetrics + diag」，直到抓到慢的狀態，比較兩者的 GPU active frequency。
 `analysis/diag_gpu.py` 把 powermetrics 的時脈對齊到每次探測。
+
+### 11.9 H1、F2、F3、F4、8-bit Phase 1 結果（2026-10-29 晚至 10-30）
+
+每個 8B run 前都重開機（preflight 全部 PASS，formal）。
+
+**H1（受害者 4 GiB，64 MiB/s）**：兩次 session 的 wiring 差異方向相反，只能下「LLM 會把受害者推進壓縮器」的結論，
+不能下「哪種 wiring 比較糟」的結論。
+
+| run | wiring | 推論時被壓縮 | p50 比值 | p99 比值 | swapout（推論） | 裝置寫入（推論） | 判定 |
+|---|---|---|---|---|---|---|---|
+| 10/30 00:03 | max_rec | 未記錄 | 17.7× | 14.2× | 0 | 208 MiB | None（無 compressed 欄位） |
+| 10/30 00:11 | 0 | 未記錄 | 5.7× | 1.3× | 0 | 362 MiB | None |
+| 10/30 09:43 | max_rec | 2.55 GiB（64%） | 8.2× | 0.77× | 0 | 39 MiB | False（idle p99 偏高：24 µs） |
+| 10/30 09:47 | 0 | 3.59 GiB（90%） | 19.4× | 16.2× | 566 MiB | 1,761 MiB | True |
+
+- LLM 自己不受影響：prefill 16.1 s、decode 81–83 ms（N = 2048）。
+- 每個 tick 只 touch 約 410 頁，每 tick 的 p99 是第 5 大值，idle 時容易被背景活動拉高；p50 穩定得多。
+- 09:47 的 wired 0 在 75 s 內寫了 1.76 GB 到 SSD，這是目前「壓力會變成 SSD 寫入」最直接的數據。
+
+**F2**：MLX 釋放的記憶體立即回到 macOS（`clear_cache` 後 17–49 ms；`cache_limit 0` 時 `del` 當下）。4 GiB 那一步卡住，未查。
+
+**F3**：兩次 run 共 4 次 pressure 轉換，訂閱者 0 個事件；第二次同時有 0 MiB 與 2048 MiB 的訂閱者，兩者都是 0。
+「kernel 只通知大 footprint 的 process」不成立。helper 本身是否能收到事件尚未驗證（需要 `sudo memory_pressure -S -l warn` 模擬）。
+對設計的影響：M(t) 用輪詢 `kern.memorystatus_vm_pressure_level`（100 Hz 輪詢抓到全部轉換）。
+
+**F4（8B，N = 2048，WildChat 文字）**：離線 16 KiB 頁面壓縮：FP16 KV 的 LZ4 省 0.1%（98% 頁面不可壓），LZFSE 6.0%、
+ZLIB 7.3%；8-bit KV 相同（0.5 / 5.5 / 7.1%）。現場：持有 2 GiB FP16 KV 的 process 在壓力下**整整 2.25 GiB 都被
+放進壓縮器**（resident 只剩 0.01 GiB），swapout 只有 29 MiB。系統層級的壓縮比被其他 process 混入，無法單獨歸給 KV；
+三個 payload 依序執行，swap 隨 session 累積（29 → 589 → 785 MiB），順序效應未排除。
+
+**8-bit KV Phase 1**（75/75 valid）：檔案 53%（143 vs 268 MB），cold e2e 173 vs 222 ms，64 步 top-1 全部一致（隨機 token）；
+`recompute_last` 比全位置 logits 快約 7%（15.09 vs 16.16 s）。
