@@ -1,6 +1,10 @@
 // Memory-pressure event logger for Phase 3 F3 (bench/phase3_f3_pressure_events.py).
 //
-//   tools/bin/pressure_events <out.csv>
+//   tools/bin/pressure_events <out.csv> [hold_mib]
+//
+// hold_mib > 0: before subscribing, allocate that many MiB, fill them with random bytes
+// (incompressible) and keep them, so the helper is a large-footprint process. Tests
+// whether the kernel notifies only some processes (e.g. the largest) rather than all.
 //
 // Subscribes to DispatchSource.makeMemoryPressureSource(.normal | .warning | .critical)
 // and appends "t_ns,level" per event, t_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
@@ -11,15 +15,20 @@
 import Dispatch
 import Foundation
 
-guard CommandLine.arguments.count == 2,
+guard (2...3).contains(CommandLine.arguments.count),
       let out = FileHandle(forWritingAtPath: {
           let p = CommandLine.arguments[1]
           FileManager.default.createFile(atPath: p, contents: nil)
           return p
       }()) else {
-    FileHandle.standardError.write("usage: pressure_events <out.csv>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: pressure_events <out.csv> [hold_mib]\n".data(using: .utf8)!)
     exit(2)
 }
+
+let holdBytes = (CommandLine.arguments.count == 3 ? Int(CommandLine.arguments[2]) ?? 0 : 0) << 20
+let held: UnsafeMutableRawPointer? = holdBytes > 0
+    ? UnsafeMutableRawPointer.allocate(byteCount: holdBytes, alignment: 16384) : nil
+if let p = held { arc4random_buf(p, holdBytes) }
 
 func emit(_ level: UInt) {
     let t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)

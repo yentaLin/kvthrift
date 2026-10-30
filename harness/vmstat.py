@@ -42,6 +42,36 @@ def vm_stats() -> dict:
     return {name: getattr(s, name) for name, _ in _VMStats64._fields_}
 
 
+class _TaskVMInfo(ctypes.Structure):
+    """struct task_vm_info from <mach/task_info.h>, up to phys_footprint (rev 1)."""
+    _fields_ = [("virtual_size", _u64), ("region_count", ctypes.c_int32),
+                ("page_size", ctypes.c_int32), ("resident_size", _u64),
+                ("resident_size_peak", _u64), ("device", _u64), ("device_peak", _u64),
+                ("internal", _u64), ("internal_peak", _u64), ("external", _u64),
+                ("external_peak", _u64), ("reusable", _u64), ("reusable_peak", _u64),
+                ("purgeable_volatile_pmap", _u64), ("purgeable_volatile_resident", _u64),
+                ("purgeable_volatile_virtual", _u64), ("compressed", _u64),
+                ("compressed_peak", _u64), ("compressed_lifetime", _u64),
+                ("phys_footprint", _u64)]
+
+
+_TASK_VM_INFO = 22
+_TASK_SELF = ctypes.c_uint.in_dll(_libc, "mach_task_self_").value
+
+
+def task_vm_self() -> dict | None:
+    """This process's own VM accounting (task_info TASK_VM_INFO; no task port of another
+    process, so no root): compressed = bytes of its pages held by the compressor (the
+    eviction that phys_footprint cannot show, since footprint counts compressed pages),
+    internal = its anonymous pages still resident. None on failure."""
+    info = _TaskVMInfo()
+    count = _u32(ctypes.sizeof(info) // 4)
+    if _libc.task_info(_TASK_SELF, _TASK_VM_INFO, ctypes.byref(info), ctypes.byref(count)) != 0:
+        return None
+    return {k: getattr(info, k) for k in ("internal", "compressed", "compressed_lifetime",
+                                          "phys_footprint")}
+
+
 def disk_io() -> dict:
     """Cumulative bytes read / written to physical disks since boot, summed over all
     disks (psutil reads IOKit IOBlockStorageDriver "Statistics", the same counters as

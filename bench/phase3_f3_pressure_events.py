@@ -5,7 +5,11 @@ Design: docs/D1_remaining_design.md section 5. Never imports MLX.
 
 Event source: tools/bin/pressure_events (Swift, DispatchSource memory-pressure source;
 built from tools/pressure_events.swift with swiftc when missing or older than the
-source). It writes events.csv with t_ns on the perf_counter_ns clock.
+source). One helper per --helper-hold-mib value, each writing events_h<MiB>.csv with t_ns
+on the perf_counter_ns clock; a helper with MiB > 0 first fills that much incompressible
+memory, so a small and a large-footprint subscriber see the same pressure. Added
+2026-10-30 after the first formal run (one small helper) received no events at all:
+if only large processes get notified, the kernel targets notifications.
 Ground truth: this process polls kern.memorystatus_vm_pressure_level at --poll-hz
 (poll.csv). Pressure comes from a harness.hog staircase (same safety limits; no
 critical unless --allow-critical), then --after-s with the hog released, to see the
@@ -45,6 +49,9 @@ def parse_args():
     ap.add_argument("--after-s", type=float, default=30.0)
     ap.add_argument("--poll-hz", type=float, default=100.0)
     ap.add_argument("--match-window-s", type=float, default=10.0)
+    ap.add_argument("--helper-hold-mib", type=int, nargs="+", default=[0, 2048],
+                    help="one event helper per value, each holding that many MiB of "
+                         "incompressible memory (0 = small process)")
     ap.add_argument("--sampler-hz", type=float, default=10.0)
     ap.add_argument("--name", default="phase3_f3")
     ap.add_argument("--force", action="store_true")
@@ -91,11 +98,13 @@ def main():
     print(f"results -> {run.path}")
     poll_log = CsvLog(run.file("poll.csv"), ["t_ns", "level"])
     period = 1.0 / args.poll_hz
-    proc = subprocess.Popen([helper, run.file("events.csv")], stdin=subprocess.PIPE)
+    ev_files = {mib: run.file(f"events_h{mib}.csv") for mib in args.helper_hold_mib}
+    procs = [subprocess.Popen([helper, path, str(mib)], stdin=subprocess.PIPE)
+             for mib, path in ev_files.items()]
     try:
         with Sampler(run.file("samples.csv"), args.sampler_hz):
-            deadline = time.monotonic() + 5
-            while not os.path.exists(run.file("events.csv")) or os.path.getsize(run.file("events.csv")) < 20:
+            deadline = time.monotonic() + 30
+            while not all(os.path.exists(p) and os.path.getsize(p) >= 20 for p in ev_files.values()):
                 if time.monotonic() > deadline:
                     raise RuntimeError("pressure_events helper did not start")
                 time.sleep(0.05)
@@ -118,26 +127,37 @@ def main():
             poll_until(lambda: time.monotonic() >= t_after)
     finally:
         poll_log.close()
-        proc.stdin.close()
-        proc.wait(timeout=10)
-    with open(run.file("events.csv"), newline="") as f:
-        events = [(int(r["t_ns"]), int(r["level"])) for r in csv.DictReader(f) if r["level"] != "0"]
+        for proc in procs:
+            proc.stdin.close()
+        for proc in procs:
+            proc.wait(timeout=10)
     poll = [(r["t_ns"], r["level"]) for r in poll_log.rows]
     trans = transitions(poll)
-    m = match_events(trans, events, args.match_window_s)
-    lat = sorted(x["latency_ms"] for x in m["matched"])
     minutes = (poll[-1][0] - poll[0][0]) / 60e9 if len(poll) > 1 else None
     summary = {"run_class": pre["run_class"], "hog_exit_code": hog_exit,
-               "poll_samples": len(poll), "transitions": len(trans), "events": len(events),
-               "events_per_minute": len(events) / minutes if minutes else None,
-               "matched": len(m["matched"]), "missed": len(m["missed"]),
-               "unsolicited": len(m["unsolicited"]),
-               "latency_ms_median": lat[len(lat) // 2] if lat else None,
-               "latency_ms_max": lat[-1] if lat else None, "detail": m,
+               "poll_samples": len(poll), "transitions": len(trans), "helpers": {},
                "end_state": end_state()}
+    for mib, path in ev_files.items():
+        summary["helpers"][f"hold_{mib}_mib"] = helper_summary(path, trans, minutes,
+                                                               args.match_window_s)
     run.write_json("summary.json", summary)
     run.write_json("meta.json", {"args": vars(args), "preflight": pre, "helper": helper})
-    print({k: v for k, v in summary.items() if k not in ("detail", "end_state")})
+    print({"transitions": len(trans), "hog_exit_code": hog_exit})
+    for name, h in summary["helpers"].items():
+        print(name, {k: v for k, v in h.items() if k != "detail"})
+
+
+def helper_summary(path: str, trans, minutes, window_s: float) -> dict:
+    with open(path, newline="") as f:
+        events = [(int(r["t_ns"]), int(r["level"])) for r in csv.DictReader(f) if r["level"] != "0"]
+    m = match_events(trans, events, window_s)
+    lat = sorted(x["latency_ms"] for x in m["matched"])
+    return {"events": len(events),
+            "events_per_minute": len(events) / minutes if minutes else None,
+            "matched": len(m["matched"]), "missed": len(m["missed"]),
+            "unsolicited": len(m["unsolicited"]),
+            "latency_ms_median": lat[len(lat) // 2] if lat else None,
+            "latency_ms_max": lat[-1] if lat else None, "detail": m}
 
 
 if __name__ == "__main__":

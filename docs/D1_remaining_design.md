@@ -128,6 +128,15 @@ warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；�
 - 對照：wired = 0 時，同樣的負載是否改成 LLM 自己被 page out（LLM 的 `pid_pageins`、decode 延遲）。
 - 「H1 成立」的事先定義：wired = max_recommended 時，受害者在推論階段的 p99 延遲比 idle 階段高 ≥ 2 倍，
   且受害者被逐出的 bytes 超過 W 的 10%；wired = 0 時差距明顯較小。
+- **修訂（2026-10-30，依規則 7 明確列出）**：第一版程式用「受害者 footprint 下降」代表被逐出的
+  bytes，但 phys_footprint 也算進被壓縮的頁面，只有 swap 才會讓它下降，看不到壓縮。改為直接量：
+  受害者每個 tick 以 `task_info(TASK_VM_INFO)` 讀自己的 `compressed`（不需 root），
+  被逐出 = 推論階段 compressed 最大值 − idle 結束時的值 + footprint 下降（swap）。延遲門檻（p99 ≥ 2×）
+  不變。另外報告 p50 比值、卸載後 p50 比值、系統 decompression 速率比值作為輔助證據。
+  10/30 的兩個 run（`20261030_000319`、`20261030_001117`）沒有 compressed 欄位：已用
+  `--reanalyze` 重算，判定為 None（無法評估），舊的 summary 保留為 `summary_v1.*`。
+  輔助證據：max_recommended p50 17.7×、p99 14.2×、卸載後 p50 仍 21×；wired 0 p50 5.7×、
+  p99 1.3×、卸載後恢復；兩者 decompression 速率約 4×，皆無 swapout。
 
 ---
 
@@ -153,6 +162,10 @@ warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；�
 - 用 `harness/hog.py` 的 staircase 製造壓力；同時以 100 Hz 輪詢 `kern.memorystatus_vm_pressure_level`。
 - 量測：事件延遲 = sysctl level 改變到事件送達的時間；每分鐘事件數；是否有 level 改變但沒有事件（遺漏）。
 - 安全：staircase 預設不進 critical（同 pressure 實驗）。
+- **第一次正式 run（2026-10-29，`20261029_235457_phase3_f3`）**：poll 看到 2 次轉換
+  （normal→warning→normal），helper 0 個事件。假設：kernel 不廣播壓力通知，而是挑選部分 process
+  （例如 footprint 大的）。修訂：`--helper-hold-mib`（預設 0 與 2048）同時跑一個小的與一個持有
+  2 GiB 不可壓縮記憶體的 helper，比較兩者收到的事件。
 
 ### F4：macOS 壓縮器能把 KV 頁面壓多小？（2026-10-29 新增）
 - 目的：若 OS 壓縮器壓不動 KV，server 在壓力下「持有」的 KV 會以接近原大小的 swap 寫出；

@@ -19,6 +19,9 @@ touch is timed (perf_counter_ns), and each tick logs touch_pages, touch_ms and t
 p50 / p99 / max per-page latency in us: the victim-side latency for Phase 2 (H1).
 
 hog.csv: one row per tick (--hz). state is ramp | hold | step | done | release.
+compressed_bytes / internal_bytes are the hog's own task_vm_info: how much of its
+memory the compressor holds, and how much is still resident (footprint cannot tell:
+it counts compressed pages too).
 Safety, checked every tick; the first trigger releases all memory, writes the reason
 and exits with status 3:
   critical   pressure level 4 for longer than CRITICAL_GRACE_S (unless --allow-critical)
@@ -51,7 +54,8 @@ PRESSURE_WARN, PRESSURE_CRITICAL = 2, 4
 EXIT_SAFETY = 3
 FIELDS = ["t_ns", "state", "target_bytes", "allocated_bytes", "touched_bytes", "footprint",
           "pressure_level", "swap_used", "swapouts_since_start_bytes", "compressor_pages",
-          "uncompressed_in_compressor_pages", "pid_pageins", "touch_pages", "touch_ms",
+          "uncompressed_in_compressor_pages", "pid_pageins", "compressed_bytes",
+          "internal_bytes", "touch_pages", "touch_ms",
           "touch_p50_us", "touch_p99_us", "touch_max_us", "reason"]
 TOUCH_FIELDS = ["touch_pages", "touch_ms", "touch_p50_us", "touch_p99_us", "touch_max_us"]
 
@@ -193,6 +197,7 @@ class Hog:
         swap_used = vmstat.swap_usage()["used"]
         swapout_bytes = (st["swapouts"] - self.swapouts0) * PAGE
         pr = vmstat.proc_rusage(os.getpid()) or {}
+        tv = vmstat.task_vm_self() or {}
         self.w.writerow({
             "t_ns": time.perf_counter_ns(), "state": state, "target_bytes": self.target,
             "allocated_bytes": self.mem.allocated, "touched_bytes": self.mem.touched,
@@ -200,7 +205,8 @@ class Hog:
             "swap_used": swap_used, "swapouts_since_start_bytes": swapout_bytes,
             "compressor_pages": st["compressor_page_count"],
             "uncompressed_in_compressor_pages": st["total_uncompressed_pages_in_compressor"],
-            "pid_pageins": pr.get("pageins", -1), **self.mem.last_touch, "reason": reason,
+            "pid_pageins": pr.get("pageins", -1), "compressed_bytes": tv.get("compressed", -1),
+            "internal_bytes": tv.get("internal", -1), **self.mem.last_touch, "reason": reason,
         })
         self.mem.last_touch = {}
         self.f.flush()
