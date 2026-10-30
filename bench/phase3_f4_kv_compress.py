@@ -34,7 +34,6 @@ samples.csv, meta.json, summary.json, summary.md.
 
 import argparse
 import os
-import random
 import sys
 import time
 
@@ -101,6 +100,12 @@ def prompt_ids(tokenizer, paths: list[str], n: int) -> list[int]:
     raise SystemExit(f"--data holds fewer than {n} tokens")
 
 
+def random_payload(size: int) -> bytes:
+    """Incompressible control, seeded. numpy, not random.randbytes: that builds one
+    size*8-bit int and overflows above 256 MiB."""
+    return np.random.default_rng(0).bytes(size)
+
+
 def state_bytes(cache) -> bytes:
     """Every state array of every layer, in order (quantized: data, scales, biases)."""
     return b"".join(np.array(a).tobytes() for _, a in tree_flatten([c.state for c in cache]))
@@ -122,8 +127,7 @@ def build_payloads(args) -> tuple[dict, dict]:
             out[f"kv_q{bits}"] = state_bytes(cache)
         del cache
         mx.clear_cache()
-    size = len(out.get("kv_fp16") or next(iter(out.values())))
-    out["random"] = random.Random(0).randbytes(size)
+    out["random"] = random_payload(len(out.get("kv_fp16") or next(iter(out.values()))))
     info = {name: len(b) for name, b in out.items()}
     del model
     mx.clear_cache()

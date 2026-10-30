@@ -114,6 +114,10 @@ def test_f4_live_row():
     assert r["swapout_bytes"] == 10 * PAGE and r["disk_write_bytes"] == 10 * PAGE
     assert r["holder_footprint_before"] == 2 * 2**30 and r["holder_footprint_after"] == 2**30
     assert r["pressure_max"] == 2 and r["seconds"] == 30.0
+    from bench.phase3_f4_kv_compress import random_payload
+    big = random_payload(2**28 + PAGE)                       # the 8B FP16 size overflowed randbytes
+    assert len(big) == 2**28 + PAGE and big == random_payload(2**28 + PAGE)
+    assert pagecomp.page_stats(big, "lz4", max_pages=8)["incompressible_frac"] == 1
     flat = dict(after, compressor_pages=100)
     assert live_row("x", Namespace(hold_gib=1.0), before, flat, holder, pressure, 3)["live_ratio"] is None
 
