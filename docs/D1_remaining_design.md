@@ -154,6 +154,28 @@ warm/cold（12 組 × 3 N × 5 reps，restore 每列 < 1 s，約 5 分鐘）；�
 - 量測：事件延遲 = sysctl level 改變到事件送達的時間；每分鐘事件數；是否有 level 改變但沒有事件（遺漏）。
 - 安全：staircase 預設不進 critical（同 pressure 實驗）。
 
+### F4：macOS 壓縮器能把 KV 頁面壓多小？（2026-10-29 新增）
+- 目的：若 OS 壓縮器壓不動 KV，server 在壓力下「持有」的 KV 會以接近原大小的 swap 寫出；
+  而 server 自己可以丟掉或寫 8-bit。mzCache 報告 Android zRAM 對 KV 只省 0.2–9.3%。
+- `bench/phase3_f4_kv_compress.py`：(A) 8B prefill N 個 WildChat 真實 token，取 FP16 KV
+  （vllm fs tier 的 block 版面）與 8-bit 量化後的全部 state；random 為不可壓縮對照。
+  (B) 離線：每個 16 KiB 頁面過 libcompression 的 LZ4 / LZFSE / ZLIB（`harness/pagecomp.py`；
+  kernel 的 WKdm 不對外開放，這是代理）。(C) 現場：payload 寫成暫存檔（計入 `--max-write-gb`，
+  用完刪除），`harness.hog --payload` 以 idle 模式持有 `--hold-gib`，另一個 hog 爬 staircase 到
+  warning 後釋放；釋放後 `--after-s` 讀計數器：壓力 hog 的頁面已離開壓縮器，持有者的閒置頁面
+  仍在，所以 Δuncompressed / Δcompressor 主要是持有者的壓縮率。計數器是全系統的，因此
+  random 對照在同一個 run 內一起量。
+- 1B plumbing（不可報告，CLAUDE.md）：FP16 KV 的 LZ4 省 0.4%、LZFSE / ZLIB 省 6–8%。
+
+### 量測方法的新增（依規則 7 明確列出，2026-10-29）
+- `harness/sampler.py` 新增三欄：`disk_read_bytes` / `disk_write_bytes`（全系統寫到實體磁碟的
+  累計 bytes，psutil 讀 IOKit IOBlockStorageDriver Statistics，與 `ioreg` 相同、不需 sudo；
+  含 swap，不含 SSD 內部 WAF）與 `pid_diskio_written`（被量測 process 自己寫的 bytes）。
+  既有欄位不變；之前的 run 沒有這三欄。
+- `analysis/writes.py`：裝置寫入、本 process 寫入、swapout、其他 = 裝置 − 本 process − swapout。
+  `analysis/report.py` 的報告多一節「SSD writes over the sampled span」。
+- H1（`bench/phase2_h1_victim.py`）每個 phase 多記 `disk_write_bytes`，summary 多一欄 disk writes。
+
 ---
 
 ## 6. Phase 4：H3——對話重用是否偏斜，write admission control 能否省 SSD 寫入（離線）

@@ -9,7 +9,11 @@ Swap columns are the Mach swapins/swapouts page counters (harness.vmstat), not
 psutil's sin/sout, which on macOS are file pageins/pageouts.
 pid_rss excludes MLX/Metal buffers; pid_footprint (proc_pid_rusage phys_footprint)
 includes them. thermal_pressure / thermal_state are the OS throttling levels
-(harness.vmstat.thermal). pid_pageins / pid_diskio_read are per-process cumulative counters.
+(harness.vmstat.thermal). pid_pageins / pid_diskio_read / pid_diskio_written are
+per-process cumulative counters (proc_pid_rusage). disk_read_bytes / disk_write_bytes
+are system-wide cumulative bytes to physical disks (harness.vmstat.disk_io): every
+writer, swap included, so device writes minus the KV writer's own bytes bound what the
+OS and other processes wrote.
 """
 
 import argparse
@@ -22,7 +26,7 @@ import psutil
 from harness import vmstat
 
 FIELDS = ["t_ns", "pid_rss", "pid_footprint", "pid_pageins", "pid_diskio_read",
-          "vm_available", "vm_used", "wired_pages", "compressor_pages",
+          "pid_diskio_written", "disk_read_bytes", "disk_write_bytes", "vm_available", "vm_used", "wired_pages", "compressor_pages",
           "swap_used", "swapins", "swapouts", "pageins", "decompressions",
           "compressions", "pressure_level", "memorystatus_level", "on_ac",
           "thermal_pressure", "thermal_state", "cpu_pct"]
@@ -63,7 +67,9 @@ def main():
             w.writerow({
                 "t_ns": t, "pid_rss": rss, "pid_footprint": pr.get("phys_footprint", -1),
                 "pid_pageins": pr.get("pageins", -1),
-                "pid_diskio_read": pr.get("diskio_bytesread", -1), "vm_available": vm.available, "vm_used": vm.used,
+                "pid_diskio_read": pr.get("diskio_bytesread", -1),
+                "pid_diskio_written": pr.get("diskio_byteswritten", -1), **vmstat.disk_io(),
+                "vm_available": vm.available, "vm_used": vm.used,
                 "wired_pages": st["wire_count"], "compressor_pages": st["compressor_page_count"],
                 "swap_used": vmstat.swap_usage()["used"], "swapins": st["swapins"],
                 "swapouts": st["swapouts"], "pageins": st["pageins"],

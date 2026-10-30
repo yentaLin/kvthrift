@@ -68,7 +68,8 @@ def parse_args():
 def mark(log: CsvLog, phase: str, edge: str):
     vm = vmstat.vm_stats()
     log.write({"t_ns": now_ns(), "phase": phase, "edge": edge, "swapouts": vm["swapouts"],
-               "compressions": vm["compressions"], "pressure_level": vmstat.pressure_level()})
+               "compressions": vm["compressions"], "pressure_level": vmstat.pressure_level(),
+               "disk_write_bytes": vmstat.disk_io()["disk_write_bytes"]})
 
 
 def phase_summary(hog_rows, marks, victim_bytes) -> dict:
@@ -93,6 +94,7 @@ def phase_summary(hog_rows, marks, victim_bytes) -> dict:
             "victim_pageins_delta": pi[-1] - pi[0] if len(pi) > 1 else None,
             "system_swapouts_delta_pages": end["swapouts"] - start["swapouts"],
             "system_compressions_delta_pages": end["compressions"] - start["compressions"],
+            "system_disk_write_bytes": end["disk_write_bytes"] - start["disk_write_bytes"],
             "pressure_max": max((h["pressure_level"] for h in rs), default=None),
         }
     idle, infer = out.get("idle"), out.get("infer")
@@ -117,7 +119,7 @@ def main():
     meta = {"run_class": pre["run_class"], "preflight": pre, "model": args.model,
             "victim": {"gib": args.victim_gib, "touch_mib_s": args.touch_mib_s, "mode": "active"}}
     marks = CsvLog(run.file("phases.csv"), ["t_ns", "phase", "edge", "swapouts", "compressions",
-                                            "pressure_level"])
+                                            "pressure_level", "disk_write_bytes"])
     llm = CsvLog(run.file("llm.csv"), ["t_ns", "iteration", "prefill_ms", "decode_ms_median",
                                        "pid_pageins", "footprint"])
     try:
@@ -181,7 +183,8 @@ def main():
     lines = [f"# H1 — {args.model}, wired {args.wired_limit}, victim {args.victim_gib} GiB "
              f"@ {args.touch_mib_s} MiB/s", "",
              "| phase | s | touch p99 us (median / p90 over ticks) | touch max us | victim "
-             "footprint min GiB | swapouts | compressions | pressure max |", "|---|---|---|---|---|---|---|---|"]
+             "footprint min GiB | swapouts | compressions | disk writes MiB | pressure max |",
+             "|---|---|---|---|---|---|---|---|---|"]
     f = lambda x, d=1: "–" if x is None else f"{x:.{d}f}"
     for ph in PHASES:
         s = summary[ph]
@@ -189,7 +192,8 @@ def main():
             lines.append(f"| {ph} | {f(s['seconds'])} | {f(s['touch_p99_us_median'])} / "
                          f"{f(s['touch_p99_us_p90'])} | {f(s['touch_max_us'])} | "
                          f"{f(s['victim_footprint_min_gib'], 2)} | {s['system_swapouts_delta_pages']} | "
-                         f"{s['system_compressions_delta_pages']} | {s['pressure_max']} |")
+                         f"{s['system_compressions_delta_pages']} | "
+                         f"{f(s['system_disk_write_bytes'] / 2**20, 0)} | {s['pressure_max']} |")
     lines += ["", f"H1 criterion: {summary['h1_criterion']}"]
     with open(run.file("summary.md"), "w") as fh:
         fh.write("\n".join(lines) + "\n")

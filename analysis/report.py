@@ -361,6 +361,12 @@ def write_report(run, meta, summary, rows, samples, figs):
           "Swap-in counters are system-wide. A longer measured window is exposed to more "
           "background activity, so validity rates are not comparable across modes with "
           "different window lengths and say nothing about speed.", ""]
+    from analysis.writes import accounting, md_lines
+    L += ["## SSD writes over the sampled span", "",
+          "Device writes are system-wide (every process, swap included); this process = the "
+          "bench's own disk writes; other = device − this process − swapout (see "
+          "analysis/writes.py). Runs sampled before the disk columns were added have swapout only.", "",
+          *md_lines(accounting(samples)), ""]
     L += ["## Figures", ""] + [f"![{name}](figures/{name})" for name in figs]
     if (run / "costmodel.md").exists():
         L += ["", "## Cost model", "",

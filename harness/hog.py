@@ -8,7 +8,9 @@ Memory is anonymous private mmap, CHUNK bytes per mapping. Every 16 KiB page hol
 random bytes (one RANDOM_BLOCK reused) with a unique (chunk, page) stamp in its first
 8 bytes, so pages are neither compressible nor identical. Assumption: the macOS
 compressor works page by page; calibration checks it through the compressor ratio
-(uncompressed_in_compressor_pages / compressor_pages in hog.csv).
+(uncompressed_in_compressor_pages / compressor_pages in hog.csv). --payload FILE fills
+the pages with that file's bytes tiled instead (the stamp is kept): a holder of KV
+bytes for the compressor experiment (bench/phase3_f4_kv_compress).
 
 Modes: idle (pages written once, never touched again, like a background app) or
 active (--touch-mib-s > 0: one byte per page rewritten round-robin while holding, so
@@ -89,21 +91,24 @@ def _page_align(nbytes: int) -> int:
 
 
 class Memory:
-    """Anonymous mappings filled with incompressible, unique pages."""
+    """Anonymous mappings filled with incompressible, unique pages, or with the bytes of
+    a payload file tiled over them (--payload; the per-page stamp is kept)."""
 
-    def __init__(self):
+    def __init__(self, payload: bytes | None = None):
         self.maps: list[mmap.mmap] = []
         self.allocated = 0
         self.touched = 0
         self._cursor = 0
-        self._block = memoryview(random.Random(0).randbytes(RANDOM_BLOCK))  # slices without copies
+        block = payload if payload else random.Random(0).randbytes(RANDOM_BLOCK)
+        self._block = memoryview(block)  # slices without copies
         self.last_touch: dict = {}
 
     def add_chunk(self, nbytes: int):
         nbytes = _page_align(nbytes)
         m = mmap.mmap(-1, nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANON)
-        for off in range(0, nbytes, RANDOM_BLOCK):
-            end = min(off + RANDOM_BLOCK, nbytes)
+        step = len(self._block)
+        for off in range(0, nbytes, step):
+            end = min(off + step, nbytes)
             m[off:end] = self._block[:end - off]
         idx = len(self.maps)
         for off in range(0, nbytes, PAGE):
@@ -150,7 +155,11 @@ class Memory:
 class Hog:
     def __init__(self, args):
         self.args = args
-        self.mem = Memory()
+        payload = None
+        if args.payload:
+            with open(args.payload, "rb") as fh:
+                payload = fh.read()
+        self.mem = Memory(payload)
         self.limits = Limits(int(args.max_swap_gb * 1e9), int(args.max_swapout_gb * 1e9),
                              args.allow_critical)
         self.period = 1.0 / args.hz
@@ -292,7 +301,7 @@ class HogProcess:
                  mode: str = "idle", touch_mib_s: float = 0.0, ramp_gib_s: float = 1.0,
                  max_swap_gb: float = 8.0, max_swapout_gb: float = 10.0,
                  allow_critical: bool = False, stop_after_warn_steps: int = 2,
-                 hz: float = 10.0):
+                 hz: float = 10.0, payload: str | None = None):
         self.out, self.period = out, 1.0 / hz
         self.cmd = [sys.executable, "-m", "harness.hog", "--out", out,
                     "--parent", str(os.getpid()), "--mode", mode,
@@ -303,6 +312,8 @@ class HogProcess:
                      else ["--staircase", *map(str, staircase)])
         if allow_critical:
             self.cmd.append("--allow-critical")
+        if payload:
+            self.cmd += ["--payload", payload]
         self.proc = None
 
     def __enter__(self):
@@ -365,6 +376,7 @@ def parse_args(argv=None):
     ap.add_argument("--max-swapout-gb", type=float, default=10.0)
     ap.add_argument("--allow-critical", action="store_true")
     ap.add_argument("--hz", type=float, default=10.0)
+    ap.add_argument("--payload", help="fill pages with this file's bytes, tiled (default: random)")
     args = ap.parse_args(argv)
     if args.mode == "active" and args.touch_mib_s <= 0:
         ap.error("--mode active needs --touch-mib-s > 0")

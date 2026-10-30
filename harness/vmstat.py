@@ -42,6 +42,19 @@ def vm_stats() -> dict:
     return {name: getattr(s, name) for name, _ in _VMStats64._fields_}
 
 
+def disk_io() -> dict:
+    """Cumulative bytes read / written to physical disks since boot, summed over all
+    disks (psutil reads IOKit IOBlockStorageDriver "Statistics", the same counters as
+    `ioreg -c IOBlockStorageDriver`; no sudo). Counts every writer, swap included, as
+    bytes the host sent to the device: SSD-internal write amplification is not in it.
+    -1 when unavailable."""
+    import psutil
+    c = psutil.disk_io_counters(perdisk=False)
+    if c is None:
+        return {"disk_read_bytes": -1, "disk_write_bytes": -1}
+    return {"disk_read_bytes": c.read_bytes, "disk_write_bytes": c.write_bytes}
+
+
 def sysctl_int(name: str) -> int:
     val = ctypes.c_int(0)
     size = ctypes.c_size_t(ctypes.sizeof(val))
