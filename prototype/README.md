@@ -1,31 +1,29 @@
-# prototype：mzCache 架構的 macOS / MLX 移植 + KVThrift 策略
+# Mac_mzcache：mzCache 架構的 macOS / MLX 移植 + KVThrift 策略
 
-> **探索性質（EXPLORATORY）**：這是獨立於 vllm-metal 的原型，直接使用 mlx_lm。除了 8B 的正確性測試外，所有數字都來自 Llama-3.2-1B。依本 repo 的規則，7B 以下模型的結果只供除錯與驗證機制，不可當作成本模型引用。這些腳本也沒有遵循 harness 的 preflight、`--max-write-gb` 與 `results/<timestamp>_<name>/` 慣例；`prototype/results/` 是以 `git add -f` 加入的。
-
-> 狀態：可執行。策略單元測試通過；9 項端到端正確性測試在 Llama-3.2-1B 與 Llama-3.1-8B 上通過。效能與策略實驗只有 1B 的結果；真實記憶體壓力與 vllm-metal 整合尚未驗證，見最後一節。
+> 狀態：可執行。策略單元測試與 9 項端到端測試（Llama-3.2-1B-4bit）全部通過。尚未在 8B 模型、真實記憶體壓力或 vllm-metal 上驗證，見最後一節。
 
 ## 執行
 
-使用本 repo 的虛擬環境（MLX 0.32.4、mlx-lm 0.32.0），在 `prototype/` 下：
+使用 kv-profiling 的虛擬環境（MLX 0.32.4、mlx-lm 0.32.0），在 `Mac_mzcache/` 下：
 
 ```bash
-../.venv/bin/python -m tests.test_policy
+../kv-profiling/.venv/bin/python -m tests.test_policy
 ```
 
 ```bash
-../.venv/bin/python -m tests.test_engine
+../kv-profiling/.venv/bin/python -m tests.test_engine
 ```
 
 ```bash
-../.venv/bin/python examples/demo_multictx.py
+../kv-profiling/.venv/bin/python examples/demo_multictx.py
 ```
 
 ```bash
-../.venv/bin/python examples/mz_chat.py --q8 --weights
+../kv-profiling/.venv/bin/python examples/mz_chat.py --q8 --weights
 ```
 
 ```bash
-../.venv/bin/python examples/mz_device_profile.py --model mlx-community/Llama-3.1-8B-Instruct-4bit
+../kv-profiling/.venv/bin/python examples/mz_device_profile.py --model mlx-community/Llama-3.1-8B-Instruct-4bit
 ```
 
 - `test_policy`：不需模型。`test_engine`：寫入約 100 MiB 暫存 KV 後刪除。
@@ -126,6 +124,67 @@
 | 還原成本考慮重疊 | `profile.py` `restore_stall_frac` | 參數已加入，尚未用量測值回填 | 部分 |
 | 用真實間隔擬合 | `experiments/common.py` | WildChat 的間隔擬合存活模型；未依類別分開 | 部分 |
 
+### 回訪預測加入對話自身的歷史（reuse 與 eviction）
+
+存活函數只知道對話「平均」的行為。新增兩個計數器記錄「這一個」對話的行為，在 `thrift/survival.py` 的 `p_return` 中使用，預設關閉，設定 `reuse_k`／`evict_c` 才啟用：
+
+| 計數 | 意義 | 在哪裡更新 | 怎麼用 |
+|---|---|---|---|
+| R（`ctx.reuse`） | 對話在第一輪之後又被使用的次數 | `core.swapin_prefill` | `π0 = floor + (first − floor) × k / (k + R)`，取代全體共用的 π0 |
+| E（`ctx.evict_returns`） | 有 KV 被釋放之後又回來的次數 | 釋放時在 `core.apply` 標記，回來時在 `swapin_prefill` 計數 | `p ← (c × p + E) / (c + E)` |
+
+每個 column 也有對應的 `reuse` 與 `evict` 計數。R、E 的角色對應 SARIA 的 request-reuse count 與跨 residency 的 eviction count，但這裡是調整機率，不是當准入門檻。
+
+`experiments/exp8_history_fit.py` 在 WildChat 上擬合 R 項（不需模型）：
+
+- π0 隨 R 下降後持平：R=0 是 0.488，R=1 是 0.339，R≥4 約 0.22–0.25。擬合值 `reuse_k=0.90`、`pi0_first=0.488`、`pi0_floor=0.195`。
+- 在保留的另一半資料上，依 R 分組的校準誤差在閒置 1 分鐘時由 0.095 降到 0.011，5 分鐘時由 0.059 降到 0.025。
+- 分辨力仍然有限：AUC 0.58–0.61；釋放機率較低的一半會失去 33–41% 的回訪者（不用 R 是 50%）。
+
+E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經擬合的設定：1B 上的檢查顯示閒置 20 分鐘時，一個 R=2、E=2 的對話機率由 0.085 升到 0.554，幅度很大。要看它對寫入量與延遲的影響，執行 `python -m experiments.exp5_probation`（其中的 `value+history`）。
+
+### 讀取其他程式的訊號（`thrift/background.py`）
+
+`pressure.py` 讀的是全系統的計數，只知道機器有壓力，不知道是誰在付代價。`BackgroundMonitor` 不需 root，直接讀其他行程：
+
+| 訊號 | 來源 | 意義 |
+|---|---|---|
+| 每個行程的 footprint、常駐量、累計 page-in | `proc_pid_rusage` | page-in 上升表示該行程正在從壓縮器或 swap 讀回自己的頁面，也就是正在被拖慢 |
+| 前景應用程式 | `lsappinfo` | 使用者正在看的那個程式；它的 page-in 是使用者感受得到的傷害 |
+
+兩次取樣相減得到速率，再合成 0 到 1 的分數（前景程式的 page-in 權重較高）。用 `PressureMonitor(background=BackgroundMonitor())` 啟用後，這個分數會和系統分數取較大者。
+
+實測：在這台機器上可看到 382 個行程、一次取樣約 30–37 ms。分數的兩個門檻（前景 200、其他 2,000 pages/s）尚未校準；看不到其他使用者與系統的行程，也看不到某個行程被壓縮了多少。瀏覽器這類程式的記憶體多半在子行程，前景訊號目前只看主行程。
+
+### 閒置時也會對壓力反應，並把解壓速率納入分數
+
+- `MzEngine.idle(duration_s, interval_s)`：在沒有請求時定期呼叫 `maintain()`。先前只有請求結束時才檢查壓力，對話閒置後即使系統壓力升高也不會釋放。它在呼叫端的執行緒上執行，因為 MLX 不能由兩個執行緒同時操作。
+- `pressure_score` 新增解壓速率一項：受害程式的記憶體被壓縮時 page-in 不會增加（page-in 只計磁碟讀取），全系統的解壓速率是從外部能看到這種傷害的唯一訊號。門檻（每秒 8,000 頁得 0.8 分）是依一次短測試設的，尚未校準。
+
+1B 上的檢查：注入分數 0.8 時，3 次閒置檢查在沒有任何請求的情況下釋放了 96 MiB 中的 84 MiB；改用真實的系統訊號（當時壓力等級 2、分數 0.70）時，8 秒內預算由 96 降到 30 MiB，行程實體佔用下降 127 MiB、寫入 66 MiB。這是第一次由真實訊號驅動釋放。壓力等級持續為 2 時控制器會每兩次取樣削減一次，沒有回饋，會一路降到接近 0。
+
+### 對壓力的反應：流量為主、有回饋、先可逆（`thrift/pressure.py`、`thrift/policy.py`）
+
+先前的控制器在壓力等級持續為 2 時會每兩次取樣砍一次，一路降到接近 0，即使壓力不是我們造成的。三項修改：
+
+1. **分數以流量為主**（`flow_score`、`pressure_score`）：壓力等級 2 單獨出現只給 0.5 分，低於釋放門檻；搭配流量（換出、壓縮、解壓速率）才觸發。等級 4 仍直接觸發。
+2. **回饋與退避**（`FeedbackController`）：每次削減後觀察 3 次取樣。流量的相對降幅達到「這次釋放佔我們常駐量比例的一半」（至少 5%）才算有效；無效就等待並加倍間隔，連續 3 次無效判定壓力不是我們造成的而停止，直到壓力解除或流量升到 1.5 倍。
+3. **先可逆**（`ThriftPolicy.release(reversible_only=True)`）：每次壓力事件的第一階段只釋放已有 SSD 副本的格，其餘就地壓縮成 8-bit，不寫入也不丟棄；削減被判定有效後才進入可寫入、可丟棄的階段。8-bit 是有損的。
+
+`experiments/exp10_feedback.py`（1B，3 個閒置對話共 96 MiB，注入的訊號形成閉迴路，各一次）：
+
+![](results/figs/fig10_feedback.png)
+
+| 情境 | 控制器 | 最後常駐 | 寫入 SSD | 各格狀態（壓縮／SSD／丟棄） |
+|---|---|---|---|---|
+| 偏緊但穩定 | 舊、新 | 96 MiB | 0 | 都沒有動作 |
+| 壓力是我們造成的 | 舊：固定削減 | 30.0 MiB | 66.0 MiB | 0／132／0 |
+| 壓力是我們造成的 | 新：回饋 | 29.9 MiB | 42.0 MiB | 96／85／0 |
+| 壓力不是我們造成的 | 舊：固定削減 | 0 MiB | 96.0 MiB | 0／192／0 |
+| 壓力不是我們造成的 | 新：回饋 | 48.8 MiB | 0 | 192／0／0，3 次無效後停止 |
+
+回訪 TTFT 在所有情況都是 78–89 ms。訊號是注入的；「壓力是我們造成的」假設流量與我們的常駐量成正比。觀察視窗、降幅門檻與退避間隔都還沒有用真實壓力校準。
+
 未實作：預先備份、預先還原、依工作負載類別分開的存活曲線。
 
 ## 實驗結果
@@ -133,11 +192,11 @@
 全部是 Llama-3.2-1B-4bit、16 GB M1。執行時機器已處於 memory pressure warning、約 3.8 GB swap 使用中，所以絕對數字偏保守且有雜訊。重現方式：
 
 ```bash
-../.venv/bin/python -m experiments.exp1_restore
+../kv-profiling/.venv/bin/python -m experiments.exp1_restore
 ```
 
 ```bash
-../.venv/bin/python -m experiments.plots
+../kv-profiling/.venv/bin/python -m experiments.plots
 ```
 
 其餘腳本為 `exp2_policies`、`exp3_calibration`、`exp4_price_timeline`、`exp5_probation`、`exp6_q8_quality`，原始資料在 `results/*.csv`，圖在 `results/figs/`。
@@ -237,6 +296,34 @@
 
 - 68 個 run、共 2.8 小時的取樣中，有 62 次壓力等級升到 warning 以上後回落：持續時間中位數 6.5 秒，90% 在 25.6 秒內，最長 119 秒。另有 31 次到 run 結束時仍未解除。
 - 這些 run 是刻意製造壓力的 benchmark，不是日常使用；只能說明短暫的壓力事件確實常見，支持「先做可逆動作、壓力持續才丟棄」的方向，不能當作真實分佈。
+
+### 10. 結論有多穩固：策略模擬（不需模型）
+
+真實實驗每個設定只有 3 個 seed。`experiments/sim_policies.py` 用與 `thrift/policy.py` 相同的決策規則，配上 1B 實測的成本（基礎 TTFT 77 ms、每還原 1 MiB 多 0.31 ms、重算每 token 1.08 ms），每個情境跑 2,000 次。這是模型，不是量測。
+
+**模擬器的可信度**：重放真實實驗的亂數後，120 個設定的對話命運完全相同；各策略的總寫入量與實測相差 4–8%（KVThrift 8-bit 為 19%），平均 TTFT 相差 20 ms 以內。
+
+![](results/figs/fig9_robustness.png)
+
+| 情境 | KVThrift 寫入 | KVThrift 明顯變慢的回訪 | KVThrift 8-bit | 加結束訊號、8-bit |
+|---|---|---|---|---|
+| 1B WildChat | 約 41% | 3.6–3.8% | 23%，1.7–1.9% | 22%，0% |
+| 成本模型誤差約 1.6 倍 | 42% | 5.0% | 24%，2.5% | 23%，0% |
+| Agent 型間隔 | 92% | 0.1% | 47%，0.1% | 47%，0% |
+| 雙峰間隔，模型吻合 | 55% | 8.8% | 44%，0.6% | 31%，0% |
+| 雙峰間隔，模型用 WildChat 擬合 | 29% | 16.6% | 19%，13.8% | 31%，0% |
+| 8B，3,072 tokens（成本部分為假設） | 39% | 4.7%，平均 TTFT 902 對 296 ms | 22%，2.5% | 22%，0% |
+
+寫入量是相對於「全部以 FP16 寫入」；「全部以 8-bit 寫入」固定是 50.8%、沒有變慢的回訪。
+
+- **最大的出錯來源是工作負載與模型不符**：存活模型用 WildChat 擬合、實際是雙峰間隔時，明顯變慢的回訪由約 4% 升到 16.6%。
+- **成本模型的誤差影響不大**：1.6 倍的誤差只讓變慢的比例由約 4% 升到 5%。
+- **Agent 型工作負載下預測沒有作用**：幾乎所有對話都會回來，KVThrift 寫入 92%，Oracle 也是 92%；節省完全來自 8-bit。
+- **猜錯的代價隨模型與長度放大**：8B、3,072 tokens 時變慢的比例仍約 5%，但平均 TTFT 是全部寫入的 3 倍。
+- **加結束訊號與 8-bit 的組合在所有情境都沒有變慢的回訪**，寫入量 10–47%；但訊號假設為完美。
+- **單靠 KVThrift 從未同時勝過「全部以 8-bit 寫入」**：它寫得較少或相當，但總有一部分回訪變慢。
+
+另外 `experiments/make_profile.py` 量測 5 次取中位數並固定為共用的 device profile：同一台機器上 SSD 寫入速度在各次之間相差 3.25 倍、讀取 2.24 倍，這是先前同一實驗兩次結果不同（寫入 24 對 56 MiB）的原因。
 
 ### 目前的結論
 

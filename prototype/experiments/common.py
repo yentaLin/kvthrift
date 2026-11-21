@@ -1,4 +1,4 @@
-"""Shared helpers for the experiment scripts (run from prototype/: python -m experiments.<name>)."""
+"""Shared helpers for the experiment scripts (run from Mac_mzcache/: python -m experiments.<name>)."""
 
 import csv
 import json
@@ -8,9 +8,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = os.path.join(ROOT, "results")
-_SHARD = os.path.join("data", "wildchat", "data", "train-00000-of-00014.parquet")
-WILDCHAT = next((p for p in (os.path.join(ROOT, "..", _SHARD), os.path.join(ROOT, "..", "kv-profiling", _SHARD))
-                 if os.path.exists(p)), os.path.join(ROOT, "..", _SHARD))
+WILDCHAT = os.path.join(ROOT, "..", "kv-profiling", "data", "wildchat", "data", "train-00000-of-00014.parquet")
 MiB = 2**20
 
 
@@ -24,6 +22,18 @@ def write_csv(name: str, rows: list):
         w.writerows(rows)
     print("wrote", path, f"({len(rows)} rows)")
     return path
+
+
+def shared_profile(model: str):
+    """One device profile per model, measured once and reused by every experiment.
+
+    The engine otherwise re-measures on each start, and the SSD speed it sees varies from run
+    to run (0.7-2.9 GB/s write on this machine).  Decisions near V = 0 then flip between runs:
+    the same experiment wrote 24 MiB in one run and 56 MiB in another.  Returns None if the
+    file does not exist yet; create it with  python -m experiments.make_profile --model REPO
+    """
+    from mzmac.profile import load_profile
+    return load_profile(os.path.join(RESULTS, f"device_profile_{model.split('/')[-1]}.json"))
 
 
 def env_note() -> dict:
@@ -68,9 +78,14 @@ def wildchat_gaps(cache: bool = True) -> dict:
     return out
 
 
-def fitted_survival(part: dict, horizon_s: float = 1800.0):
+# Reuse term fitted on WildChat by experiments/exp8_history_fit.py; evict_c is not fitted (no
+# evictions in WildChat): 2 pseudo-counts means one observed return moves p a third of the way to 1.
+HISTORY = dict(reuse_k=0.90, pi0_first=0.488, pi0_floor=0.195, evict_c=2.0)
+
+
+def fitted_survival(part: dict, horizon_s: float = 1800.0, history: bool = False):
     from mzmac.thrift import SurvivalModel
-    m = SurvivalModel(horizon_s=horizon_s, min_samples=1)
+    m = SurvivalModel(horizon_s=horizon_s, min_samples=1, **(HISTORY if history else {}))
     m.gaps = sorted(part["gaps"])
     m.n_ended = part["n_ended"]
     return m

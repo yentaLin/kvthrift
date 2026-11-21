@@ -65,10 +65,17 @@ class ThriftPolicy:
         resident = engine.kv.resident_bytes()
         budget = self.controller.step(sig, resident) if self.budget_mode == "adaptive" else self.fixed_budget
         need = resident - budget
+        stage = getattr(self.controller, "stage", "full") if self.budget_mode == "adaptive" else "full"
         if need <= 0:
+            if hasattr(self.controller, "released"):
+                self.controller.released(0)
             return None
-        stats = self.release(engine, need, now)
-        self.log.append({"t": now, "score": sig.score, "budget": budget, "need": need,
+        stats = self.release(engine, need, now, reversible_only=(stage == "reversible"))
+        if hasattr(self.controller, "released"):
+            self.controller.released(stats.freed_bytes, resident)
+        if stats.freed_bytes == 0:                     # nothing left that this stage may release
+            return None
+        self.log.append({"t": now, "score": sig.score, "budget": budget, "need": need, "stage": stage,
                          "freed": stats.freed_bytes, "written": stats.written_bytes,
                          "stored": stats.stored, "stored_clean": stats.stored_clean,
                          "dropped_cols": stats.dropped_cols, "compressed": stats.compressed})
@@ -77,7 +84,8 @@ class ThriftPolicy:
     # --- section 3.3 ---
     def p_ctx(self, ctx, now: float) -> float:
         """Return probability of one conversation (equation 3).  Overridden by the oracle."""
-        return self.survival.p_return(max(0.0, now - ctx.last_used))
+        return self.survival.p_return(max(0.0, now - ctx.last_used), reuse=ctx.reuse,
+                                      evict_returns=ctx.evict_returns)
 
     def candidates(self, engine, now: float):
         kv, prof = engine.kv, engine.profile
@@ -116,8 +124,26 @@ class ThriftPolicy:
             out.sort(key=lambda x: (x.lru, -x.col.start))
         return out
 
-    def release(self, engine, need: int, now: float) -> SwapStats:
+    def release(self, engine, need: int, now: float, reversible_only: bool = False) -> SwapStats:
+        """reversible_only: first response to pressure.  Only actions that write nothing and
+        drop nothing: free cells whose SSD copy already exists, compress the rest to 8-bit in
+        memory.  Memory comes back at once and the KV is one decompression away, so a release
+        that turns out not to help costs almost nothing.  (8-bit is lossy; see exp6.)"""
         core, stats = engine.core, SwapStats()
+        if reversible_only:
+            cands = self.candidates(engine, now)
+            cands.sort(key=lambda x: (x.unbacked > 0, x.density, -x.col.start))   # clean copies first
+            for cand in cands:
+                if stats.freed_bytes >= need:
+                    break
+                for layer in range(core.n_layers - 1, -1, -1):
+                    if stats.freed_bytes >= need:
+                        break
+                    e = cand.col.entries[layer]
+                    if e.state == KVState.RAW:
+                        core.apply("store" if e.backup else "compress", cand.col, layer, stats)
+            mx.clear_cache()
+            return stats
         dropped_s = {}                             # conversation -> recompute time it now owes
         for ctx in engine.kv.contexts.values():
             dropped_s[ctx.ctx_id] = sum(engine.profile.recompute_s(c.start, c.n) for c in ctx.columns if c.dropped)

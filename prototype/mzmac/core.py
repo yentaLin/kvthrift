@@ -51,6 +51,15 @@ class MzCore:
     def apply(self, op: str, col, layer: int = -1, stats: SwapStats = None) -> SwapStats:
         """Run one state transition and account for it."""
         stats = stats if stats is not None else SwapStats()
+        before = stats.freed_bytes
+        try:
+            return self._apply(op, col, layer, stats)
+        finally:
+            if stats.freed_bytes > before:     # something of this column left memory
+                for rid in col.refs:
+                    self.kv.contexts[rid].released_since_use = True
+
+    def _apply(self, op: str, col, layer: int, stats: SwapStats) -> SwapStats:
         if op == "drop":
             freed = self.kv.drop_column(col)
             stats.freed_bytes += freed
@@ -208,6 +217,19 @@ class MzCore:
         tokens = ctx.tokens + list(new_tokens)
         total, kv_before = len(tokens), ctx.kv_len
         assert total > kv_before, "nothing to prefill"
+
+        # --- history for the return prediction (reuse count R, returns after eviction E)
+        if kv_before > 0:
+            ctx.reuse += 1
+            came_back_evicted = False
+            for col in ctx.columns:
+                col.reuse += 1
+                if any(e.state != KVState.RAW for e in col.entries):
+                    col.evict += 1
+                    came_back_evicted = True
+            if came_back_evicted or ctx.released_since_use:
+                ctx.evict_returns += 1
+        ctx.released_since_use = False
 
         # --- initialize_layer_sync: count what every layer waits for, then enqueue front-first
         w = self.weights

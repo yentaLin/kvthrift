@@ -97,7 +97,8 @@ def pwrite_full(fd: int, data, offset: int) -> int:
 class Column:
     """<= 256 consecutive tokens of some token prefix, all layers.  Immutable once sealed."""
 
-    __slots__ = ("key", "parent", "start", "n", "entries", "refs", "f16_layers", "q8_layers", "probation")
+    __slots__ = ("key", "parent", "start", "n", "entries", "refs", "f16_layers", "q8_layers", "probation",
+                 "reuse", "evict")
 
     def __init__(self, key: str, parent: str, start: int, n: int, n_layers: int):
         self.key, self.parent, self.start, self.n = key, parent, start, n
@@ -106,6 +107,8 @@ class Column:
         self.f16_layers: set = set()    # layers present in <key>.f16
         self.q8_layers: set = set()     # layers present in <key>.q8
         self.probation = False          # just recomputed after a drop; not yet reused (policy.py)
+        self.reuse = 0                  # requests that used this column again after it was created
+        self.evict = 0                  # times it had left RAW and a request then needed it back
 
     @property
     def end(self) -> int:
@@ -130,6 +133,10 @@ class ContextKV:
         self.last_used = now                    # end of the last reply
         self.turns = 0
         self.running = False
+        # History used by the return prediction (thrift/survival.py):
+        self.reuse = 0                 # R: times the conversation was used again (turns after the first)
+        self.evict_returns = 0         # E: times it came back after some of its KV had been released
+        self.released_since_use = False
 
     @property
     def covered(self) -> int:
@@ -202,6 +209,7 @@ class KVStateManager:
                 for i in range(self.n_layers):
                     self.split_layer(owner, i)
             hit.refs.add(ctx.ctx_id)
+            hit.reuse += 1
             ctx.columns.append(hit)
             parent, pos = hit.key, hit.end
         ctx.tokens, ctx.kv_len = list(tokens[:pos]), pos
@@ -460,7 +468,8 @@ class KVStateManager:
     def state_table(self, ctx: ContextKV) -> str:
         """The table from the module docstring, for one conversation ('*' = cell has an SSD copy)."""
         lines = [f"ctx {ctx.ctx_id}: {ctx.kv_len} tokens, {len(ctx.columns)} columns, "
-                 f"resident {self.resident_bytes(ctx) / 2**20:.1f} / {self.full_bytes(ctx) / 2**20:.1f} MiB"]
+                 f"resident {self.resident_bytes(ctx) / 2**20:.1f} / {self.full_bytes(ctx) / 2**20:.1f} MiB, "
+                 f"reuse {ctx.reuse}, returns after eviction {ctx.evict_returns}"]
         for i in range(self.n_layers):
             row = "".join(STATE_CHAR[c.entries[i].state] + ("*" if c.entries[i].backup else " ")
                           for c in ctx.columns)
@@ -476,7 +485,8 @@ class KVStateManager:
                         "f16": sorted(c.f16_layers), "q8": sorted(c.q8_layers)}
                 for c in self.columns.values()}
         ctxs = {c.ctx_id: {"tokens": c.tokens, "kv_len": c.kv_len, "last_used": c.last_used,
-                           "turns": c.turns, "columns": [col.key for col in c.columns]}
+                           "turns": c.turns, "reuse": c.reuse, "evict_returns": c.evict_returns,
+                           "columns": [col.key for col in c.columns]}
                 for c in self.contexts.values()}
         path = path or os.path.join(self.store_dir, "index.json")
         with open(path + ".tmp", "w") as f:
@@ -509,6 +519,7 @@ class KVStateManager:
         for cid, m in idx["contexts"].items():
             ctx = self.new_context(cid, m["last_used"])
             ctx.tokens, ctx.kv_len, ctx.turns = m["tokens"], m["kv_len"], m["turns"]
+            ctx.reuse, ctx.evict_returns = m.get("reuse", 0), m.get("evict_returns", 0)
             ctx.columns = [self.columns[k] for k in m["columns"]]
             for col in ctx.columns:
                 col.refs.add(cid)

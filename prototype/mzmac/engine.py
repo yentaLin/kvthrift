@@ -188,6 +188,30 @@ class MzEngine:
             return None
         return self.policy.maintain(self, self.clock() if now is None else now)
 
+    def idle(self, duration_s: float, interval_s: float = 1.0, until=None) -> list:
+        """Spend idle time watching memory pressure: call maintain() every interval_s for
+        duration_s (or until `until()` is true).  Returns the SwapStats of every pass that
+        released something.
+
+        Without this, pressure is only looked at when a request finishes, so a conversation
+        that goes quiet while the user starts a heavy application is never released.  A server
+        calls this between requests (for example whenever its request queue times out).
+
+        It runs on the calling thread on purpose: MLX must not be touched from two threads,
+        and releasing KV frees MLX arrays.  With a SimClock the wait advances the clock
+        instead of sleeping."""
+        released, waited = [], 0.0
+        while waited < duration_s and not (until is not None and until()):
+            stats = self.maintain()
+            if stats is not None and stats.freed_bytes:
+                released.append(stats)
+            if hasattr(self.clock, "advance"):
+                self.clock.advance(interval_s)
+            else:
+                time.sleep(interval_s)
+            waited += interval_s
+        return released
+
     def close_context(self, ctx_id: str):
         ctx = self.kv.contexts.get(ctx_id)
         if ctx is not None:

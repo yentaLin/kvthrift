@@ -27,6 +27,86 @@ def test_survival():
     print("survival ok:", [round(x, 3) for x in p])
 
 
+def test_history():
+    base = SurvivalModel(horizon_s=1800, min_samples=10)
+    hist = SurvivalModel(horizon_s=1800, min_samples=10, reuse_k=2.0, evict_c=2.0)
+    for m in (base, hist):
+        for g in [5, 10, 20, 30, 60, 60, 90, 120, 300, 900, 3600, 7200]:
+            m.add_gap(g)
+        for _ in range(6):
+            m.add_ended()
+    a = 300
+    assert hist.p_return(a) == base.p_return(a), "no history: unchanged"
+    p0, p3 = hist.p_return(a, reuse=0), hist.p_return(a, reuse=3)
+    assert p3 > p0, "a conversation that keeps going is less likely to have ended"
+    assert hist.q_ended(a, reuse=3) < hist.q_ended(a, reuse=0)
+    e1, e3 = hist.p_return(a, evict_returns=1), hist.p_return(a, evict_returns=3)
+    assert p0 < e1 < e3 <= 1.0, "each return after an eviction raises the estimate"
+    assert abs(e1 - (2 * p0 + 1) / 3) < 1e-12
+    assert base.p_return(a, reuse=3, evict_returns=3) == base.p_return(a), "off by default"
+    print(f"history ok: p={p0:.3f}, with R=3 {p3:.3f}, with E=1 {e1:.3f}, E=3 {e3:.3f}")
+
+
+def test_background():
+    import os
+    from mzmac.thrift.background import BackgroundMonitor, background_score, list_pids, read_process
+    assert os.getpid() in list_pids() and read_process(os.getpid())[0] > 0
+    assert background_score(0, 0) == 0 and background_score(400, 0) == 1.0
+    assert background_score(0, 5000) == 0.6, "page-ins outside the frontmost app count less"
+    m = BackgroundMonitor(with_frontmost=False)
+    a, b = m.sample(), m.sample()
+    assert a.n_visible > 0 and a.others_footprint > 0 and a.others_pageins_per_s == 0.0
+    assert b.others_pageins_per_s >= 0 and 0 <= b.score <= 1 and len(b.top) > 0
+    print(f"background ok: {b.n_visible} processes visible, {b.others_footprint / 2**30:.1f} GiB footprint")
+
+
+def test_feedback_controller():
+    from mzmac.thrift.pressure import FeedbackController
+    GiB = 2**30
+    mk = lambda: FeedbackController(4 * GiB, persist=2, observe=3, backoff=4, give_up_after=2)
+    sig = lambda score, flow: PressureSignal(score=score, flow=flow)
+
+    # a. tight but stable (warning level, no flow): never cuts
+    c = mk()
+    for _ in range(20):
+        c.step(sig(0.5, 0.0), 3 * GiB)
+        c.released(0)
+    assert c.budget == 4 * GiB and c.stage == "reversible"
+
+    # b. our release helps: flow falls after the cut -> effective, stage becomes full, may cut again
+    c, res = mk(), 3 * GiB
+    c.step(sig(0.8, 0.8), res); c.released(0)
+    b1 = c.step(sig(0.8, 0.8), res); assert b1 == int(res * 0.75) and c.stage == "reversible"
+    c.released(res - b1, res); res = b1
+    for _ in range(3):
+        assert c.step(sig(0.7, 0.6), res) == b1, "no new cut while the last one is being judged"
+        c.released(0)
+    assert c.n_effective == 1 and c.stage == "full"
+    c.step(sig(0.7, 0.6), res); c.released(0)
+    b2 = c.step(sig(0.7, 0.6), res)
+    assert b2 < b1, "still pressed and the last cut worked: cut again"
+
+    # c. the pressure is not ours: flow unchanged after each cut -> back off, then give up
+    c, res, budgets = mk(), 3 * GiB, []
+    for _ in range(60):
+        b = c.step(sig(0.8, 0.8), res)
+        c.released(max(0, res - b), res); res = min(res, b)
+        budgets.append(b)
+    assert c.gave_up and c.n_ineffective == 2 and c.n_effective == 0
+    assert budgets[-1] == budgets[-30] > 1 * GiB, "stopped cutting long before reaching zero"
+    assert len(set(budgets)) == 3, "exactly two cuts were tried"
+
+    # d. it resumes if the flow gets clearly worse, and resets when pressure clears
+    b_before = c.budget
+    for _ in range(4):
+        b = c.step(sig(1.0, 1.0), res); c.released(max(0, res - b), res); res = min(res, b)
+    assert c.budget < b_before, "critical pressure cuts even after giving up"
+    for _ in range(3):
+        c.step(sig(0.1, 0.0), res); c.released(0)
+    assert not c.gave_up and c.stage == "reversible"
+    print("feedback controller ok:", [e[1] for e in mk().events] or "stable / effective / gives up / resumes")
+
+
 def test_value():
     assert abs(p_block([0.5, 0.5]) - 0.75) < 1e-12, "shared prefix is worth more (eq. 4)"
     prof = DeviceProfile(alpha=4e-3, beta=2e-6)
@@ -52,8 +132,14 @@ def test_controller():
     assert c.step(sig(0.1), b1) == b1 + GiB // 2, "slow additive recovery"
     c.step(sig(1.0), b1)
     assert c.step(sig(1.0), b1) <= int(b1 * 0.5) + 1, "critical cuts harder"
-    assert pressure_score(1, 0, 0, 0.5) == 0 and pressure_score(2, 0, 0, 0.5) >= 0.6
+    assert pressure_score(1, 0, 0, 0.5) == 0
+    assert pressure_score(2, 0, 0, 0.5) == 0.5, "warning level alone: tight but stable, below the release threshold"
+    assert pressure_score(2, 0, 0, 0.5, decompress_pps=3500) >= 0.7, "warning level plus a moderate flow releases"
+    assert pressure_score(4, 0, 0, 0.5) == 1.0, "critical always releases"
     assert pressure_score(1, 16 * 2**20, 0, 0.5) == 1.0, "sustained swap-out alone is pressure"
+    assert pressure_score(1, 0, 0, 0.5, decompress_pps=0) == 0
+    assert pressure_score(1, 0, 0, 0.5, decompress_pps=3000) < 0.6 <= pressure_score(1, 0, 0, 0.5, decompress_pps=6000), \
+        "heavy decompression alone reaches the release threshold; light does not"
     print("controller ok")
 
 
@@ -99,6 +185,6 @@ def test_price_controller():
 
 
 if __name__ == "__main__":
-    test_price_controller()
+    test_price_controller(); test_history(); test_background(); test_feedback_controller()
     test_survival(); test_value(); test_controller(); test_write_budget(); test_q8()
     print("ALL POLICY TESTS PASSED")

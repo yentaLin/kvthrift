@@ -315,6 +315,66 @@ def fig8():
          "App hints: the engine is told which conversations are over. Oracle is told who returns.")
 
 
+def fig9():
+    rows = read("sim_robustness.csv")
+    if not rows:
+        return
+    scen = list(dict.fromkeys(r["scenario"] for r in rows))
+    pols = [("lru+write+q8", "Write everything, 8-bit"), ("value", "KVThrift"), ("value+q8", "KVThrift, 8-bit"),
+            ("value+hint+q8", "KVThrift + end hints, 8-bit")]
+    fig, axes = plt.subplots(1, 2, figsize=(11.6, 5.6), sharey=True)
+    y = np.arange(len(scen))[::-1]
+    for ax, (key, title, scale) in zip(axes, (("writes_vs_all", "SSD writes, % of writing everything in FP16", 100),
+                                              ("p_slow_return", "Returns that are noticeably slow, %", 100))):
+        for yi in y:
+            ax.axhline(yi, color=GRID, linewidth=1, zorder=0)
+        for (p, lab), c in zip(pols, C):
+            x = [next(r[key] for r in rows if r["scenario"] == sc and r["policy"] == p) * scale for sc in scen]
+            ax.scatter(x, y, s=62, color=c, edgecolor=SURFACE, linewidth=1.8, zorder=3, label=lab)
+        ax.set_title(title, fontsize=10)
+        ax.grid(axis="y", visible=False)
+        ax.set_xlim(left=-2)
+    axes[0].set_yticks(y, scen, fontsize=8.5)
+    axes[0].set_ylim(-0.6, len(scen) - 0.4)
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, loc="upper left", bbox_to_anchor=(0.005, 0.94), ncol=4, fontsize=9, columnspacing=1.6, handletextpad=0.3)
+    fig.suptitle("How robust are the conclusions?  Simulated policies across workloads, sizes and errors", x=0.01, ha="left", fontweight="bold", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    n = int(rows[0]["trials"])
+    save(fig, "fig9_robustness.png", f"Simulation, {n:,} trials per row; decision rule as in thrift/policy.py, costs measured on Llama-3.2-1B (8B rows: recompute from the midterm, the rest assumed). "
+         "Validated against the 120 real runs (writes within 8%, mean TTFT within 20 ms). 'Noticeably slow' = more than 0.2 s over twice the resident TTFT. End hints are perfect.")
+
+
+def fig10():
+    rows = read("exp10_feedback_timeline.csv")
+    if not rows:
+        return
+    sits = [("stable", "Tight but stable"), ("ours", "Pressure is ours"), ("not ours", "Pressure is not ours")]
+    ctls = [("fixed cut (old)", "Fixed cut (old)"), ("feedback (new)", "Feedback, reversible first (new)")]
+    fig, axes = plt.subplots(2, 3, figsize=(10.6, 5.4), sharex=True)
+    for j, (sit, title) in enumerate(sits):
+        for i, (key, ylab) in enumerate((("resident_mib", "KV resident in memory (MiB)"), ("written_mib", "Written to SSD (MiB)"))):
+            ax = axes[i][j]
+            for (ctl, lab), c in zip(ctls, C):
+                r = [x for x in rows if x["situation"] == sit and x["controller"] == ctl]
+                ax.step([x["step"] for x in r], [x[key] for x in r], where="post", color=c, label=lab)
+                ax.annotate(f"{r[-1][key]:.0f}", (r[-1]["step"], r[-1][key]), xytext=(5, 0), textcoords="offset points", va="center", fontsize=8.5, color=INK)
+            ax.set_ylim(-4, 104)
+            ax.set_xlim(0, 66)
+            if i == 0:
+                ax.set_title(title, fontsize=10)
+            else:
+                ax.set_xlabel("Idle time (s)")
+            if j == 0:
+                ax.set_ylabel(ylab)
+    h, l = axes[0][0].get_legend_handles_labels()
+    fig.legend(h, l, loc="upper left", bbox_to_anchor=(0.005, 0.94), ncol=2, fontsize=9, handlelength=1.6)
+    fig.suptitle("The feedback controller stops when releasing does not help", x=0.01, ha="left", fontweight="bold", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    save(fig, "fig10_feedback.png", "Llama-3.2-1B, 3 idle conversations (96 MiB of KV), scripted signal in a closed loop: 'ours' = the flow falls in proportion to what we release, "
+         "'not ours' = the flow stays high whatever we do. One run each. No real memory pressure was created.")
+
+
 if __name__ == "__main__":
-    for f in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8):
+    for f in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10):
         f()

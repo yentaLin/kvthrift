@@ -18,7 +18,7 @@ import tempfile
 from mzmac import MzEngine, SimClock
 from mzmac.thrift import BudgetController, PricePolicy, ScriptedMonitor, ThriftPolicy, WriteBudget
 
-from .common import MiB, env_note, fitted_survival, wildchat_gaps, write_csv
+from .common import shared_profile, MiB, env_note, fitted_survival, wildchat_gaps, write_csv
 
 IDLE = [("c0", 2 * 3600), ("c1", 1200), ("c2", 120), ("c3", 10)]
 TRACE = [0.0] * 6 + [0.8] * 14 + [0.0] * 16
@@ -29,7 +29,7 @@ def main():
     g = wildchat_gaps()
     tmp = tempfile.mkdtemp(prefix="mzmac_exp4_")
     clock = SimClock(1e6)
-    eng = MzEngine(model, store_dir=tmp, prefill_step=512, clock=clock, manage_weights=True)
+    eng = MzEngine(model, store_dir=tmp, prefill_step=512, clock=clock, manage_weights=True, profile=shared_profile(model))
     kv, w, note = eng.kv, eng.weights, env_note()
     vocab, rng = eng.model.args.vocab_size, random.Random(0)
     prompts = {c: [rng.randrange(1000, vocab - 1000) for _ in range(1024)] for c, _ in IDLE}

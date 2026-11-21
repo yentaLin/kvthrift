@@ -1,5 +1,9 @@
 """Does delaying the re-write of recomputed columns help?  (probation)
 
+Also tests the history terms (value+history): a conversation that came back after being
+released gets a higher return probability the next time (E), and one with more turns is less
+likely to have ended (R).
+
 Five conversations idle for 20 s .. 8 h.  Pressure 1 (release 75%), everyone returns,
 pressure 2 (release 75%), everyone returns again.  With probation, a column that was dropped
 and recomputed may not be written at pressure 2; the price is that it may be dropped again.
@@ -15,7 +19,7 @@ import tempfile
 from mzmac import MzEngine, SimClock
 from mzmac.thrift import ScriptedMonitor, ThriftPolicy, WriteBudget
 
-from .common import MiB, env_note, fitted_survival, wildchat_gaps, write_csv
+from .common import shared_profile, MiB, env_note, fitted_survival, wildchat_gaps, write_csv
 
 IDLE = [("c0", 8 * 3600), ("c1", 3600), ("c2", 900), ("c3", 120), ("c4", 20)]
 
@@ -26,18 +30,21 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--tokens", type=int, default=1024)
     a = ap.parse_args()
-    surv = fitted_survival(wildchat_gaps()["fit"])
+    g = wildchat_gaps()
+    surv, surv_hist = fitted_survival(g["fit"]), fitted_survival(g["fit"], history=True)
     tmp = tempfile.mkdtemp(prefix="mzmac_exp5_")
     clock = SimClock(1e6)
-    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock)
+    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock, profile=shared_profile(a.model))
     kv, note, vocab, rows = eng.kv, env_note(), eng.model.args.vocab_size, []
     for rep in range(a.reps):
         rng = random.Random(rep)
         prompts = {c: [rng.randrange(1000, vocab - 1000) for _ in range(a.tokens)] for c, _ in IDLE}
         follow = [rng.randrange(1000, vocab - 1000) for _ in range(16)]
         for name, kw in (("value", {}), ("value+probation", {"probation": True}),
+                         ("value+history", {"history": True}),
                          ("lru+write", {"victim_order": "lru", "admission": "always"})):
-            pol = ThriftPolicy(0, monitor=ScriptedMonitor(clock), survival=surv, write_budget=WriteBudget(clock=clock),
+            use = surv_hist if kw.pop("history", False) else surv
+            pol = ThriftPolicy(0, monitor=ScriptedMonitor(clock), survival=use, write_budget=WriteBudget(clock=clock),
                                budget="fixed", clock=clock, **kw)
             kv.on_write = pol.write_budget.charge
             for c, toks in prompts.items():

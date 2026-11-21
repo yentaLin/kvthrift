@@ -27,7 +27,7 @@ import tempfile
 from mzmac import MzEngine, SimClock
 from mzmac.thrift import ScriptedMonitor, ThriftPolicy, WriteBudget
 
-from .common import MiB, env_note, fitted_survival, wildchat_gaps, write_csv
+from .common import shared_profile, MiB, env_note, fitted_survival, wildchat_gaps, write_csv
 
 H, CAP = 1800.0, 4 * 3600.0
 
@@ -93,7 +93,7 @@ def main():
     eval_gaps = g["eval"]["gaps"]
     tmp = tempfile.mkdtemp(prefix="mzmac_exp2_")
     clock = SimClock(1e6)
-    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock)
+    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock, profile=shared_profile(a.model))
     kv = eng.kv
     note = env_note()
     vocab = eng.model.args.vocab_size
