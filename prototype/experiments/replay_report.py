@@ -98,7 +98,10 @@ def validate(sim, mlx):
         if not reference.empty:
             baseline = paired.merge(reference, on=REQUEST_KEY, how="left", validate="many_to_one",
                                     suffixes=("", "_ref"))[f"ttft_ms_{backend}_ref"]
-            paired[f"slow_{backend}"] = (paired[f"ttft_ms_{backend}"] - baseline > SLOW_MS).where(baseline.notna())
+            paired[f"paired_delta_ms_{backend}"] = paired[f"ttft_ms_{backend}"] - baseline
+            paired[f"slow_{backend}"] = (paired[f"paired_delta_ms_{backend}"] > SLOW_MS).where(baseline.notna())
+    if "paired_delta_ms_mlx" in paired and "paired_delta_ms_sim" in paired:
+        paired["paired_delta_abs_error_ms"] = (paired.paired_delta_ms_mlx - paired.paired_delta_ms_sim).abs()
     return paired.drop(columns="_merge")
 
 
@@ -110,6 +113,8 @@ def validation_summary(paired):
         rows.append(dict(zip(CONFIG, key), returns=len(r), releases=len(rel),
                          mean_ttft_abs_error_ms=r.ttft_abs_error_ms.mean(),
                          max_ttft_abs_error_ms=r.ttft_abs_error_ms.max(),
+                         mean_paired_delta_abs_error_ms=r.paired_delta_abs_error_ms.mean()
+                         if "paired_delta_abs_error_ms" in r else np.nan,
                          max_release_abs_error_bytes=rel.released_bytes_error.abs().max(),
                          total_write_error_bytes=rel.written_bytes_error.sum(),
                          total_read_error_bytes=r.read_bytes_error.sum(),

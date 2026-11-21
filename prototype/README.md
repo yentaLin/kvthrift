@@ -39,7 +39,9 @@ python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLA
 python -m experiments.replay_report --run base results/replay-base --run dense results/replay-dense --run deeper results/replay-deeper --out results/replay
 ```
 
-需要驗證模擬器時，先以少量 `--trials` 與相同參數各跑一次 `--backend sim` 和 `--backend mlx`。MLX 後端依 trace 的長度產生固定 token，使用虛擬時間推進事件，以實際引擎量測還原、重算與 TTFT。該後端預設最多寫 5 GiB KV payload，並會清除暫存 KV。逐請求／逐釋放事件可用 `python -m experiments.replay_report --validate SIM_DIR MLX_DIR --out RESULTS_DIR` 比較。此重播目前有離線結果，尚待實機配對驗證。
+需要驗證模擬器時，先以少量 `--trials` 與相同參數各跑一次 `--backend sim` 和 `--backend mlx`。`--first-trial` 可從指定重播種子開始，維持 `--seed` 所選的同一批保留對話。MLX 後端依 trace 的長度產生固定 token，使用虛擬時間推進事件，以實際引擎量測還原、重算與 TTFT。該後端預設最多寫 5 GiB KV payload，並會清除暫存 KV。逐請求／逐釋放事件可用 `python -m experiments.replay_report --validate SIM_DIR MLX_DIR --out RESULTS_DIR` 比較。
+
+[1B 配對驗證](results/replay/replay_validation.csv)選擇同時包含還原與重算的第 47 組重播，比較 q8 全保存與價值准入（50% 覆蓋、5% 誤報）。每組有 12 次釋放事件、19 次回訪。各次釋放量與累計讀寫、重算帳目皆一致。相對 q8 基準的 TTFT 差值平均絕對誤差為 20 ms，絕對 TTFT 的平均絕對誤差則有 237–245 ms。此結果支持該組重播的狀態與 I/O 帳目，絕對延遲仍需另外校準。[逐事件結果](results/replay/replay_validation_events.csv)
 
 寫入預算在每層保存前按實際格式檢查，已有副本的釋放不扣額度。當額度與重算上限都卡住時，策略保留該 KV 並記錄釋放缺口。這是引擎 KV payload 額度，整機裝置寫入需另外量測。E 歷史項維持預設關閉。
 

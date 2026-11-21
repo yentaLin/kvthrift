@@ -293,7 +293,8 @@ def main():
     p.add_argument("--profile", type=Path, default=Path(RESULTS, "device_profile_Llama-3.2-1B-Instruct-4bit.json"))
     p.add_argument("--backend", choices=("sim", "mlx"), default="sim")
     p.add_argument("--trials", type=int, default=24)
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seed", type=int, default=42, help="Seed for selecting the held-out trace pool")
+    p.add_argument("--first-trial", type=int, help="Starting trial seed (defaults to --seed)")
     p.add_argument("--sessions", type=int, default=8)
     p.add_argument("--pool-size", type=int, default=256)
     p.add_argument("--max-tokens", type=int, default=4096)
@@ -333,7 +334,8 @@ def main():
             ([(0, 0)] if v == "q8-all" else product(args.coverage, args.false_rate))]
     rows, predictions, written_live = [], [], 0
     try:
-        for seed in range(args.seed, args.seed + args.trials):
+        first_trial = args.seed if args.first_trial is None else args.first_trial
+        for seed in range(first_trial, first_trial + args.trials):
             trace = trace_events(sessions, args, seed)
             order = arms.copy()
             random.Random(seed).shuffle(order)
