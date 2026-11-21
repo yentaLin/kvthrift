@@ -72,7 +72,8 @@ def main():
                          "cells_compressed": sum(s == KVState.COMPRESSED for s in states),
                          "cells_on_ssd": sum(s == KVState.STORED for s in states),
                          "cells_dropped": sum(s == KVState.DROPPED for s in states),
-                         "releases": len(pol.log), "return_ttft_mean_ms": sum(ttft) / 3, "return_ttft_max_ms": max(ttft),
+                         "releases": sum(r["freed"] > 0 for r in pol.log),
+                         "return_ttft_mean_ms": sum(ttft) / 3, "return_ttft_max_ms": max(ttft),
                          "gave_up": getattr(ctl, "gave_up", ""), "effective": getattr(ctl, "n_effective", ""),
                          "ineffective": getattr(ctl, "n_ineffective", "")})
             r = rows[-1]

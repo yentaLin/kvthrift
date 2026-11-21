@@ -1,6 +1,47 @@
 # Mac_mzcache：mzCache 架構的 macOS / MLX 移植 + KVThrift 策略
 
-> 狀態：可執行。策略單元測試與 9 項端到端測試（Llama-3.2-1B-4bit）全部通過。尚未在 8B 模型、真實記憶體壓力或 vllm-metal 上驗證，見最後一節。
+> 獨立 MLX 原型。既有量測支持 KV 還原、重疊與記憶體釋放機制。新版 WildChat 重播比較了 q8 保存、部分結束通知與價值准入，結果見下節。端到端的同機程式效益與整機寫入仍待實機驗證。
+
+## WildChat 重播與修訂結果
+
+新版重播以對話雜湊切分訓練和保留資料，用同一個 WildChat 分片的助理回覆時間戳建立對話內的回合間隔，並依 1B tokenizer 計算前綴長度。模擬保留不超過 4,096 tokens 的對話，將開始時間錯開，另外安排多個壓力事件。各策略共用同一批請求、通知與每次釋放後的常駐 KV 目標。這是用真實回合間隔搭配合成併發與壓力的離線重播。回覆間隔包含生成時間。
+
+校準目標是決策後 30 分鐘內是否觀察到下一輪。沒有觀察到下一輪且資料觀察期不足時，該決策點不計入校準；超過 30 分鐘後的回訪仍照常重播並計入延遲。以分片最後一筆助理時間戳近似可觀察的資料截止時間。結束通知在資料中最後一輪後 30 秒合成，只在具完整後續觀察窗口時抽樣。誤報每個合格的非末輪各抽樣一次，下一輪回訪會清除先前的通知。這些參數描述模擬情境，無法推算實際應用的通知覆蓋或準確度。
+
+| 策略 | 被通知結束的 KV | 其他 KV | 排序 |
+|---|---|---|---|
+| q8 全保存 | 無通知 | q8 保存 | LRU |
+| 通知＋q8 全保存 | 優先釋放，可丟棄 | q8 保存 | LRU |
+| 通知＋q8 價值准入 | 同上 | 依回訪機率與成本決定 | LRU |
+| 通知＋q8 價值准入與排序 | 同上 | 依回訪機率與成本決定 | 價值密度 |
+
+未收到通知的對話沿用原存活模型。各組保留既有 SSD 副本，只有整段共享 KV 的參照對話都被通知結束時，才套用通知的優先釋放規則。本次模擬與 MLX 驗證入口都使用對話專用 KV，未涵蓋跨對話共用前綴。
+
+- [新版圖 2](results/replay/fig2_replay_writes.png)、[新版圖 8](results/replay/fig8_replay_tradeoff.png) 與[結果表](results/replay/replay_summary.csv)。8 個對話、48 組重播、616 次回訪的主設定下，50% 結束通知覆蓋率、零誤報時，q8 全保存寫入 896.8 MiB，單用通知是 225.0 MiB，同樣使用 LRU 再加價值准入是 215.5 MiB，改用價值排序是 180.7 MiB。單用通知約省 75% 的引擎寫入，固定 LRU 再用價值准入約額外省 4.2%。三種通知策略在此設定的模擬中皆未出現比配對 q8 基準慢超過 200 ms 的回訪。各組達到相同常駐目標，按層保存和整欄丟棄造成不同的超額釋放，主設定的最大常駐量差約 8 MiB。
+- [新版圖 9](results/replay/fig9_replay_sensitivity.png) 顯示改變對話數或收緊記憶體預算後的結果。在主設定的 50% 覆蓋率、5% 誤報率下，三個通知策略皆出現 2 次超過 200 ms 的回訪。結果表包含實際釋放量、釋放缺口、讀寫量、復原／重算的歷史 token 比例與決策點校準。SSD 復原以跨層 token 等值計算。
+- 論文可把 q8 與結束通知的效益分開呈現，再以相同通知與排序的對照組估計預測的邊際收益。模擬 TTFT 採用 1B 量測成本，整機寫入、真實壓力、8B 效能與實際通知仍需另行量測。
+
+從原型目錄執行下列指令。將 `WILDCHAT_PARQUET`、`LLAMA_TOKENIZER_JSON` 設為 WildChat parquet 與 Llama-3.2-1B-Instruct-4bit checkpoint 的 tokenizer.json 路徑。
+
+```bash
+python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLAMA_TOKENIZER_JSON" --trials 48 --out results/replay-base
+```
+
+```bash
+python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLAMA_TOKENIZER_JSON" --trials 48 --sessions 32 --coverage .5 1 --false-rate 0 .05 --out results/replay-dense
+```
+
+```bash
+python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLAMA_TOKENIZER_JSON" --trials 48 --release-fraction .5 --coverage .5 1 --false-rate 0 .05 --out results/replay-deeper
+```
+
+```bash
+python -m experiments.replay_report --run base results/replay-base --run dense results/replay-dense --run deeper results/replay-deeper --out results/replay
+```
+
+需要驗證模擬器時，先以少量 `--trials` 與相同參數各跑一次 `--backend sim` 和 `--backend mlx`。MLX 後端依 trace 的長度產生固定 token，使用虛擬時間推進事件，以實際引擎量測還原、重算與 TTFT。該後端預設最多寫 5 GiB KV payload，並會清除暫存 KV。逐請求／逐釋放事件可用 `python -m experiments.replay_report --validate SIM_DIR MLX_DIR --out RESULTS_DIR` 比較。此重播目前有離線結果，尚待實機配對驗證。
+
+寫入預算在每層保存前按實際格式檢查，已有副本的釋放不扣額度。當額度與重算上限都卡住時，策略保留該 KV 並記錄釋放缺口。這是引擎 KV payload 額度，整機裝置寫入需另外量測。E 歷史項維持預設關閉。
 
 ## 執行
 
@@ -187,7 +228,9 @@ E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經�
 
 未實作：預先備份、預先還原、依工作負載類別分開的存活曲線。
 
-## 實驗結果
+## 既有實驗結果
+
+以下保留原型的機制與先導結果。舊圖 2、8、9 的單次壓力實驗先抽下一輪間隔，再依該間隔抽目前閒置時間，且結束標籤完整。策略效益以新版重播和公平的 q8 對照為準。
 
 全部是 Llama-3.2-1B-4bit、16 GB M1。執行時機器已處於 memory pressure warning、約 3.8 GB swap 使用中，所以絕對數字偏保守且有雜訊。重現方式：
 
@@ -288,9 +331,8 @@ E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經�
 | Oracle | 501 MiB | 84 ms | 121 ms |
 
 - 8-bit 寫入（`store_fmt="q8"`）讓任何策略的寫入量約減半，延遲不變；它不能消除丟錯對話造成的 1 秒尖峰。
-- 應用層訊號（引擎被告知哪些對話已結束）消除了尖峰，結果與 Oracle 幾乎相同。
-- 兩者合用：寫入量是全部寫入的 15%，延遲與它相同。
-- 限制：訊號在這裡是完美的（所有已結束的對話都被告知）；實際應用只能提供一部分。8-bit 是有損的，品質只在第 6 項的設定下驗證過。
+- 在這批完整結束標籤的先導案例中，通知與 q8 合計為 FP16 全保存寫入量的約 15%，或 q8 全保存的約 30%。用相同標籤先丟棄已結束對話，再用 q8 保存其餘 KV，可以重現十五個配置的寫入帳目。兩種做法是否有同樣的實機延遲需要直接量測。
+- 8-bit 是有損的，品質只在第 6 項的設定下驗證過。
 
 ### 9. 壓力事件持續多久（kv-profiling 既有的取樣紀錄）
 
@@ -325,11 +367,11 @@ E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經�
 
 另外 `experiments/make_profile.py` 量測 5 次取中位數並固定為共用的 device profile：同一台機器上 SSD 寫入速度在各次之間相差 3.25 倍、讀取 2.24 倍，這是先前同一實驗兩次結果不同（寫入 24 對 56 MiB）的原因。
 
-### 目前的結論
+### 先導結果的解讀
 
 - 可以支持：機制正確、還原遠快於重算、重疊有效、8-bit 在此設定下幾乎無損、存活模型在同分佈下校準良好。
 - 不能支持：KVThrift 全面優於全部寫入。它用回訪延遲（平均 2 倍、偶發 1 秒）換取約四分之一的寫入量，是否值得取決於寫入的重要性。
-- 統計特徵對回訪預測的幫助有限（AUC 約 0.61）；真正有效的是應用層的結束訊號與 8-bit 寫入，兩者合用時寫入量為全部寫入的 15% 而延遲相同，但前提是訊號完整。
+- 同分片固定閒置時間的校準與 AUC 約 0.61，描述的是原先定義的預測樣本。策略效益改用新版決策點及配對的 q8 對照評估。
 
 ## 限制與未完成
 

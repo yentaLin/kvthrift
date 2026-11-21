@@ -13,8 +13,6 @@ ThriftPolicy's switches give the ablations of section 3.4:
     admission="never"     RQ3: discard-and-recompute
 """
 
-import mlx.core as mx
-
 from ..types import KVState, SwapStats
 from .pressure import BudgetController, PressureMonitor
 from .survival import SurvivalModel
@@ -73,19 +71,33 @@ class ThriftPolicy:
         stats = self.release(engine, need, now, reversible_only=(stage == "reversible"))
         if hasattr(self.controller, "released"):
             self.controller.released(stats.freed_bytes, resident)
-        if stats.freed_bytes == 0:                     # nothing left that this stage may release
-            return None
         self.log.append({"t": now, "score": sig.score, "budget": budget, "need": need, "stage": stage,
-                         "freed": stats.freed_bytes, "written": stats.written_bytes,
+                         "freed": stats.freed_bytes, "shortfall": max(0, need - stats.freed_bytes),
+                         "written": stats.written_bytes,
                          "stored": stats.stored, "stored_clean": stats.stored_clean,
                          "dropped_cols": stats.dropped_cols, "compressed": stats.compressed})
-        return stats
+        return stats if stats.freed_bytes else None
 
     # --- section 3.3 ---
     def p_ctx(self, ctx, now: float) -> float:
         """Return probability of one conversation (equation 3).  Overridden by the oracle."""
         return self.survival.p_return(max(0.0, now - ctx.last_used), reuse=ctx.reuse,
                                       evict_returns=ctx.evict_returns)
+
+    def admit(self, col, value: float) -> bool:
+        return {"value": value > 0, "always": True, "never": False}[self.admission]
+
+    def candidate_key(self, candidate):
+        order = candidate.density if self.victim_order == "value" else candidate.lru
+        return order, -candidate.col.start
+
+    def store_bytes(self, kv, col, layer: int) -> int:
+        e = col.entries[layer]
+        if e.backup or e.state not in (KVState.RAW, KVState.COMPRESSED):
+            return 0
+        if self.store_fmt == "q8" and e.state == KVState.RAW:
+            return kv.q8_bytes(col.n)
+        return kv.cell_resident_bytes(col, layer)
 
     def candidates(self, engine, now: float):
         kv, prof = engine.kv, engine.profile
@@ -99,15 +111,10 @@ class ThriftPolicy:
             p = p_block(p_ctx[r] for r in col.refs)
             c = prof.recompute_s(col.start, col.n)
             r = prof.restore_s(kv.n_layers * kv.cell_bytes(col.n))
-            unbacked = sum(kv.cell_resident_bytes(col, i) for i, e in enumerate(col.entries) if not e.backup)
-            if self.store_fmt == "q8":
-                unbacked = sum((kv.q8_bytes(col.n) if e.state == KVState.RAW else kv.cell_resident_bytes(col, i))
-                               for i, e in enumerate(col.entries) if not e.backup and e.state != KVState.STORED)
+            unbacked = sum(self.store_bytes(kv, col, i) for i in range(kv.n_layers))
             W = prof.write_s(unbacked) + lam * unbacked
             V = block_value(p, c, r, W)
-            store = {"value": V > 0, "always": True, "never": False}[self.admission]
-            if store and unbacked and not self.write_budget.can_write(unbacked):
-                store = False                      # hard limit of the write budget
+            store = self.admit(col, V)
             if store and unbacked and self.probation and col.probation:
                 store = False                      # recomputed, not reused yet: do not write it again
             if not store and unbacked == 0:
@@ -118,10 +125,7 @@ class ThriftPolicy:
                 action, loss = "compress", p * resident / prof.decomp_bps
             lru = max(kv.contexts[r].last_used for r in col.refs)
             out.append(Candidate(col, p, c, r, W, V, action, loss, resident, unbacked, lru))
-        if self.victim_order == "value":
-            out.sort(key=lambda x: (x.density, -x.col.start))
-        else:                                      # recency only: oldest conversation, rear first
-            out.sort(key=lambda x: (x.lru, -x.col.start))
+        out.sort(key=self.candidate_key)
         return out
 
     def release(self, engine, need: int, now: float, reversible_only: bool = False) -> SwapStats:
@@ -140,36 +144,61 @@ class ThriftPolicy:
                     if stats.freed_bytes >= need:
                         break
                     e = cand.col.entries[layer]
-                    if e.state == KVState.RAW:
+                    if e.state == KVState.RAW or (e.state == KVState.COMPRESSED and e.backup):
                         core.apply("store" if e.backup else "compress", cand.col, layer, stats)
-            mx.clear_cache()
+            core.clear_cache()
             return stats
-        dropped_s = {}                             # conversation -> recompute time it now owes
-        for ctx in engine.kv.contexts.values():
-            dropped_s[ctx.ctx_id] = sum(engine.profile.recompute_s(c.start, c.n) for c in ctx.columns if c.dropped)
+
+        self.release_candidates(engine, now, stats, need=need)
+        core.clear_cache()
+        return stats
+
+    def release_candidates(self, engine, now: float, stats: SwapStats, *, need=float("inf"), theta=float("inf")):
+        kv, core = engine.kv, engine.core
+        dropped_s = {
+            ctx.ctx_id: sum(engine.profile.recompute_s(c.start, c.n) for c in ctx.columns if c.dropped)
+            for ctx in kv.contexts.values()
+        }
         for cand in self.candidates(engine, now):
             if stats.freed_bytes >= need:
                 break
-            if cand.action == "drop":
-                if self.max_recompute_s is not None and any(
-                        dropped_s[r] + cand.c > self.max_recompute_s for r in cand.col.refs):
-                    if not cand.unbacked or self.write_budget.can_write(cand.unbacked):
-                        cand.action = "store"      # over the cap: pay the write instead
-                    else:
-                        continue
-                else:
-                    for r in cand.col.refs:
-                        dropped_s[r] += cand.c
-                    core.apply("drop", cand.col, stats=stats)
-                    continue
+            if cand.density >= theta:
+                continue
+            col = cand.col
+            can_drop = self.max_recompute_s is None or all(
+                dropped_s[r] + cand.c <= self.max_recompute_s for r in col.refs
+            )
+            can_drop = can_drop and cand.p * cand.c / cand.resident < theta
+            if cand.action == "drop" and can_drop:
+                for r in col.refs:
+                    dropped_s[r] += cand.c
+                core.apply("drop", col, stats=stats)
+                continue
+            storing = cand.action in ("drop", "store")
+            if storing and (cand.p * cand.r + cand.W) / cand.resident >= theta:
+                continue
+            denied = False
             for layer in range(core.n_layers - 1, -1, -1):   # rear layers first, as in mzCache
                 if stats.freed_bytes >= need:
                     break
-                if cand.action == "store" and self.store_fmt == "q8":
-                    core.apply("compress", cand.col, layer, stats)
-                core.apply(cand.action, cand.col, layer, stats)
-        mx.clear_cache()
-        return stats
+                if not storing:
+                    core.apply("compress", col, layer, stats)
+                    continue
+                nbytes = self.store_bytes(kv, col, layer)
+                if nbytes and not self.write_budget.can_write(nbytes):
+                    denied = True
+                    continue
+                if self.store_fmt == "q8":
+                    core.apply("compress", col, layer, stats)
+                before = stats.written_bytes
+                core.apply("store", col, layer, stats)
+                if kv.on_write != self.write_budget.charge and stats.written_bytes > before:
+                    self.write_budget.charge(stats.written_bytes - before)
+            # Avoid deleting a backup we just paid to write in this pass.
+            if denied and can_drop and stats.freed_bytes < need and not any(e.backup for e in col.entries):
+                for r in col.refs:
+                    dropped_s[r] += cand.c
+                core.apply("drop", col, stats=stats)
 
 
 class MzFixedStepPolicy:

@@ -84,13 +84,18 @@ def pread_full(fd: int, nbytes: int, offset: int) -> np.ndarray:
     return buf
 
 
-def pwrite_full(fd: int, data, offset: int) -> int:
+def pwrite_full(fd: int, data, offset: int, on_progress=None) -> int:
     view = memoryview(data)
     if not view.c_contiguous:          # an MLX view: take a host copy
         view = memoryview(np.ascontiguousarray(np.array(data)))
     view, done = view.cast("B"), 0
     while done < len(view):
-        done += os.pwrite(fd, view[done:], offset + done)
+        n = os.pwrite(fd, view[done:], offset + done)
+        if n <= 0:
+            raise IOError(f"short write at {offset + done} ({done}/{len(view)} bytes)")
+        done += n
+        if on_progress is not None:
+            on_progress(n)
     return done
 
 
@@ -351,8 +356,8 @@ class KVStateManager:
                 fd = _open(self._path(col, "f16"), True, self.nocache)
                 try:
                     half = nb // 2
-                    written += pwrite_full(fd, e.k, layer * nb)
-                    written += pwrite_full(fd, e.v, layer * nb + half)
+                    written += pwrite_full(fd, e.k, layer * nb, self._record_write)
+                    written += pwrite_full(fd, e.v, layer * nb + half, self._record_write)
                     if self.fsync:
                         os.fsync(fd)
                 finally:
@@ -365,7 +370,7 @@ class KVStateManager:
             if e.backup is None:
                 fd = _open(self._path(col, "q8"), True, self.nocache)
                 try:
-                    written += pwrite_full(fd, kernels.q8_pack(e.q), layer * self.q8_bytes(col.n))
+                    written += pwrite_full(fd, kernels.q8_pack(e.q), layer * self.q8_bytes(col.n), self._record_write)
                     if self.fsync:
                         os.fsync(fd)
                 finally:
@@ -377,11 +382,12 @@ class KVStateManager:
         else:
             return 0, 0, None
         e.state = KVState.STORED
-        if written:
-            self.written_bytes += written
-            if self.on_write:
-                self.on_write(written)
         return freed, written, ("stored" if written else "stored_clean")
+
+    def _record_write(self, nbytes: int):
+        self.written_bytes += nbytes
+        if self.on_write:
+            self.on_write(nbytes)
 
     def drop_column(self, col: Column) -> int:
         """Any state -> DROPPED for every layer of the column; SSD copies are deleted."""

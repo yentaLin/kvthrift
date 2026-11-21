@@ -19,8 +19,6 @@ arrives within the horizon, estimated from the gaps between requests.  The polic
 unloads weights, rear layers first, once the whole engine is unlikely to be used soon.
 """
 
-import mlx.core as mx
-
 from ..types import SwapStats
 from .policy import ThriftPolicy
 from .survival import SurvivalModel
@@ -86,14 +84,7 @@ class PricePolicy(ThriftPolicy):
         if theta <= 0:
             return None
         core, stats = engine.core, SwapStats()
-        for cand in self.candidates(engine, now):
-            if cand.density >= theta:
-                break
-            if cand.action == "drop":
-                core.apply("drop", cand.col, stats=stats)
-            else:
-                for layer in range(core.n_layers - 1, -1, -1):
-                    core.apply(cand.action, cand.col, layer, stats)
+        self.release_candidates(engine, now, stats, theta=theta)
         w = engine.weights
         if self.manage_weights and w is not None and w.supported:
             p = self.p_any(now)
@@ -104,7 +95,7 @@ class PricePolicy(ThriftPolicy):
                 stats.freed_bytes += w.unload_layers(1)
                 stats.unloaded_layers += 1
         if stats.freed_bytes:
-            mx.clear_cache()
+            core.clear_cache()
             self.log.append({"t": now, "score": sig.score, "theta": theta, "freed": stats.freed_bytes,
                              "written": stats.written_bytes, "stored": stats.stored,
                              "stored_clean": stats.stored_clean, "dropped_cols": stats.dropped_cols,

@@ -46,6 +46,10 @@ class MzCore:
         self.layers = model.model.layers
         self.n_layers = len(self.layers)
 
+    @staticmethod
+    def clear_cache():
+        mx.clear_cache()
+
     # ================================ swap-out ==========================================
 
     def apply(self, op: str, col, layer: int = -1, stats: SwapStats = None) -> SwapStats:

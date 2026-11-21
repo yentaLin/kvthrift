@@ -1,0 +1,14 @@
+{
+  "model": "mlx-community/Llama-3.2-1B-Instruct-4bit",
+  "alpha": 0.0013422092958939355,
+  "beta": 9.047203063436557e-08,
+  "read_bps": 1034855745.058185,
+  "write_bps": 2381578527.5711446,
+  "decomp_bps": 2336225937.7853975,
+  "comp_bps": 859558979.9392041,
+  "weight_read_bps": 2992412171.2234373,
+  "restore_stall_frac": 1.0,
+  "restore_fixed_s": 0.0,
+  "measured": true,
+  "measured_at": 1794854332.529717
+}

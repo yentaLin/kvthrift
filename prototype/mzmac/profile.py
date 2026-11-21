@@ -16,11 +16,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 
-import mlx.core as mx
 import numpy as np
-
-from . import kernels
-from .kv_state import _open, pread_full, pwrite_full
 
 
 @dataclass
@@ -93,7 +89,11 @@ def run_device_profile(model, model_name: str, kv_heads: int, head_dim: int, n_l
                        store_dir: str, weight_file: str = None, starts=(0, 256, 768, 1536),
                        seg: int = 256, io_mib: int = 128, reps: int = 2, verbose: bool = True):
     """Measure everything DeviceProfile holds.  Writes io_mib MiB to store_dir and deletes it."""
+    import mlx.core as mx
     from mlx_lm.models.cache import make_prompt_cache
+
+    from . import kernels
+    from .kv_state import _open, pread_full, pwrite_full
     say = print if verbose else (lambda *a, **k: None)
     p = DeviceProfile(model=model_name)
     vocab = model.args.vocab_size
