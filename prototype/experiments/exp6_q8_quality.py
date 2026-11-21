@@ -69,7 +69,7 @@ def main():
                     c.state = (k, v)
                     cs.append(c)
                 res[name] = score(model, cs, ids[PREFIX:])
-            rows.append({"sample": seen, "nll_fp16": float(res["fp16"][0].mean()), "nll_q8": float(res["q8"][0].mean()),
+            rows.append({"model": a.model, "sample": seen, "nll_fp16": float(res["fp16"][0].mean()), "nll_q8": float(res["q8"][0].mean()),
                          "top1_agree": float((res["fp16"][1] == res["q8"][1]).mean()), "rel_err_k": err})
             seen += 1
             if seen >= a.samples:

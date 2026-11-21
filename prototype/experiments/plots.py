@@ -63,7 +63,7 @@ def fig1(tag="1b"):
     ns = sorted({int(r["n"]) for r in rows})
     sel = lambda m, n: [r for r in rows if r["mode"] == m and r["n"] == n]
     note = (f"{rows[0]['model'].split('/')[-1]}, 16 GB M1, {len(sel('stored', ns[0]))} repetitions, median with min-max. "
-            f"Machine was under memory pressure (level {int(rows[0]['pressure_level'])}, {rows[0]['swap_used_mib'] / 1024:.1f} GB swap in use).")
+            f"At the start: memory pressure level {int(rows[0]['pressure_level'])}, {rows[0]['swap_used_mib'] / 1024:.1f} GB swap in use.")
     # (a) resume latency by state
     fig, ax = plt.subplots(figsize=(6.4, 3.9))
     for (m, label), c in zip((("dropped", "Dropped, recomputed"), ("stored", "On SSD, restored"), ("resident", "Resident")), (C[1], C[0], C[2])):
@@ -92,7 +92,7 @@ def fig1(tag="1b"):
         ax.bar(x - 0.17, a, 0.3, color=C[0], label="Restore overlapped with prefill")
         ax.bar(x + 0.17, b, 0.3, color=C[1], label="Restore first, then prefill")
         for xi, (u, v) in enumerate(zip(a, b)):
-            ax.annotate(f"-{(1 - u / v) * 100:.0f}%", (xi - 0.17, u), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8.5, color=INK)
+            ax.annotate(f"{(u / v - 1) * 100:+.0f}%", (xi - 0.17, u), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8.5, color=INK)
         ax.set_xticks(x, [f"{n:,}" for n in ns])
         ax.grid(axis="x", visible=False)
         ax.set_xlabel("Tokens already in the conversation")
@@ -244,7 +244,8 @@ def fig6(tag="1b"):
     ax.set_title("8-bit KV barely moves the loss")
     ax.text(0.04, 0.96, f"perplexity {np.exp(a.mean()):.2f} -> {np.exp(b.mean()):.2f}\ntop-1 agreement {np.mean([r['top1_agree'] for r in rows]) * 100:.1f}%",
             transform=ax.transAxes, va="top", fontsize=9)
-    save(fig, f"fig6_q8_quality_{tag}.png", f"Llama-3.2-1B, {len(rows)} WildChat samples, 512-token prefix quantized, next 128 tokens scored.")
+    model = str(rows[0].get("model", "Llama-3.2-1B")).split("/")[-1]
+    save(fig, f"fig6_q8_quality_{tag}.png", f"{model}, {len(rows)} WildChat samples, 512-token prefix quantized, next 128 tokens scored.")
 
 
 def fig7():
