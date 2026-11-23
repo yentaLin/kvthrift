@@ -56,6 +56,7 @@ class ChunkEntry:
     backup: Optional[str] = None    # valid SSD copy of this cell: None | "f16" | "q8"
     lossy: bool = False             # RAW content came from q8 (not bit-identical to the original)
     host: Any = None                # (k_np, v_np) staged by a restore worker, not yet an mx.array
+    pending: Any = None             # threading.Event while a background compress/write of this cell runs
 
 
 @dataclass
@@ -68,6 +69,8 @@ class SwapStats:
     compressed: int = 0
     dropped_cols: int = 0
     unloaded_layers: int = 0
+    deferred: int = 0      # passes stopped by their time cap with need left (released next pass)
+    pass_s: float = 0.0    # main-thread time of the pass(es)
 
     def add(self, o: "SwapStats") -> "SwapStats":
         for f in self.__dataclass_fields__:

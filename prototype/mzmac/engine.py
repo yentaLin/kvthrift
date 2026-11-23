@@ -196,6 +196,16 @@ class MzEngine:
             return None
         return self.policy.maintain(self, self.clock() if now is None else now)
 
+    def notify_tool_call(self, ctx_id: str, expected_s: float = 0.0):
+        """Application hint: this conversation is waiting for a tool and will come back."""
+        if self.policy is not None and hasattr(self.policy, "hint_tool_call"):
+            self.policy.hint_tool_call(ctx_id, expected_s, self.clock())
+
+    def notify_done(self, ctx_id: str):
+        """Application hint: this conversation's task is finished."""
+        if self.policy is not None and hasattr(self.policy, "hint_done"):
+            self.policy.hint_done(ctx_id)
+
     def idle(self, duration_s: float, interval_s: float = 1.0, until=None) -> list:
         """Spend idle time watching memory pressure: call maintain() every interval_s for
         duration_s (or until `until()` is true).  Returns the SwapStats of every pass that

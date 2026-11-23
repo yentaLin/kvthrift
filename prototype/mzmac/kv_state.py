@@ -41,6 +41,15 @@ DIFFERENCES FROM mzCache (all forced by MLX or added for KVThrift)
 * backup flag.  mzCache deletes store files after swap-in (clean_after_read).  Here the
   file is kept and the cell becomes RAW+backup, so releasing it again writes nothing.
 * DROPPED state, for the restore-versus-recompute decision of KVThrift.
+* Background release (async_io, 2026-11-23).  By default compress_chunk / store_chunk do the
+  8-bit compression and the SSD write on the calling (main) thread, as mzCache's swap-out does
+  inside its trim callback.  With async_io on, the main thread only copies the cell out of MLX
+  into numpy and frees the MLX arrays; a WRITE worker compresses and writes, then sets the
+  backup.  Until it is done the cell carries entry.pending: swap-in, drop and forget wait for it.
+  The state changes at once (accounting, policy decisions), the file appears later.  Physical
+  memory comes back in two steps: the MLX arrays at once (after clear_cache), the numpy copy
+  when the worker finishes.  The write ceiling counts scheduled bytes, and the write-budget
+  callback is charged when the write is scheduled, on the main thread.
 """
 
 from __future__ import annotations
@@ -50,6 +59,7 @@ import fcntl
 import hashlib
 import json
 import os
+import threading
 import time
 from typing import Optional
 
@@ -164,6 +174,12 @@ class KVStateManager:
         self.read_bytes = 0
         self.on_write = None           # callback(nbytes) -> the write budget
         self.write_limit_bytes = None  # optional cumulative experiment ceiling
+        self.async_io = False          # background compression and writes (module docstring)
+        self.write_bps_limit = None    # optional cap on the background write rate (bytes/s)
+        self.pending_write_bytes = 0   # scheduled, not yet written
+        self.pending_wait_s = 0.0      # time callers spent waiting for background jobs
+        self.io_error = None
+        self._io_lock = threading.Lock()
 
     # ---- geometry -------------------------------------------------------------------
 
@@ -291,6 +307,7 @@ class KVStateManager:
             self._forget(col)
 
     def _forget(self, col: Column):
+        self.wait_columns([col])       # a background write must not recreate the deleted file
         for e in col.entries:
             e.k = e.v = e.q = e.host = None
         self._delete_files(col)
@@ -305,7 +322,10 @@ class KVStateManager:
         for e in col.entries:
             e.backup = None
         if paths:                      # unlink off the critical path (mzCache: CoreType::FREE)
-            self.pool.enqueue(CoreType.FREE, lambda: [os.path.exists(p) and os.remove(p) for p in paths])
+            # With background writes, unlink on the same FIFO worker: a later write of this
+            # column (after a drop and recompute) must not be deleted by an earlier unlink.
+            ct = CoreType.WRITE if self.async_io else CoreType.FREE
+            self.pool.enqueue(ct, lambda: [os.path.exists(p) and os.remove(p) for p in paths])
 
     # ---- joined <-> chunk form --------------------------------------------------------
 
@@ -339,24 +359,76 @@ class KVStateManager:
             return 0, 0, None
         if e.backup:                   # a valid SSD copy exists: releasing is free, do that
             return self.store_chunk(col, layer)
+        if self.async_io:
+            k, v = self._take_host(col, layer)
+            e.state, e.lossy = KVState.COMPRESSED, True
+
+            def job():
+                e.q = kernels.q8_compress(k, v)
+            self._schedule(e, job, 0)
+            return self.cell_bytes(col.n) - self.q8_bytes(col.n), 0, "compressed"
         self.ensure_chunk_form(col, layer)
         e.q = kernels.q8_compress(np.array(e.k[0]), np.array(e.v[0]))
         e.k = e.v = None
         e.state, e.lossy = KVState.COMPRESSED, True
         return self.cell_bytes(col.n) - e.q.nbytes, 0, "compressed"
 
+    def store_q8_chunk(self, col: Column, layer: int):
+        """RAW -> STORED(q8) in one step (compress, then write the 8-bit file).  Synchronously
+        this is compress_chunk + store_chunk; with async_io both run on the worker.
+        Returns [(freed, written, kind), ...] for the transitions it made."""
+        e = col.entries[layer]
+        if not self.async_io or e.state != KVState.RAW or e.backup:
+            out = [self.compress_chunk(col, layer)]
+            if col.entries[layer].state == KVState.COMPRESSED:
+                out.append(self.store_chunk(col, layer))
+            return out
+        size = self.q8_bytes(col.n)
+        self._check_limit(size)
+        k, v = self._take_host(col, layer)
+        e.state, e.lossy = KVState.STORED, True
+        offset = layer * size
+
+        def job():
+            payload = kernels.q8_pack(kernels.q8_compress(k, v))
+            self._write_file(col, "q8", payload, offset)
+            col.q8_layers.add(layer)
+            e.backup = "q8"
+        self._schedule(e, job, size)
+        return [(self.cell_bytes(col.n) - size, 0, "compressed"), (size, size, "stored")]
+
     def store_chunk(self, col: Column, layer: int):
         """RAW -> STORED (FP16 file) or COMPRESSED -> STORED (q8 file).
         mzCache: mzcache_store_chunks and, for the q8 case, mzcache_offload_arenas."""
         e = col.entries[layer]
-        if self.write_limit_bytes is not None and not e.backup:
-            if e.state in (KVState.RAW, KVState.COMPRESSED):
-                size = self.cell_bytes(col.n) if e.state == KVState.RAW else self.q8_bytes(col.n)
-                if self.written_bytes + size > self.write_limit_bytes:
-                    raise RuntimeError(
-                        f"KV write would exceed --max-write-gb: "
-                        f"{self.written_bytes} + {size} > {self.write_limit_bytes} bytes"
-                    )
+        if e.pending is not None and e.state == KVState.COMPRESSED:
+            self.wait_entries([e])     # its 8-bit payload is still being computed
+        if not e.backup and e.state in (KVState.RAW, KVState.COMPRESSED):
+            self._check_limit(self.cell_bytes(col.n) if e.state == KVState.RAW else self.q8_bytes(col.n))
+        if self.async_io and not e.backup and e.state in (KVState.RAW, KVState.COMPRESSED):
+            if e.state == KVState.RAW:
+                nb = self.cell_bytes(col.n)
+                k, v = self._take_host(col, layer)
+                half = nb // 2
+
+                def job():
+                    self._write_file(col, "f16", k, layer * nb)
+                    self._write_file(col, "f16", v, layer * nb + half)
+                    col.f16_layers.add(layer)
+                    e.backup = "f16"
+                fmt_size, freed = nb, nb
+            else:
+                q, nb = e.q, self.q8_bytes(col.n)
+
+                def job():
+                    self._write_file(col, "q8", kernels.q8_pack(q), layer * nb)
+                    col.q8_layers.add(layer)
+                    e.backup = "q8"
+                fmt_size, freed = nb, q.nbytes
+                e.q = None
+            e.state = KVState.STORED
+            self._schedule(e, job, fmt_size)
+            return freed, fmt_size, "stored"
         written = 0
         if e.state == KVState.RAW:
             self.ensure_chunk_form(col, layer)
@@ -394,14 +466,85 @@ class KVStateManager:
         return freed, written, ("stored" if written else "stored_clean")
 
     def _record_write(self, nbytes: int):
-        self.written_bytes += nbytes
-        if self.on_write:
+        with self._io_lock:
+            self.written_bytes += nbytes
+        if self.on_write and not self.async_io:
             self.on_write(nbytes)
+
+    # ---- background release (async_io) ------------------------------------------------
+
+    def _check_limit(self, size: int):
+        if self.write_limit_bytes is not None:
+            with self._io_lock:
+                total = self.written_bytes + self.pending_write_bytes
+            if total + size > self.write_limit_bytes:
+                raise RuntimeError(f"KV write would exceed --max-write-gb: "
+                                   f"{total} + {size} > {self.write_limit_bytes} bytes")
+
+    def _take_host(self, col: Column, layer: int):
+        """Main thread: copy a RAW cell out of MLX into numpy and drop the MLX arrays."""
+        self.ensure_chunk_form(col, layer)
+        e = col.entries[layer]
+        k, v = np.array(e.k[0]), np.array(e.v[0])
+        e.k = e.v = None
+        return k, v
+
+    def _write_file(self, col: Column, fmt: str, data, offset: int):
+        fd = _open(self._path(col, fmt), True, self.nocache)
+        try:
+            pwrite_full(fd, np.ascontiguousarray(data) if isinstance(data, np.ndarray) else data,
+                        offset, self._record_write)
+            if self.fsync:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _schedule(self, e: ChunkEntry, job, write_bytes: int):
+        """Run `job` on the WRITE worker; e.pending is set until it has finished."""
+        done = threading.Event()
+        e.pending = done
+        if write_bytes:
+            with self._io_lock:
+                self.pending_write_bytes += write_bytes
+            if self.on_write:          # charged now, on the main thread (WriteBudget is not thread-safe)
+                self.on_write(write_bytes)
+
+        def run():
+            t0 = time.perf_counter()
+            try:
+                job()
+            except BaseException as ex:    # surfaced to the main thread by wait_entries
+                self.io_error = self.io_error or ex
+            finally:
+                with self._io_lock:
+                    self.pending_write_bytes -= write_bytes
+                if write_bytes and self.write_bps_limit:
+                    time.sleep(max(0.0, write_bytes / self.write_bps_limit - (time.perf_counter() - t0)))
+                e.pending = None
+                done.set()
+        self.pool.enqueue(CoreType.WRITE, run)
+
+    def wait_entries(self, entries) -> float:
+        """Block until the background jobs of these cells are done.  Returns the wait."""
+        t0 = time.perf_counter()
+        for e in entries:
+            ev = e.pending
+            if ev is not None:
+                ev.wait()
+        waited = time.perf_counter() - t0
+        self.pending_wait_s += waited
+        if self.io_error is not None:
+            raise RuntimeError(f"background KV release failed: {self.io_error}") from self.io_error
+        return waited
+
+    def wait_columns(self, cols) -> float:
+        return self.wait_entries([e for col in cols for e in col.entries])
 
     def drop_column(self, col: Column) -> int:
         """Any state -> DROPPED for every layer of the column; SSD copies are deleted."""
         if col.dropped:
             return 0
+        self.wait_columns([col])
         freed = self.col_resident_bytes(col)
         for i, e in enumerate(col.entries):
             if e.state == KVState.RAW:
@@ -461,7 +604,7 @@ class KVStateManager:
         if e.state == KVState.RAW:
             return self.cell_bytes(col.n)
         if e.state == KVState.COMPRESSED:
-            return e.q.nbytes
+            return e.q.nbytes if e.q is not None else self.q8_bytes(col.n)   # None: being compressed
         return 0
 
     def col_resident_bytes(self, col: Column) -> int:

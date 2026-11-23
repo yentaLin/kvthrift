@@ -180,6 +180,18 @@ class FeedbackController:
     (free cells that already have an SSD copy, compress the rest in memory: no writes, no
     drops), "full" once a cut has proved effective or the score is critical.
 
+    Critical pressure (score >= 0.95) cuts deeper (`cut_critical`) and is judged after
+    `observe_critical` samples instead of `observe`, but it goes through the same check: an
+    ineffective cut waits, and `give_up_after` ineffective cuts stop cutting.  Having given
+    up, it tries again when the flow rises to `resume_factor` times its level then, or when
+    the pressure escalates to critical from below.  Before
+    2026-11-23 critical pressure skipped the check and cut every `persist` samples; with
+    pressure that our releases cannot relieve (another program's, or the scripted pilot) the
+    budget went to zero within 20 samples.
+
+    `confirmed` is true once a cut in the current episode proved effective: the policy only
+    releases protected (recently used) conversations then.
+
     The policy must call `released(freed_bytes)` after acting, so that a cut that freed
     nothing (nothing was over budget) is not judged.
     """
@@ -188,7 +200,8 @@ class FeedbackController:
                  recovery_threshold: float = 0.3, persist: int = 2, recover_persist: int = 5,
                  cut: float = 0.25, cut_critical: float = 0.5, grow_step: int = None,
                  observe: int = 3, gain: float = 0.5, min_drop: float = 0.05, backoff: int = 5,
-                 max_backoff: int = 80, give_up_after: int = 3, resume_factor: float = 1.5):
+                 max_backoff: int = 80, give_up_after: int = 3, resume_factor: float = 1.5,
+                 observe_critical: int = 1):
         assert recovery_threshold < release_threshold
         self.max_budget, self.min_budget = max_budget, min_budget
         self.release_threshold, self.recovery_threshold = release_threshold, recovery_threshold
@@ -196,24 +209,28 @@ class FeedbackController:
         self.cut, self.cut_critical = cut, cut_critical
         self.grow_step = grow_step if grow_step is not None else max(1, max_budget // 8)
         self.observe, self.gain, self.min_drop = observe, gain, min_drop
+        self.observe_critical = observe_critical
         self.backoff, self.max_backoff = backoff, max_backoff
         self.give_up_after, self.resume_factor = give_up_after, resume_factor
         self.budget = max_budget
         self.stage = "reversible"
         self.gave_up = False
+        self.confirmed = False       # a cut of this episode proved effective
         self._hi = self._lo = 0
         self._recent = []            # flow of the last `persist` samples
         self._eval = None            # {"before": flow, "after": [flows]} while a cut is being judged
         self._armed = None           # flow before a cut that the policy has not confirmed yet
+        self._armed_window = observe  # samples to judge that cut over
         self._wait = 0               # samples left before the next cut is allowed
         self._ineffective = 0
         self._gave_up_flow = 0.0
+        self._gave_up_score = 0.0
         self.n_effective = self.n_ineffective = 0
         self.history = []            # (t, score, budget) like BudgetController
         self.events = []             # (t, what) for logs and plots
 
     def _reset_episode(self):
-        self.stage, self.gave_up = "reversible", False
+        self.stage, self.gave_up, self.confirmed = "reversible", False, False
         self._eval = self._armed = None
         self._wait = self._ineffective = 0
 
@@ -222,7 +239,8 @@ class FeedbackController:
         if self._armed is not None:
             if freed_bytes > 0:
                 share = freed_bytes / resident_before if resident_before > 0 else 1.0
-                self._eval = {"before": self._armed, "after": [], "share": min(1.0, share)}
+                self._eval = {"before": self._armed, "after": [], "share": min(1.0, share),
+                              "window": self._armed_window}
             self._armed = None
 
     def step(self, sig: PressureSignal, resident: int) -> int:
@@ -241,14 +259,16 @@ class FeedbackController:
             judged = False                                           # a verdict this sample: cut again next sample at the earliest
             if self._eval is not None:                               # judging the last cut
                 self._eval["after"].append(sig.flow)
-                if len(self._eval["after"]) >= self.observe:
+                window = self._eval["window"]
+                if len(self._eval["after"]) >= window:
                     judged = True
-                    before, after = self._eval["before"], sum(self._eval["after"]) / self.observe
+                    before, after = self._eval["before"], sum(self._eval["after"]) / window
                     need_drop = max(self.min_drop, self.gain * self._eval["share"])
                     self._eval = None
                     if after <= (1 - need_drop) * before:
                         self.n_effective += 1
                         self._ineffective, self._wait, self.stage = 0, 0, "full"
+                        self.confirmed = True
                         self.events.append((sig.t, f"effective ({before:.2f} -> {after:.2f})"))
                     else:
                         self.n_ineffective += 1
@@ -257,22 +277,25 @@ class FeedbackController:
                         self.events.append((sig.t, f"ineffective ({before:.2f} -> {after:.2f}), wait {self._wait}"))
                         if self._ineffective >= self.give_up_after:
                             self.gave_up, self._gave_up_flow = True, max(before, after)
+                            self._gave_up_score = sig.score
                             self.events.append((sig.t, "gave up: not our pressure"))
             elif self._wait > 0:
                 self._wait -= 1
-            if self.gave_up and sig.flow >= self.resume_factor * max(self._gave_up_flow, 0.05):
-                self.gave_up, self._ineffective = False, 0           # the situation got worse: try again
-                self.events.append((sig.t, "resumed: flow rose"))
+            escalated = sig.score >= 0.95 > self._gave_up_score
+            if self.gave_up and (escalated or sig.flow >= self.resume_factor * max(self._gave_up_flow, 0.05)):
+                self.gave_up, self._ineffective, self._wait = False, 0, 0   # the situation got worse: try again
+                self.events.append((sig.t, "resumed: " + ("escalated to critical" if escalated else "flow rose")))
             if sig.score >= self.release_threshold:
                 self._hi += 1
                 critical = sig.score >= 0.95
                 if critical:
                     self.stage = "full"
-                if self._hi >= self.persist and (critical or (not self.gave_up and self._eval is None
-                                                              and self._wait == 0 and not judged)):
+                if (self._hi >= self.persist and not self.gave_up and self._eval is None
+                        and self._wait == 0 and not judged):
                     frac = self.cut_critical if critical else self.cut
                     self.budget = max(self.min_budget, int(min(self.budget, resident) * (1 - frac)))
                     self._armed = sum(self._recent) / len(self._recent)
+                    self._armed_window = self.observe_critical if critical else self.observe
                     self._hi = 0
                     self.events.append((sig.t, f"cut to {self.budget} ({self.stage})"))
             else:

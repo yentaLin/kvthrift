@@ -5,6 +5,13 @@ least the recorded tool duration after the preceding step in the same session.
 The background load follows a common wall-clock schedule. B treats upward
 pressure events once per episode; C uses its WildChat fit without end notices.
 Both arms enforce the same cumulative per-cell write ceiling before file I/O.
+
+Since 2026-11-23 (after the 8B pilot) B and C share a release mechanism by default:
+compression and SSD writes run on a background worker (kv.async_io), and one maintenance
+pass may hold the main thread for at most --max-pass-ms; what is left is released by the
+next pass.  C also protects conversations used in the last --protect-s seconds, and its
+controller judges critical cuts like any other (FeedbackController).  --sync-io restores the
+earlier mechanism (everything on the main thread, no cap) for comparison with that pilot.
 """
 
 import argparse
@@ -32,6 +39,7 @@ FIELDS = (
     "maintain_started_s", "policy_ms", "candidate_ms", "kv_mib", "kv_budget_mib", "kv_written_total_mib",
     "footprint_mib", "footprint_before_mib", "pressure_level", "available_pct", "swap_mib", "swapout_mib_s",
     "compressed_mib", "victim_p99_us", "victim_pageins",
+    "pending_wait_ms", "deferred", "protected_mib", "pending_write_mib",
 )
 
 
@@ -171,6 +179,9 @@ def run(args):
                (args.poll_s, args.pressure_start, args.pressure_end, args.settle_s, args.max_write_gb)):
         raise ValueError("Timing arguments must be finite")
     write_limit = int(args.max_write_gb * 1e9)
+    if (not math.isfinite(args.max_pass_ms) or args.max_pass_ms <= 0 or args.write_mibps < 0
+            or args.protect_s < 0):
+        raise ValueError("Require a positive pass cap and nonnegative write cap and protection")
     if min(args.round, args.budget_mib, write_limit, args.poll_s) <= 0:
         raise ValueError("Round, budget, write allowance and poll interval must be positive")
     if (not 0 <= args.pressure_start < args.pressure_end
@@ -207,7 +218,10 @@ def run(args):
             "pressure_start": args.pressure_start, "pressure_end": args.pressure_end, "poll_s": args.poll_s,
             "initial_budget_mib": args.budget_mib, "max_write_bytes": write_limit,
             "max_swapout_mib": args.max_swapout_mib,
-            "starting_swap": osmem.swap_used(default=None), "run_started_s": time.monotonic()}
+            "starting_swap": osmem.swap_used(default=None), "run_started_s": time.monotonic(),
+            "async_io": not args.sync_io, "max_pass_ms": None if args.sync_io else args.max_pass_ms,
+            "write_mibps": args.write_mibps or None,
+            "protect_s": args.protect_s if args.policy == "mlx-kvthrift" else None}
     args.out.mkdir(parents=True, exist_ok=False)
     dump(args.out / "meta.json", meta)
     victim = holder = None
@@ -223,6 +237,9 @@ def run(args):
             engine = MzEngine(model, store_dir=store, profile=profile, auto_profile=False,
                               manage_weights=False, compression="q8", **kwargs)
             engine.kv.write_limit_bytes = write_limit
+            engine.kv.async_io = not args.sync_io
+            engine.kv.write_bps_limit = args.write_mibps * MiB if args.write_mibps else None
+            max_pass_s = None if args.sync_io else args.max_pass_ms / 1e3
             revision = Path(engine.model_path).name
             if trace.get("revision", revision) != revision:
                 raise ValueError("Cached model revision does not match the recorded trace")
@@ -244,7 +261,7 @@ def run(args):
             budget = args.budget_mib * MiB
             candidate_ms = 0.0
             if args.policy == "mlx-mzcache":
-                engine.policy = MzFixedStepPolicy(monitor=decision_monitor, store_fmt="q8")
+                engine.policy = MzFixedStepPolicy(monitor=decision_monitor, store_fmt="q8", max_pass_s=max_pass_s)
             elif args.policy == "mlx-kvthrift":
                 gaps = (json.loads(args.wildchat_gaps.read_text(encoding="utf-8"))
                         if args.wildchat_gaps else wildchat_gaps())
@@ -257,7 +274,8 @@ def run(args):
                                              controller=FeedbackController(budget),
                                              survival=fitted_survival(fit),
                                              write_budget=WriteBudget(bytes_per_day=write_limit, **kwargs),
-                                             use_q8=True, store_fmt="q8", **kwargs)
+                                             use_q8=True, store_fmt="q8", protect_s=args.protect_s or None,
+                                             max_pass_s=max_pass_s, **kwargs)
                 candidates = engine.policy.candidates
 
                 def timed_candidates(*call_args, **call_kwargs):
@@ -312,6 +330,8 @@ def run(args):
                     released_mib=(stats.freed_bytes if stats else 0) / MiB,
                     release_shortfall_mib=max(0, last_log.get("need", 0) - last_log.get("freed", 0)) / MiB,
                     dropped_cols=stats.dropped_cols if stats else 0,
+                    deferred=last_log.get("deferred", 0), protected_mib=last_log.get("protected", 0) / MiB,
+                    pending_write_mib=engine.kv.pending_write_bytes / MiB,
                     kv_mib=engine.kv.resident_bytes() / MiB, kv_budget_mib=current_budget / MiB,
                     kv_written_total_mib=engine.kv.written_bytes / MiB,
                     footprint_mib=None if after is None else after / MiB,
@@ -347,6 +367,7 @@ def run(args):
                     ttft_ms=result.ttft_s * 1e3, request_ms=(finished - started) * 1e3,
                     recomputed_tokens=resume.recomputed_tokens, restored_cells=resume.restored_cells,
                     decompressed_cells=resume.decompressed_cells, read_mib=resume.read_bytes / MiB,
+                    pending_wait_ms=resume.extra.get("pending_wait_s", 0) * 1e3,
                     dropped_return=int(returning and resume.recomputed_tokens > 0))
                 maintain()
             wait_until(max(args.pressure_end, time.monotonic() - origin) + args.settle_s)
@@ -391,6 +412,13 @@ def main():
     replay.add_argument("--budget-mib", type=int, default=4096)
     replay.add_argument("--max-write-gb", type=float, default=5)
     replay.add_argument("--wildchat-gaps", type=Path, help="Existing WildChat gap-fit JSON for C")
+    replay.add_argument("--sync-io", action="store_true",
+                        help="Compress and write on the main thread without a time cap (the 11-23 pilot)")
+    replay.add_argument("--max-pass-ms", type=float, default=50,
+                        help="Main-thread time cap of one maintenance pass (B and C)")
+    replay.add_argument("--write-mibps", type=float, default=0, help="Background write rate cap, 0 = none")
+    replay.add_argument("--protect-s", type=float, default=10,
+                        help="C: protect conversations used in the last N seconds, 0 = off")
     replay.add_argument("--victim-mib", type=int, default=512)
     replay.add_argument("--poll-s", type=float, default=1)
     replay.add_argument("--settle-s", type=float, default=3)

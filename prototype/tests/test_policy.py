@@ -96,14 +96,33 @@ def test_feedback_controller():
     assert budgets[-1] == budgets[-30] > 1 * GiB, "stopped cutting long before reaching zero"
     assert len(set(budgets)) == 3, "exactly two cuts were tried"
 
-    # d. it resumes if the flow gets clearly worse, and resets when pressure clears
+    # d. it resumes when the pressure escalates to critical, and resets when pressure clears
     b_before = c.budget
     for _ in range(4):
         b = c.step(sig(1.0, 1.0), res); c.released(max(0, res - b), res); res = min(res, b)
-    assert c.budget < b_before, "critical pressure cuts even after giving up"
+    assert c.budget < b_before, "escalation to critical tries again after giving up"
     for _ in range(3):
         c.step(sig(0.1, 0.0), res); c.released(0)
     assert not c.gave_up and c.stage == "reversible"
+    # e. critical from the start that our releases do not relieve: judged like any other cut
+    c, res, budgets = mk(), 3 * GiB, []
+    for _ in range(60):
+        b = c.step(sig(1.0, 1.0), res)
+        c.released(max(0, res - b), res); res = min(res, b)
+        budgets.append(b)
+    assert c.gave_up and c.n_ineffective == 2 and not c.confirmed
+    assert budgets[-1] == budgets[-30] >= int(3 * GiB * 0.25), "critical stops after two useless cuts"
+
+    # f. critical that our releases do relieve: keeps cutting, and confirms it
+    c, res = mk(), 3 * GiB
+    flow = 1.0
+    for _ in range(12):
+        b = c.step(sig(1.0, flow), res)
+        if b < res:
+            c.released(res - b, res); res, flow = b, flow * 0.5
+        else:
+            c.released(0)
+    assert c.confirmed and c.n_effective >= 2 and res < int(3 * GiB * 0.25)
     print("feedback controller ok:", [e[1] for e in mk().events] or "stable / effective / gives up / resumes")
 
 

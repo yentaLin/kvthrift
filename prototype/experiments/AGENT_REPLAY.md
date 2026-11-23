@@ -60,6 +60,12 @@ MLX 先導的三組是 `mlx-resident`、`mlx-mzcache`、`mlx-kvthrift`。先用 
 
 三組同樣暖機、固定權重常駐，並強制重播紀錄的輸出 tokens，忽略 EOS。B 於同一段壓力內，首次進入 warning 時釋放 15%，首次到 critical 時釋放 25%。回到 normal 才可重新觸發。B、C 有共同的累計 KV 檔案寫入上限（`--max-write-gb`，預設 5 GB），每個 cell 寫入前先檢查。
 
+2026-11-23 先導之後的三項修改（`--sync-io` 可回到先導時的作法，方便對照）：
+
+1. **C 在 critical 時也檢查效果。** `FeedbackController` 在 critical 時改為觀察 1 次取樣就判斷（warning 是 3 次），無效時同樣等待，連續 3 次無效就停手。之後只有壓力從 critical 以下升到 critical，或壓縮與 swap 速度明顯升高時，才會再試。
+2. **C 保護最近用過的對話。** `--protect-s`（預設 10 秒）內用過的對話不算進閒置 KV 預算，也不會被釋放。只有這段壓力中已有一次釋放被判定有效，才可以釋放它們。
+3. **壓縮與寫入移到背景。** B、C 共用：主執行緒只把 cell 從 MLX 複製成 numpy，壓縮與寫 SSD 交給背景執行緒（utility QoS）。每次維護佔用主執行緒最多 `--max-pass-ms`（預設 50 ms），做不完的留到下一次；B 一次事件該釋放的量不變，只是分到後面幾次維護完成。回訪時先等該對話尚未完成的背景工作，等待時間記在 `pending_wait_ms`。`--write-mibps` 可限制背景寫入速度，預設不限制。
+
 重播依 trace 順序串行送出。回訪最早可送出時間是「原定時間」與「同 session 上一步完成時間加工具等待」的較晚者。`lateness_ms` 從這個最早可送出時間起算。`session_gap_ms` 從上一個請求實際完成時起算，包含暖機後的第一次回訪。各組外部壓力仍依共同的時鐘時程。
 
 C 使用 WildChat 對話空檔擬合存活機率，且不接收完成通知。WildChat 的對話間隔與 agent 工具等待可能分布不同，此處未驗證 agent 預測校準。報告保存擬合來源與 SHA-256。以相同實驗參數依序執行 A0、B、C，其中 C 可額外指定 `--wildchat-gaps`。allocator 在外部程序中逐步配置，遇到嚴重壓力或 swap-out 上限將結束該輪。每個正式配對輪開始前重開機。組別順序以輪次輪替，第 1 輪 A0→B→C，第 2 輪 B→C→A0，第 3 輪 C→A0→B。

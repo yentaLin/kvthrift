@@ -116,6 +116,8 @@ def summarize(meta, rows, requests):
         "median_dispatch_lateness_ms": median(lateness),
         "max_dispatch_lateness_ms": max(lateness),
         "median_observed_session_gap_ms": median(gaps) if gaps else None,
+        "total_pending_wait_ms": sum(number(row, "pending_wait_ms") or 0 for row in requests.values()),
+        "deferred_passes": sum(int(number(row, "deferred") or 0) for row in maintaining),
         "total_maintenance_ms_including_io": sum(float(row["policy_ms"]) for row in maintaining),
         "total_candidate_and_sort_ms": sum(float(row["candidate_ms"]) for row in maintaining if row["candidate_ms"])
         if any(row["candidate_ms"] for row in maintaining) else None,
@@ -172,7 +174,7 @@ def main():
     checks = {}
     keys = ("model", "revision", "engine", "trace_sha256", "scripted", "scripted_level", "hold_mib", "victim_mib",
             "pressure_start", "pressure_end", "poll_s", "initial_budget_mib", "max_write_bytes", "max_write_mib",
-            "max_swapout_mib", "start_kv_bytes", "boot")
+            "max_swapout_mib", "start_kv_bytes", "boot", "async_io", "max_pass_ms", "write_mibps")
     for round_id, grouped in sorted(groups.items()):
         if set(grouped) != set(ARMS):
             raise ValueError(f"Round {round_id} needs all three MLX policies")

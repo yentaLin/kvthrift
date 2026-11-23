@@ -3,7 +3,9 @@
 mzCache pins ALLOC / DECOMP / READ / FREE workers to specific Snapdragon cores with
 sched_setaffinity.  macOS has no thread affinity, so each pool gets a QoS class instead:
 restore work (READ, DECOMP) runs at USER_INITIATED (P-cores), cleanup (FREE) at BACKGROUND
-(E-cores).  There is no ALLOC pool: MLX allocations happen on the main thread only
+(E-cores), background release work (WRITE: 8-bit compression and SSD writes, used when
+KVStateManager.async_io is on) at UTILITY, below the restore path and above BACKGROUND, whose
+disk I/O macOS throttles hard.  There is no ALLOC pool: MLX allocations happen on the main thread only
 (workers never touch MLX; they hand back numpy buffers).
 """
 
@@ -23,12 +25,14 @@ class CoreType(Enum):
     READ = "read"
     DECOMP = "decomp"
     FREE = "free"
+    WRITE = "write"
 
 
 DEFAULT_CORE_CONFIGS = {  # pool -> (threads, QoS); mzCache: default_core_configs(soc)
     CoreType.READ: (2, "user_initiated"),
     CoreType.DECOMP: (2, "user_initiated"),
     CoreType.FREE: (1, "background"),
+    CoreType.WRITE: (1, "utility"),
 }
 
 

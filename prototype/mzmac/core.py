@@ -70,11 +70,15 @@ class MzCore:
             stats.freed_bytes += freed
             stats.dropped_cols += 1 if freed or col.dropped else 0
             return stats
-        freed, written, kind = (self.kv.compress_chunk if op == "compress" else self.kv.store_chunk)(col, layer)
-        stats.freed_bytes += freed
-        stats.written_bytes += written
-        if kind:
-            setattr(stats, kind, getattr(stats, kind) + 1)
+        if op == "store_q8":           # compress, then write the 8-bit file (one job with kv.async_io)
+            results = self.kv.store_q8_chunk(col, layer)
+        else:
+            results = [(self.kv.compress_chunk if op == "compress" else self.kv.store_chunk)(col, layer)]
+        for freed, written, kind in results:
+            stats.freed_bytes += freed
+            stats.written_bytes += written
+            if kind:
+                setattr(stats, kind, getattr(stats, kind) + 1)
         return stats
 
     def derive_swapout_plan(self, ctx):
@@ -112,9 +116,11 @@ class MzCore:
             acts += [("compress", cols[k], i) for k in range(bound[i] - 1, -1, -1)]
         return acts, balance
 
-    def swapout(self, ctx, target_ratio: float, include_weights: bool = True, *, store_fmt: str = "f16"):
+    def swapout(self, ctx, target_ratio: float, include_weights: bool = True, *, store_fmt: str = "f16",
+                deadline: float = None):
         """Release this context (and, if weights are managed, the model) until
-        resident / full <= target_ratio.  Returns (ratio reached, SwapStats)."""
+        resident / full <= target_ratio.  Returns (ratio reached, SwapStats).
+        deadline: time.perf_counter() value after which no further cell is started."""
         kv = self.kv
         w = self.weights if (include_weights and self.weights is not None and self.weights.supported) else None
         stats = SwapStats()
@@ -126,12 +132,12 @@ class MzCore:
         start = kv.resident_bytes(ctx) + w_loaded
 
         def ratio():
+            if deadline is not None and stats.freed_bytes > 0 and time.perf_counter() >= deadline:
+                return -1.0            # out of time: every "until ratio <= target" loop stops
             return (start - stats.freed_bytes) / full
 
         def apply(op, col, layer):
-            if op == "store" and store_fmt == "q8":
-                self.apply("compress", col, layer, stats)
-            self.apply(op, col, layer, stats)
+            self.apply("store_q8" if op == "store" and store_fmt == "q8" else op, col, layer, stats)
 
         acts, balance = self.ladder(ctx)
         acts = [a for a in acts if a[1].entries[a[2]].state == KVState.RAW]
@@ -167,7 +173,7 @@ class MzCore:
                 if ratio() <= target_ratio:
                     break
         mx.clear_cache()               # hand the freed buffers back to macOS
-        return ratio(), stats
+        return (start - stats.freed_bytes) / full, stats
 
     # ================================ swap-in ===========================================
 
@@ -229,6 +235,11 @@ class MzCore:
         tokens = ctx.tokens + list(new_tokens)
         total, kv_before = len(tokens), ctx.kv_len
         assert total > kv_before, "nothing to prefill"
+
+        # --- background release jobs of this context must finish before its restore is planned
+        waited = kv.wait_columns(ctx.columns)
+        st.stall_s += waited
+        st.extra["pending_wait_s"] = waited
 
         # --- history for the return prediction (reuse count R, returns after eviction E)
         if kv_before > 0:
