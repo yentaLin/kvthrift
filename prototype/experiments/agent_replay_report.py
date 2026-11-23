@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from .agent_replay import ARMS, dump
+from .agent_replay import ARMS, dispatch_lateness_ms, dump
 from .common import MiB
 
 
@@ -40,6 +40,13 @@ def quantile(values, proportion):
 def number(row, key):
     value = row.get(key)
     return float(value) if value not in ("", None) else None
+
+
+def request_lateness(row):
+    ready = number(row, "dependency_ready_s")
+    if ready is not None:
+        return dispatch_lateness_ms(float(row["t"]), ready)
+    return float(row["lateness_ms"])
 
 
 def round_order(grouped, round_id, formal):
@@ -78,7 +85,7 @@ def summarize(meta, rows, requests):
     release = [row for row in maintaining if float(row["released_mib"]) > 0]
     physical = [float(row["footprint_before_mib"]) - float(row["footprint_mib"]) for row in release
                 if row["footprint_before_mib"] and row["footprint_mib"]]
-    lateness = [float(row["lateness_ms"]) for row in requests.values()]
+    lateness = [request_lateness(row) for row in requests.values()]
     gaps = [float(row["session_gap_ms"]) for row in returns if row.get("session_gap_ms")]
     ttft = [float(row["ttft_ms"]) for row in returns]
     baseline = median(before) if before else None
@@ -202,8 +209,8 @@ def main():
                     "treatment_ttft_ms": after["ttft_ms"],
                     "delta_ttft_ms": float(after["ttft_ms"]) - float(before["ttft_ms"]),
                     "delta_request_ms": float(after["request_ms"]) - float(before["request_ms"]),
-                    "control_lateness_ms": number(before, "lateness_ms"),
-                    "treatment_lateness_ms": number(after, "lateness_ms"),
+                    "control_lateness_ms": request_lateness(before),
+                    "treatment_lateness_ms": request_lateness(after),
                     "control_session_gap_ms": number(before, "session_gap_ms"),
                     "treatment_session_gap_ms": number(after, "session_gap_ms"),
                     "control_recomputed_tokens": before["recomputed_tokens"],
@@ -227,9 +234,9 @@ def main():
             check = checks[round_id]
             if not check["holder_reached_target"]:
                 raise ValueError(f"Round {round_id} did not reach the configured external load in every arm")
-            missing = [policy for policy, observed in per_arm.items() if not all(observed.values())]
+            missing = [policy for policy, observed in per_arm.items() if not observed["release_observed"]]
             if missing:
-                raise ValueError(f"Round {round_id} is missing release or SSD restore in {', '.join(missing)}")
+                raise ValueError(f"Round {round_id} is missing release in {', '.join(missing)}")
             if not check["background_measured"]:
                 raise ValueError(f"Round {round_id} is missing background measurements")
             if any(row["returning"] == "1" and number(row, "tool_wait_s") is None

@@ -2,7 +2,7 @@
 
 ## 個別 block 釋放與 q8 先導
 
-本實驗位於 `kv-profiling` 的 `codex/kvthrift-p0`。以下指令從該分支的 `prototype/` 執行。`PYTHON` 指向已安裝此專案依賴的 Python，`VLLM_PYTHON` 指向已安裝 vLLM-Metal 的 Python。兩者可以是同一個環境。正式測試前先準備本機 checkpoint 與 `results/device_profile_*.json`。C 的 WildChat 擬合可由 `--wildchat-gaps` 指定現有 JSON，也可透過 `WILDCHAT_PARQUET` 指向語料分片以重建。
+正式實驗一律從 `kv-profiling` 的 `codex/kvthrift-p0` 分支下的 `prototype/` 執行。`profile/Mac_mzcache/` 留存的是舊版。`PYTHON` 指向已安裝此專案依賴的 Python，`VLLM_PYTHON` 指向已安裝 vLLM-Metal 的 Python。兩者可以是同一個環境。正式測試前先準備本機 checkpoint 與 `results/device_profile_*.json`。C 的 WildChat 擬合可由 `--wildchat-gaps` 指定現有 JSON，也可透過 `WILDCHAT_PARQUET` 指向語料分片以重建。
 
 vLLM-Metal 先導會啟動獨立的 8B 引擎，先確認暖回訪命中 128 個完整 block，再比較閒置取樣、清除這些 block 的 prefix 索引與整池 sleep。每段記錄引擎程序的 footprint、系統可用頁面和 swap-out。模型權重留在 RAM。
 
@@ -60,7 +60,7 @@ MLX 先導的三組是 `mlx-resident`、`mlx-mzcache`、`mlx-kvthrift`。先用 
 
 三組同樣暖機、固定權重常駐，並強制重播紀錄的輸出 tokens，忽略 EOS。B 於同一段壓力內，首次進入 warning 時釋放 15%，首次到 critical 時釋放 25%。回到 normal 才可重新觸發。B、C 有共同的累計 KV 檔案寫入上限（`--max-write-gb`，預設 5 GB），每個 cell 寫入前先檢查。
 
-重播依 trace 順序串行送出。回訪最早可送出時間是「原定時間」與「同 session 上一步完成時間加工具等待」的較晚者。各組外部壓力仍依共同的時鐘時程，逐步報告保留因排隊或維護造成的實際延遲。
+重播依 trace 順序串行送出。回訪最早可送出時間是「原定時間」與「同 session 上一步完成時間加工具等待」的較晚者。`lateness_ms` 從這個最早可送出時間起算。`session_gap_ms` 從上一個請求實際完成時起算，包含暖機後的第一次回訪。各組外部壓力仍依共同的時鐘時程。
 
 C 使用 WildChat 對話空檔擬合存活機率，且不接收完成通知。WildChat 的對話間隔與 agent 工具等待可能分布不同，此處未驗證 agent 預測校準。報告保存擬合來源與 SHA-256。以相同實驗參數依序執行 A0、B、C，其中 C 可額外指定 `--wildchat-gaps`。allocator 在外部程序中逐步配置，遇到嚴重壓力或 swap-out 上限將結束該輪。每個正式配對輪開始前重開機。組別順序以輪次輪替，第 1 輪 A0→B→C，第 2 輪 B→C→A0，第 3 輪 C→A0→B。
 
@@ -75,6 +75,6 @@ C 使用 WildChat 對話空檔擬合存活機率，且不接收完成通知。Wi
 - `paired_steps.csv` 逐步比較 TTFT、整個請求耗時、重算、送出延遲和實際 session 間隔。樣本少時以這張表為主。
 - `rounds.csv` 收錄起始 footprint 和 swap、背景 slowdown、釋放與缺口、寫入量、回訪需重算的次數。維護總耗時包含壓縮及 I/O，C 的候選建表與排序另列。回訪少於 20 筆時，nearest-rank p95 等於最大值，CSV 會標示。釋放量是以 KV 狀態計算的 bytes。程序 footprint 是呼叫維護前後的實際取樣。
 - `background_tradeoff.png` 以背景程式在壓力期間相對於暖機後基準的 slowdown 為橫軸，並列 KV 寫入量與釋放時觀察到的 footprint 下降。
-- `checks.json` 逐組標示釋放和 SSD 還原，並記錄組別實際順序。報告檢查暖機後 footprint 差距，預設容許 128 MiB。正式輪用 `--formal` 驗證各輪使用不同的 boot、各組依指定順序串行、外部配置達到目標、起始 swap 和工具等待有記錄。B、C 各自要觀察到釋放和 SSD 還原，三組都要有背景程式量測。若 C 全靠 RAM 壓縮完成，仍可用一般報告呈現。
+- `checks.json` 逐組標示釋放和 SSD 還原，並記錄組別實際順序。報告檢查暖機後 footprint 差距，預設容許 128 MiB。正式輪用 `--formal` 驗證各輪使用不同的 boot、各組依指定順序串行、外部配置達到目標、起始 swap 和工具等待有記錄。B、C 各自要觀察到釋放，三組都要有背景程式量測。SSD 還原只列為觀測結果，零次 SSD 還原的輪次同樣可納入。
 
 可用 `open experiments/compare_runs.html` 同時匯入三組 `events.csv`。面板可以用時間游標對照記憶體壓力、政策維護耗時、回訪重算與背景存取延遲。

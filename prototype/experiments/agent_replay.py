@@ -78,6 +78,10 @@ def ready_time(step, session_finished):
     return max(step["t"], previous + wait) if previous is not None and wait is not None else step["t"]
 
 
+def dispatch_lateness_ms(start_s, dependency_ready_s):
+    return max(0, (start_s - dependency_ready_s) * 1e3)
+
+
 def dump(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -227,11 +231,12 @@ def run(args):
             if any(token >= vocab_size for step in trace["steps"]
                    for key in ("prompt_token_ids", "output_token_ids") for token in step[key]):
                 raise ValueError("Trace contains token IDs outside the model vocabulary")
-            seen = set()
+            warmup_finished = {}
             warm_count = trace["warmup_steps"]
             for step in trace["steps"][:warm_count]:
-                infer(engine, step, step["session"] in seen)
-                seen.add(step["session"])
+                session = step["session"]
+                infer(engine, step, session in warmup_finished)
+                warmup_finished[session] = time.monotonic()
             engine.core.clear_cache()
             meta["start_kv_bytes"] = engine.kv.resident_bytes()
             meta["start_footprint"] = osmem.proc_rusage().get("phys_footprint")
@@ -321,7 +326,7 @@ def run(args):
                     maintain()
 
             wait_until(0)
-            session_finished = dict.fromkeys(seen, 0.0)
+            session_finished = {session: finished - origin for session, finished in warmup_finished.items()}
             for step in trace["steps"][warm_count:]:
                 session = step["session"]
                 ready = ready_time(step, session_finished)
@@ -335,7 +340,7 @@ def run(args):
                 resume = result.swapin
                 t = started - origin
                 log(t, "request", step_id=step["step_id"], session=step["session"], scheduled_s=step["t"],
-                    lateness_ms=max(0, (t - step["t"]) * 1e3), tool_wait_s=step.get("tool_wait_s"),
+                    lateness_ms=dispatch_lateness_ms(t, ready), tool_wait_s=step.get("tool_wait_s"),
                     dependency_ready_s=ready, session_gap_ms=(t - previous) * 1e3 if returning else None,
                     returning=int(returning),
                     input_tokens=len(step["prompt_token_ids"]), output_tokens=len(result.tokens),
