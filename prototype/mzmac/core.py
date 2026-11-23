@@ -45,6 +45,7 @@ class MzCore:
         self.profile, self.compression, self.prefill_step = profile, compression, prefill_step
         self.layers = model.model.layers
         self.n_layers = len(self.layers)
+        self.trace_layers = False      # diagnostics: per-layer timings in SwapinStats.extra["layers"]
 
     @staticmethod
     def clear_cache():
@@ -305,7 +306,11 @@ class MzCore:
                 mask = create_attention_mask(h, caches[i])
                 h = layer(h, mask, cache=caches[i])
                 mx.eval(h, caches[i].keys, caches[i].values)
-                st.compute_s += time.perf_counter() - t2
+                t3 = time.perf_counter()
+                st.compute_s += t3 - t2
+                if self.trace_layers:      # restore jobs of later layers still running during this compute
+                    st.extra.setdefault("layers", []).append(
+                        (s, i, t2 - t_start, t3 - t2, sum(x.remaining for x in sync[i + 1:])))
         logits = self.head(h[:, -1:, :])[:, -1, :]
         mx.eval(logits)
 

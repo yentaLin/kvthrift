@@ -17,6 +17,12 @@ release of the same KV writes nothing), so the KV of each N is written about onc
 measurement the 16-token follow-up is trimmed off again.  The 'dropped' repetitions run after the
 others for each N, because a drop deletes the SSD copy.  (Before 2026-11-21 the script prefilled
 and wrote the context afresh for every measurement; on 8B that would write about 4x the 5 GB cap.)
+
+After each weight-unload measurement, two more follow-ups run with nothing released and are
+recorded as after_reload_1 / after_reload_2.  On 8B (2026-11-21) the first turn after a weight
+reload was up to 2.8x slower in its compute, whatever its mode; before 2026-11-22 that turn was
+the next randomly ordered mode, which made overlapped restore at N=4096 look 60% slower than
+non-overlapped restore (experiments/diag_overlap.py, results/diag_overlap_8b.csv).
 """
 
 import argparse
@@ -32,6 +38,7 @@ from mzmac.weights import WeightManager
 from .common import MiB, env_note, shared_profile, write_csv
 
 MODES = ["resident", "stored", "stored_noovl", "dropped", "stored+weights", "stored+weights_noovl"]
+AFTER = ["after_reload_1", "after_reload_2"]   # resident follow-ups right after a weight reload
 
 
 def main():
@@ -55,6 +62,18 @@ def main():
     eng.generate("warm", [rng.randrange(1000, vocab - 1000) for _ in range(600)], max_tokens=1, stop=False)
     eng.close_context("warm")
     rows = []
+
+    def measure(n, mode, rep):
+        r = eng.generate("c", follow, max_tokens=1, stop=False)
+        s = r.swapin
+        if rep:
+            rows.append({"model": a.model, "n": n, "mode": mode, "rep": rep, "ttft_ms": r.ttft_s * 1e3,
+                         "stall_ms": s.stall_s * 1e3, "assemble_ms": s.assemble_s * 1e3,
+                         "compute_ms": s.compute_s * 1e3, "read_mib": s.read_bytes / MiB,
+                         "recomputed_tokens": s.recomputed_tokens, "reloaded_layers": s.reloaded_layers,
+                         "kv_written_total_mib": kv.written_bytes / MiB, **note})
+        kv.truncate(eng.kv.contexts["c"], n)  # trim the follow-up; the n-token columns and their SSD copies stay
+
     others = [m for m in MODES if m != "dropped"]
     try:
         for n in a.n:
@@ -76,19 +95,15 @@ def main():
                 if kv.written_bytes > cap:
                     raise SystemExit(f"KV writes reached {kv.written_bytes / 1e9:.2f} GB > --max-write-gb {a.max_write_gb}")
                 mx.clear_cache()
-                r = eng.generate("c", follow, max_tokens=1, stop=False)
-                s = r.swapin
-                if rep:
-                    rows.append({"model": a.model, "n": n, "mode": mode, "rep": rep, "ttft_ms": r.ttft_s * 1e3,
-                                 "stall_ms": s.stall_s * 1e3, "assemble_ms": s.assemble_s * 1e3,
-                                 "compute_ms": s.compute_s * 1e3, "read_mib": s.read_bytes / MiB,
-                                 "recomputed_tokens": s.recomputed_tokens, "reloaded_layers": s.reloaded_layers,
-                                 "kv_written_total_mib": kv.written_bytes / MiB, **note})
+                measure(n, mode, rep)
                 core.weights = eng.weights = None
                 eng.overlap = True
-                kv.truncate(ctx, n)                   # trim the follow-up; the n-token columns and their SSD copies stay
+                if "weights" in mode:                 # the turns after a reload, kept apart from the other modes
+                    for m in AFTER:
+                        mx.clear_cache()
+                        measure(n, m, rep)
             eng.close_context("c")
-            last = {m: sorted(x["ttft_ms"] for x in rows if x["n"] == n and x["mode"] == m)[a.reps // 2] for m in MODES}
+            last = {m: sorted(x["ttft_ms"] for x in rows if x["n"] == n and x["mode"] == m)[a.reps // 2] for m in MODES + AFTER}
             print(f"N={n}: median TTFT ms " + "  ".join(f"{m}={v:.0f}" for m, v in last.items())
                   + f"  (KV written so far {kv.written_bytes / 2**30:.2f} GiB)", flush=True)
     finally:
