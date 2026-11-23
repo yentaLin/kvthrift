@@ -12,6 +12,14 @@ state, then time the first token of a 16-token follow-up.
 
     python -m experiments.exp1_restore [--model REPO] [--n 512 1024 2048 4096] [--reps 5] [--max-write-gb 5]
 
+With `--q8`, weights stay resident and `--q8-modes` selects resident, FP16 SSD,
+RAM q8, SSD q8, or the mzCache split with FP16 or q8 SSD. Each mode starts
+from an independently prefilled copy of the same prompt. Sample 1 includes a
+new backup where needed, later samples reuse it. The CSV tracks release time,
+actual RAM/SSD cells and payload bytes, and checks that restore did not
+recompute or reload weights. The cumulative KV payload ceiling is checked
+before writing each cell.
+
 Each context is prefilled once per N and its SSD copy is kept between measurements (a second
 release of the same KV writes nothing), so the KV of each N is written about once.  After every
 measurement the 16-token follow-up is trimmed off again.  The 'dropped' repetitions run after the
@@ -26,19 +34,104 @@ non-overlapped restore (experiments/diag_overlap.py, results/diag_overlap_8b.csv
 """
 
 import argparse
+import math
 import random
 import shutil
 import tempfile
+import time
 
 import mlx.core as mx
 
 from mzmac import MzEngine
+from mzmac.types import KVState, SwapStats, TOKENS_PER_CHUNK
 from mzmac.weights import WeightManager
 
 from .common import MiB, env_note, shared_profile, write_csv
 
 MODES = ["resident", "stored", "stored_noovl", "dropped", "stored+weights", "stored+weights_noovl"]
 AFTER = ["after_reload_1", "after_reload_2"]   # resident follow-ups right after a weight reload
+Q8_MODES = ("resident", "stored", "ram_q8", "stored_q8", "hybrid_f16", "hybrid_q8")
+
+
+def q8_release(engine, ctx, mode):
+    """Apply the complete first-stage ladder, keeping its compressed RAM split."""
+    stats = SwapStats()
+    if mode == "resident":
+        return stats
+    core = engine.core
+    if mode.startswith("hybrid"):
+        actions, _ = core.ladder(ctx)
+    else:
+        op = "compress" if mode == "ram_q8" else "store"
+        actions = [(op, col, layer) for layer in reversed(range(core.n_layers))
+                   for col in reversed(ctx.columns)]
+    for op, col, layer in actions:
+        if op == "store" and mode.endswith("_q8"):
+            core.apply("compress", col, layer, stats)
+        core.apply(op, col, layer, stats)
+    core.clear_cache()
+    return stats
+
+
+def compare_q8(a):
+    rows = []
+    note = env_note()
+    print("machine state:", note, flush=True)
+    with tempfile.TemporaryDirectory(prefix="mzmac_exp1_q8_") as directory:
+        eng = MzEngine(a.model, store_dir=directory, prefill_step=512,
+                       profile=shared_profile(a.model), compression="q8")
+        kv = eng.kv
+        kv.write_limit_bytes = int(a.max_write_gb * 1e9)
+        rng = random.Random(0)
+        vocab = eng.model.args.vocab_size
+        follow = rng.choices(range(1000, vocab - 1000), k=16)
+        try:
+            eng.generate("warm", rng.choices(range(1000, vocab - 1000), k=600), max_tokens=1, stop=False)
+            eng.close_context("warm")
+            for n in a.n:
+                tokens = rng.choices(range(1000, vocab - 1000), k=n)
+                for mode in rng.sample(a.q8_modes, len(a.q8_modes)):
+                    eng.generate("c", tokens, max_tokens=1, stop=False)
+                    ctx = kv.contexts["c"]
+                    for rep in range(a.reps):
+                        started = time.perf_counter()
+                        released = q8_release(eng, ctx, mode)
+                        release_ms = (time.perf_counter() - started) * 1e3
+                        entries = [(col, entry) for col in ctx.columns for entry in col.entries]
+                        ram_cells = sum(e.state == KVState.COMPRESSED for _, e in entries)
+                        stored = [(col, e) for col, e in entries if e.state == KVState.STORED]
+                        q8_cells = sum(e.backup == "q8" for _, e in stored)
+                        expected_read = sum(kv.q8_bytes(c.n) if e.backup == "q8" else kv.cell_bytes(c.n)
+                                            for c, e in stored)
+                        if mode.startswith("hybrid") and (not ram_cells or not stored):
+                            raise RuntimeError("The hybrid mode needs both RAM q8 and SSD cells. Increase --n.")
+                        if stored and q8_cells != (len(stored) if mode.endswith("_q8") else 0):
+                            raise RuntimeError(f"Unexpected SSD backup format for {mode}")
+                        if mode == "ram_q8" and ram_cells != len(entries):
+                            raise RuntimeError("Not all KV cells were compressed in RAM")
+                        if mode.startswith("stored") and len(stored) != len(entries):
+                            raise RuntimeError("Not all KV cells were moved to the SSD")
+                        result = eng.generate("c", follow, max_tokens=1, stop=False)
+                        stats = result.swapin
+                        if stats.recomputed_tokens or stats.reloaded_layers or stats.read_bytes != expected_read:
+                            raise RuntimeError(f"Unexpected restore accounting for {mode}")
+                        rows.append({
+                            "model": a.model, "n": n, "mode": mode, "rep": rep + 1,
+                            "fresh_ssd_copy": bool(released.written_bytes), "release_ms": release_ms,
+                            "freed_mib": released.freed_bytes / MiB, "written_mib": released.written_bytes / MiB,
+                            "ram_q8_cells": ram_cells, "ssd_q8_cells": q8_cells,
+                            "ssd_f16_cells": len(stored) - q8_cells, "read_mib": stats.read_bytes / MiB,
+                            "ttft_ms": result.ttft_s * 1e3, "stall_ms": stats.stall_s * 1e3,
+                            "assemble_ms": stats.assemble_s * 1e3, "compute_ms": stats.compute_s * 1e3,
+                            "recomputed_tokens": stats.recomputed_tokens, "reloaded_layers": stats.reloaded_layers,
+                            "first_token": result.tokens[0], **note,
+                        })
+                        kv.truncate(ctx, n)
+                    eng.close_context("c")
+        finally:
+            if rows:
+                write_csv(f"exp1_q8_{a.tag}.csv", rows)
+            eng.close()
 
 
 def main():
@@ -48,11 +141,20 @@ def main():
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--tag", default="1b")
     ap.add_argument("--max-write-gb", type=float, default=5.0)
+    ap.add_argument("--q8", action="store_true", help="Compare q8 restore paths with weights kept loaded")
+    ap.add_argument("--q8-modes", nargs="+", choices=Q8_MODES, default=list(Q8_MODES))
     a = ap.parse_args()
+    if (a.reps < 1 or not math.isfinite(a.max_write_gb) or int(a.max_write_gb * 1e9) < 1
+            or any(n < 1 or n % TOKENS_PER_CHUNK for n in a.n)):
+        ap.error("Require positive repetitions and allowance, and lengths divisible by the KV column size")
+    if a.q8:
+        compare_q8(a)
+        return
     cap = int(a.max_write_gb * 1e9)
     tmp = tempfile.mkdtemp(prefix="mzmac_exp1_")
     eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, verbose=True, profile=shared_profile(a.model))
     kv, core = eng.kv, eng.core
+    kv.write_limit_bytes = cap
     wm = WeightManager(eng.model, eng.model_path)
     note = env_note()
     print("machine state:", note)
@@ -77,8 +179,6 @@ def main():
     others = [m for m in MODES if m != "dropped"]
     try:
         for n in a.n:
-            if n % 256:
-                raise SystemExit(f"N={n} must be a multiple of 256 (the column size) so the follow-up can be trimmed off")
             toks = [rng.randrange(1000, vocab - 1000) for _ in range(n)]
             eng.generate("c", toks, max_tokens=1, stop=False)
             ctx = kv.contexts["c"]
@@ -92,8 +192,6 @@ def main():
                         core.apply("drop", col)
                 elif mode != "resident":
                     core.swapout(ctx, 0.0)
-                if kv.written_bytes > cap:
-                    raise SystemExit(f"KV writes reached {kv.written_bytes / 1e9:.2f} GB > --max-write-gb {a.max_write_gb}")
                 mx.clear_cache()
                 measure(n, mode, rep)
                 core.weights = eng.weights = None

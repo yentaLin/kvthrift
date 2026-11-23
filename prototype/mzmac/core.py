@@ -112,7 +112,7 @@ class MzCore:
             acts += [("compress", cols[k], i) for k in range(bound[i] - 1, -1, -1)]
         return acts, balance
 
-    def swapout(self, ctx, target_ratio: float, include_weights: bool = True):
+    def swapout(self, ctx, target_ratio: float, include_weights: bool = True, *, store_fmt: str = "f16"):
         """Release this context (and, if weights are managed, the model) until
         resident / full <= target_ratio.  Returns (ratio reached, SwapStats)."""
         kv = self.kv
@@ -128,6 +128,11 @@ class MzCore:
         def ratio():
             return (start - stats.freed_bytes) / full
 
+        def apply(op, col, layer):
+            if op == "store" and store_fmt == "q8":
+                self.apply("compress", col, layer, stats)
+            self.apply(op, col, layer, stats)
+
         acts, balance = self.ladder(ctx)
         acts = [a for a in acts if a[1].entries[a[2]].state == KVState.RAW]
         n_bal = min(len(acts), balance * self.n_layers) if w else 0
@@ -137,12 +142,12 @@ class MzCore:
         for op, col, layer in phase1:
             if ratio() <= target_ratio:
                 break
-            self.apply(op, col, layer, stats)
+            apply(op, col, layer)
         # Phase 2: one weight layer at a time, each with its balance cells
         if w and ratio() > target_ratio:
             while w.cur_layer_idx_to_unload >= 0 and ratio() > target_ratio:
                 for op, col, layer in phase2[:balance]:
-                    self.apply(op, col, layer, stats)
+                    apply(op, col, layer)
                 phase2 = phase2[balance:]
                 freed = w.unload_layers(1)
                 stats.freed_bytes += freed
@@ -150,11 +155,13 @@ class MzCore:
             for op, col, layer in phase2:
                 if ratio() <= target_ratio:
                     break
-                self.apply(op, col, layer, stats)
+                apply(op, col, layer)
         # Phase 3: compressed cells to the SSD (mzCache: arena offload), rear layers first
         if ratio() > target_ratio:
             for i in range(self.n_layers - 1, -1, -1):
                 for col in reversed(ctx.columns):
+                    if ratio() <= target_ratio:
+                        break
                     if col.entries[i].state == KVState.COMPRESSED:
                         self.apply("store", col, i, stats)
                 if ratio() <= target_ratio:

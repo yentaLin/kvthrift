@@ -3,6 +3,7 @@ Same sources as kv-profiling/harness/vmstat.py."""
 
 import ctypes
 import os
+from typing import Optional
 
 _u32, _u64 = ctypes.c_uint32, ctypes.c_uint64
 _libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
@@ -59,9 +60,9 @@ class _XswUsage(ctypes.Structure):
                 ("pagesize", _u32), ("encrypted", ctypes.c_int)]
 
 
-def swap_used() -> int:
+def swap_used(*, default: Optional[int] = 0) -> Optional[int]:
     v = _sysctl("vm.swapusage", _XswUsage)
-    return v.used if v is not None else 0
+    return v.used if v is not None else default
 
 
 class _RusageInfoV2(ctypes.Structure):

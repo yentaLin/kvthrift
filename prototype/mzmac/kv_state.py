@@ -163,6 +163,7 @@ class KVStateManager:
         self.written_bytes = 0         # cumulative SSD bytes written (KV only)
         self.read_bytes = 0
         self.on_write = None           # callback(nbytes) -> the write budget
+        self.write_limit_bytes = None  # optional cumulative experiment ceiling
 
     # ---- geometry -------------------------------------------------------------------
 
@@ -348,6 +349,14 @@ class KVStateManager:
         """RAW -> STORED (FP16 file) or COMPRESSED -> STORED (q8 file).
         mzCache: mzcache_store_chunks and, for the q8 case, mzcache_offload_arenas."""
         e = col.entries[layer]
+        if self.write_limit_bytes is not None and not e.backup:
+            if e.state in (KVState.RAW, KVState.COMPRESSED):
+                size = self.cell_bytes(col.n) if e.state == KVState.RAW else self.q8_bytes(col.n)
+                if self.written_bytes + size > self.write_limit_bytes:
+                    raise RuntimeError(
+                        f"KV write would exceed --max-write-gb: "
+                        f"{self.written_bytes} + {size} > {self.write_limit_bytes} bytes"
+                    )
         written = 0
         if e.state == KVState.RAW:
             self.ensure_chunk_form(col, layer)
