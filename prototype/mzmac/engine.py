@@ -104,10 +104,14 @@ class MzEngine:
     # ---------------------------------------------------------------------------------
 
     def generate(self, ctx_id: str, new_tokens, max_tokens: int = 64, sampler=None,
-                 on_token=None, stop: bool = True) -> GenResult:
+                 on_token=None, stop: bool = True, *, forced_tokens=None,
+                 run_maintenance: bool = True) -> GenResult:
         """Append `new_tokens` to the conversation and generate.  For a new conversation the
         tokens are first matched against the shared-prefix trie."""
         now = self.clock()
+        if forced_tokens is not None:
+            if stop or len(forced_tokens) != max_tokens or not forced_tokens:
+                raise ValueError("Forced decoding needs stop=False and exactly max_tokens tokens")
         new_tokens = list(new_tokens)
         ctx = self.kv.contexts.get(ctx_id)
         is_new, hit = ctx is None, 0
@@ -131,6 +135,9 @@ class MzEngine:
             tok = self._sample(logits, sampler)
             ttft = time.perf_counter() - t0
             while True:
+                if forced_tokens is not None:
+                    # Sampling above materializes this step's logits even during replay.
+                    tok = forced_tokens[len(out)]
                 out.append(tok)
                 if on_token:
                     on_token(tok)
@@ -148,7 +155,8 @@ class MzEngine:
         total = time.perf_counter() - t0
         res = GenResult(out, self.tokenizer.decode([t for t in out if t not in self.stop_tokens]),
                         ttft, total, st, prompt_tokens=len(new_tokens) + hit, new_context=is_new)
-        res.maintain = self.maintain()
+        if run_maintenance:
+            res.maintain = self.maintain()
         return res
 
     def generate_from_prompt(self, ctx_id: str, full_tokens, **kw) -> GenResult:

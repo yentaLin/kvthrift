@@ -203,14 +203,17 @@ class ThriftPolicy:
 
 class MzFixedStepPolicy:
     """Baseline: mzCache's reaction to onTrimMemory, extended to several conversations in the
-    most direct way.  Each signal at warning level releases `step_warn` of the full KV size,
-    at critical level `step_critical`; nothing is ever dropped and nothing is admitted or
-    refused: every released cell is written (or compressed, with compression='q8')."""
+    most direct way. Translate sampled pressure into discrete events: at most one
+    warning and one escalation to critical per episode. Normal pressure rearms
+    the baseline. Each event releases its fraction of the full KV size."""
 
-    def __init__(self, monitor=None, step_warn: float = 0.15, step_critical: float = 0.25):
+    def __init__(self, monitor=None, step_warn: float = 0.15, step_critical: float = 0.25,
+                 *, store_fmt: str = "f16"):
         self.monitor = monitor or PressureMonitor()
         self.step_warn, self.step_critical = step_warn, step_critical
+        self.store_fmt = store_fmt
         self.last_signal = None
+        self.peak_level = 1
         self.log = []
 
     def attach(self, engine):
@@ -225,8 +228,11 @@ class MzFixedStepPolicy:
     def maintain(self, engine, now: float):
         sig = self.monitor.sample()
         self.last_signal = sig
-        if sig.level < 2:
+        if sig.level == 1:
+            self.peak_level = 1
+        if sig.level not in (2, 4) or sig.level <= self.peak_level:
             return None
+        self.peak_level = sig.level
         kv, core = engine.kv, engine.core
         full = kv.full_bytes()
         need = int(full * (self.step_critical if sig.level >= 4 else self.step_warn))
@@ -238,9 +244,11 @@ class MzFixedStepPolicy:
             if ctx_full == 0:
                 continue
             want = kv.resident_bytes(ctx) - (need - stats.freed_bytes)
-            _, s = core.swapout(ctx, max(0.0, want / ctx_full), include_weights=False)
+            _, s = core.swapout(ctx, max(0.0, want / ctx_full), include_weights=False,
+                                store_fmt=self.store_fmt)
             stats.add(s)
-        self.log.append({"t": now, "score": sig.score, "need": need, "freed": stats.freed_bytes,
+        self.log.append({"t": now, "score": sig.score, "pressure_level": sig.level,
+                         "need": need, "freed": stats.freed_bytes,
                          "written": stats.written_bytes, "stored": stats.stored,
                          "stored_clean": stats.stored_clean, "dropped_cols": 0,
                          "compressed": stats.compressed})

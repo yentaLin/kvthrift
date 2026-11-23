@@ -8,7 +8,9 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = os.path.join(ROOT, "results")
-WILDCHAT = os.path.join(ROOT, "..", "kv-profiling", "data", "wildchat", "data", "train-00000-of-00014.parquet")
+WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
+    ROOT, "..", "data", "wildchat", "data", "train-00000-of-00014.parquet"
+))
 MiB = 2**20
 
 

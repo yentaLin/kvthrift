@@ -1,0 +1,632 @@
+<div id="kv-policy-comparison" lang="zh-Hant">
+  <style>
+    #kv-policy-comparison {
+      --ink: var(--foreground, CanvasText);
+      --sub: var(--muted-foreground, GrayText);
+      --rule: var(--border, color-mix(in srgb, CanvasText 18%, transparent));
+      color: var(--ink);
+      display: grid;
+      gap: var(--font-size-base, 14px);
+    }
+    #kv-policy-comparison h1, #kv-policy-comparison p { margin: 0; }
+    #kv-policy-comparison .provenance { color: var(--sub); margin-top: .3em; }
+    #kv-policy-comparison .field { display: grid; gap: .3em; min-width: 0; }
+    #kv-policy-comparison .fields { display: flex; flex-wrap: wrap; align-items: end; gap: .7em 1.2em; }
+    #kv-policy-comparison .file-field { max-width: 100%; }
+    #kv-policy-comparison input[type=file] { max-width: 100%; }
+    #kv-policy-comparison .time { display: grid; gap: .25em; }
+    #kv-policy-comparison .time input { width: 100%; }
+    #kv-policy-comparison [hidden] { display: none; }
+    #kv-policy-comparison .key { display: flex; flex-wrap: wrap; gap: .45em 1.15em; align-items: center; }
+    #kv-policy-comparison .key span { display: inline-flex; align-items: center; gap: .4em; }
+    #kv-policy-comparison .plot { min-width: 0; }
+    #kv-policy-comparison .plot svg { display: block; width: 100%; }
+    #kv-policy-comparison .tick { fill: var(--sub); }
+    #kv-policy-comparison .grid { stroke: var(--rule); }
+    #kv-policy-comparison .cursor { stroke: var(--ink); opacity: .57; }
+    #kv-policy-comparison .threshold { stroke: var(--sub); stroke-dasharray: 4 4; }
+    #kv-policy-comparison .readings { display: grid; gap: .45em; }
+    #kv-policy-comparison .table { width: 100%; }
+    #kv-policy-comparison .table td, #kv-policy-comparison .table th { font-variant-numeric: tabular-nums; }
+    #kv-policy-comparison .standalone-table { border-collapse: collapse; }
+    #kv-policy-comparison .standalone-table :is(td,th) {
+      padding: .45em .55em; border-bottom: 1px solid var(--rule); text-align: start;
+    }
+    #kv-policy-comparison .standalone-table th { font-weight: 500; }
+    #kv-policy-comparison .note { color: var(--sub); }
+    #kv-policy-comparison .table-responsive { overflow-x: auto; }
+    #kv-policy-comparison .text-destructive { color: var(--destructive, #b42318); }
+  </style>
+
+  <header>
+    <h1>KV 策略比較</h1>
+    <p class="provenance text-small" data-part="source"></p>
+  </header>
+
+  <div class="fields">
+    <label class="form-label field file-field">匯入執行紀錄
+      <input class="form-control" data-part="files" type="file" accept=".csv,text/csv" multiple>
+    </label>
+    <label class="form-label field" data-part="source-field" hidden>資料集
+      <select class="form-select" data-part="dataset">
+        <option value="imported">匯入的紀錄</option>
+        <option value="demo">三組示意資料</option>
+      </select>
+    </label>
+    <label class="form-label field" data-part="scenario-field" hidden>重播設定
+      <select class="form-select" data-part="scenario"></select>
+    </label>
+    <label class="form-label field">輪次
+      <select class="form-select" data-part="round"></select>
+    </label>
+    <label class="form-label field">指標
+      <select class="form-select" data-part="metric"></select>
+    </label>
+  </div>
+
+  <p class="text-destructive" data-part="error" role="alert" hidden></p>
+  <div class="key text-small" data-part="legend" aria-label="策略圖例"></div>
+  <div class="plot" data-part="plot"></div>
+  <label class="time form-label" data-part="time-field">
+    <span data-part="time-label"></span>
+    <input class="form-range" data-part="time" type="range" min="0" step="any">
+  </label>
+
+  <div class="readings">
+    <p data-part="summary" class="note text-small" aria-live="polite"></p>
+    <div class="table-responsive">
+      <table class="table table-sm">
+        <thead><tr>
+          <th scope="col">策略</th>
+          <th scope="col" data-part="metric-heading"></th>
+          <th scope="col" data-part="kv-heading"></th>
+          <th scope="col" data-part="pressure-heading"></th>
+          <th scope="col">回訪 p95</th>
+        </tr></thead>
+        <tbody data-part="rows"></tbody>
+      </table>
+    </div>
+    <p class="note text-small" data-part="note"></p>
+  </div>
+
+  <script>
+  (() => {
+    const root = document.getElementById("kv-policy-comparison");
+    const part = name => root.querySelector('[data-part="' + name + '"]');
+    const fileInput = part("files");
+    const datasetSelect = part("dataset");
+    const scenarioSelect = part("scenario");
+    const roundSelect = part("round");
+    const metricSelect = part("metric");
+    const timeInput = part("time");
+    const plot = part("plot");
+    const svgNS = "http://www.w3.org/2000/svg";
+    const ALL = "";
+    const MIB = 2 ** 20;
+    const labels = {
+      vllm: "vLLM-Metal",
+      "vllm-mzcache": "vLLM-Metal＋mzCache",
+      "vllm-kvthrift": "vLLM-Metal＋KVThrift",
+      "mlx-resident": "A0・MLX 常駐",
+      "mlx-mzcache": "B・MLX＋mzCache",
+      "mlx-kvthrift": "C・MLX＋KVThrift",
+      "q8-all": "q8 全保存",
+      "hint-q8-all": "通知＋q8 全保存",
+      "hint-q8-value": "通知＋q8 價值准入",
+      "hint-q8-value-ranked": "通知＋q8 價值排序"
+    };
+    const colorFallbacks = ["#0072b2", "#d55e00", "#009e73", "#a55db0", "#b78b00", "#6c7882"];
+    const dashes = ["", "7 4", "2 4", "9 3 2 3", "12 4", "4 4"];
+    const color = i => "var(--viz-series-" + (i % 6 + 1) + ", " + colorFallbacks[i % 6] + ")";
+    const pressureName = level => ({1: "正常", 2: "偏高", 4: "嚴重"})[level] || "—";
+    const number = new Intl.NumberFormat("zh-TW", {maximumFractionDigits: 1});
+    const show = value => number.format(value);
+    const quantile = (values, percentile) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted.length ? sorted[Math.ceil(sorted.length * percentile) - 1] : null;
+    };
+
+    const metrics = {
+      kv: ["KV 預算使用率", "%", "峰值", values => Math.max(...values)],
+      pressure: ["系統記憶體壓力", "", "最高等級", values => Math.max(...values)],
+      available_pct: ["估計可用頁面", "%", "最低", values => Math.min(...values)],
+      swap_mib: ["系統 swap 用量", "MiB", "峰值", values => Math.max(...values)],
+      swapout_mib_s: ["系統 swap-out 速率", "MiB/s", "峰值", values => Math.max(...values)],
+      compressed_mib: ["系統壓縮器使用量", "MiB", "峰值", values => Math.max(...values)],
+      footprint_mib: ["引擎程序 footprint", "MiB", "峰值", values => Math.max(...values)],
+      writes: ["累計 KV 寫入", "MiB", "輪末累計", values => values.at(-1)],
+      released_mib: ["單次 KV 釋放量", "MiB", "合計", values => values.reduce((a, b) => a + b, 0)],
+      policy_ms: ["維護耗時（含 I/O）", "ms", "合計", values => values.reduce((a, b) => a + b, 0)],
+      candidate_ms: ["候選建表及排序耗時", "ms", "合計", values => values.reduce((a, b) => a + b, 0)],
+      ttft_ms: ["回訪首 token 延遲", "ms", "p95", values => quantile(values, .95)],
+      recomputed_tokens: ["回訪重算", "tokens", "合計", values => values.reduce((a, b) => a + b, 0)],
+      dropped_return: ["回訪且曾丟棄", "次", "合計", values => values.reduce((a, b) => a + b, 0)],
+      victim_p99_us: ["背景程式 p99 存取延遲", "µs", "各取樣窗 p99 的最高值", values => Math.max(...values)]
+    };
+    let imported = null;
+    let dataset = "demo";
+    let scenario = "";
+    let selectedRound = ALL;
+    let metric = "kv";
+    let currentTime = null;
+    let activeRuns = [];
+    let rounds = [];
+    let maxTime = 1;
+    let drawFrame = 0;
+    let importVersion = 0;
+
+    for (const [key, definition] of Object.entries(metrics)) {
+      metricSelect.add(new Option(definition[0], key));
+    }
+
+    function demoRuns() {
+      const result = [];
+      const policies = Object.keys(labels).slice(0, 3);
+      for (let round = 1; round <= 5; round++) {
+        policies.forEach((policy, index) => {
+          const rows = [];
+          const pressureStarts = 16 + round;
+          const releasesAt = pressureStarts + [100, 5, 2][index];
+          let written = 0;
+          for (let t = 0; t <= 64; t++) {
+            const underPressure = t >= pressureStarts && t < 43;
+            const released = t >= releasesAt && t < 50;
+            const budget = index === 2 && underPressure ? 760 : 1024;
+            const rising = 368 + 32 * Math.min(t, 23) + round * 10;
+            const resident = Math.min(1024, rising) - (released ? [0, 214, 301][index] : 0);
+            const pressure = underPressure ? (t >= pressureStarts + 4 && !released ? 4 : 2) : 1;
+            const returning = [11, 30, 38, 47, 59].includes(t);
+            const delay = t < pressureStarts ? 375 : [1020 + round * 135, 555, 470 + (round === 4 && t === 38 ? 610 : 0)][index];
+            if (t === releasesAt) written += [0, 195 + round * 8, 102 + round * 4][index];
+            rows.push({
+              t, kv: 100 * resident / budget, pressure, available_pct: pressure === 4 ? 5 + round / 3 : pressure === 2 ? 9 : 18,
+              swap_mib: Math.round(56 + Math.max(0, t - pressureStarts) * [9, 3, 2][index]),
+              swapout_mib_s: pressure === 4 ? 28 : pressure === 2 ? 4 : 0,
+              compressed_mib: underPressure ? [640, 410, 300][index] : 145,
+              footprint_mib: 4700 + resident, writes: written,
+              ttft_ms: returning ? delay + t : null,
+              recomputed_tokens: returning ? (underPressure && index === 0 ? 512 : round === 4 && index === 2 && t === 38 ? 256 : 0) : null,
+              victim_p99_us: pressure === 4 ? 480 : pressure === 2 ? 140 : 31
+            });
+          }
+          result.push({policy, round: String(round), rows});
+        });
+      }
+      return result;
+    }
+    const demo = demoRuns();
+
+    function csvRows(text) {
+      const rows = [];
+      let row = [], cell = "", quoted = false;
+      const source = text.replace(/^\uFEFF/, "");
+      for (let index = 0; index < source.length; index++) {
+        const char = source[index];
+        if (quoted) {
+          if (char === '"' && source[index + 1] === '"') {
+            cell += '"';
+            index++;
+          } else if (char === '"') {
+            quoted = false;
+          } else {
+            cell += char;
+          }
+        } else if (char === '"' && cell === "") {
+          quoted = true;
+        } else if (char === ",") {
+          row.push(cell);
+          cell = "";
+        } else if (char === "\n" || char === "\r") {
+          if (char === "\r" && source[index + 1] === "\n") index++;
+          rows.push([...row, cell]);
+          row = [];
+          cell = "";
+        } else {
+          cell += char;
+        }
+      }
+      if (quoted) throw new Error("CSV 有未關閉的引號。");
+      if (cell || row.length) rows.push([...row, cell]);
+      return rows.filter(fields => fields.some(field => field.trim() !== ""));
+    }
+
+    function nonnegative(value) {
+      if (value == null || value.trim() === "") return null;
+      const numeric = Number(value);
+      return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+    }
+
+    function parseCsv(text, name) {
+      const [columns = [], ...data] = csvRows(text);
+      const headers = columns.map(column => column.trim());
+      const replay = ["seed", "event", "coverage", "false_rate"].every(field => headers.includes(field));
+      const required = ["policy", "t", replay ? "seed" : "round"];
+      if (required.some(field => !headers.includes(field))) {
+        throw new Error(name + " 缺少必要欄位（" + required.join("、") + "）。");
+      }
+      const points = data.map((fields, index) => {
+        const row = Object.fromEntries(headers.map((key, column) => [key, fields[column]?.trim() || ""]));
+        const get = key => nonnegative(row[key]);
+        const t = get("t");
+        const round = replay ? row.seed : row.round;
+        if (!round || !row.policy || t === null) {
+          throw new Error(name + " 的第 " + (index + 1) + " 筆紀錄需要策略、輪次與時間。");
+        }
+        const resident = replay ? get("resident_bytes") : get("kv_mib");
+        const budget = replay ? get("budget_bytes") : get("kv_budget_mib");
+        const returning = replay ? row.event === "request" && get("turn") > 0 : ["1", "true"].includes(row.returning?.toLowerCase());
+        const writeBytes = get("written_bytes");
+        const pressure = get("pressure_level");
+        const recomputed = returning ? get("recomputed_tokens") : null;
+        return {
+          policy: row.policy, round, t,
+          scenario: replay && row.policy !== "q8-all" ? Number(row.coverage) + "/" + Number(row.false_rate) : "",
+          kv: resident !== null && budget > 0 ? 100 * resident / budget : null,
+          pressure: [1, 2, 4].includes(pressure) ? pressure : null,
+          available_pct: get("available_pct"),
+          swap_mib: get("swap_mib"),
+          swapout_mib_s: get("swapout_mib_s"),
+          compressed_mib: get("compressed_mib"),
+          footprint_mib: get("footprint_mib"),
+          writes: get("kv_written_total_mib"),
+          writeDelta: replay && writeBytes !== null ? writeBytes / MIB : get("kv_written_mib"),
+          released_mib: replay && get("released_bytes") !== null ? get("released_bytes") / MIB : get("released_mib"),
+          policy_ms: get("policy_ms"),
+          candidate_ms: get("candidate_ms"),
+          ttft_ms: returning ? get("ttft_ms") : null,
+          recomputed_tokens: recomputed,
+          dropped_return: returning ? (replay && recomputed !== null ? Number(recomputed > 0) : get("dropped_return")) : null,
+          victim_p99_us: get("victim_p99_us")
+        };
+      });
+      if (!points.length) throw new Error(name + " 沒有資料列。");
+      return {replay, points};
+    }
+
+    function groupRuns(points) {
+      const grouped = new Map();
+      for (const point of points) {
+        const key = JSON.stringify([point.policy, point.round]);
+        if (!grouped.has(key)) grouped.set(key, {policy: point.policy, round: point.round, rows: []});
+        grouped.get(key).rows.push(point);
+      }
+      return [...grouped.values()].map(run => {
+        run.rows.sort((a, b) => a.t - b.t);
+        let cumulative = 0;
+        for (const row of run.rows) {
+          if (row.writes !== null) {
+            cumulative = row.writes;
+          } else if (row.writeDelta !== null) {
+            cumulative += row.writeDelta;
+            row.writes = cumulative;
+          }
+        }
+        return run;
+      });
+    }
+
+    function selectData(resetRound) {
+      const replay = dataset === "imported" && imported.replay;
+      part("scenario-field").hidden = !replay || !imported.scenarios.length;
+      if (dataset === "demo") {
+        activeRuns = demo;
+        part("source").textContent = "示意資料・5 輪・三組策略皆為模擬畫面";
+      } else {
+        activeRuns = replay ? imported.runs.get(scenario) : imported.runs;
+        part("source").textContent = replay ? "WildChat 離線重播・策略名稱依原始紀錄" :
+          "已匯入 " + imported.fileCount + " 份紀錄・依策略和輪次對齊";
+      }
+      rounds = [...new Set(activeRuns.map(run => run.round))].sort((a, b) => a.localeCompare(b, "zh-TW", {numeric: true}));
+      if (resetRound || !rounds.includes(selectedRound)) selectedRound = ALL;
+      roundSelect.replaceChildren(new Option("全部輪次", ALL), ...rounds.map(round => new Option("第 " + round + " 輪", "r:" + round)));
+      roundSelect.value = selectedRound === ALL ? ALL : "r:" + selectedRound;
+      const available = Object.keys(metrics).filter(key => activeRuns.some(run => run.rows.some(row => row[key] != null)));
+      if (available.length && !available.includes(metric)) metric = available[0];
+      for (const option of metricSelect.options) option.disabled = !available.includes(option.value);
+      metricSelect.value = metric;
+      currentTime = null;
+      render();
+    }
+
+    const samples = (run, key) => run.rows.filter(row => row[key] != null).map(row => [row.t, row[key]]);
+    const summarize = (run, key) => {
+      const values = samples(run, key).map(point => point[1]);
+      return values.length ? metrics[key][3](values) : null;
+    };
+
+    function stat(runSet, key) {
+      if (!runSet.length) return null;
+      if (key === "ttft_ms") return quantile(runSet.flatMap(run => samples(run, key).map(point => point[1])), .95);
+      const values = runSet.map(run => summarize(run, key)).filter(value => value != null);
+      if (!values.length) return null;
+      if (key === "writes") return values.reduce((a, b) => a + b, 0);
+      return metrics[key][3](values);
+    }
+
+    function valueAt(run, key) {
+      if (!run) return null;
+      if (currentTime > run.rows.at(-1).t) return null;
+      return samples(run, key).findLast(point => point[0] <= currentTime)?.[1] ?? null;
+    }
+
+    function display(value, key) {
+      if (value == null) return "—";
+      if (key === "pressure") return pressureName(value);
+      const unit = metrics[key][1];
+      const suffix = key === "kv" && value >= 100 ? (value > 100 ? "・超預算" : "・達預算") : "";
+      return show(value) + (unit === "%" ? "%" : " " + unit) + suffix;
+    }
+
+    function seriesFor(policies) {
+      return policies.map(policy => {
+        const runs = activeRuns.filter(run => run.policy === policy);
+        const selected = runs.find(run => run.round === selectedRound);
+        const points = selectedRound === ALL ? rounds.map((round, i) => {
+          const run = runs.find(item => item.round === round);
+          return [i, run ? summarize(run, metric) : null];
+        }) : selected ? samples(selected, metric) : [];
+        return {policy, runs, selected, points};
+      });
+    }
+
+    function svgElement(name, attributes, contents) {
+      const node = document.createElementNS(svgNS, name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      if (contents != null) node.textContent = contents;
+      return node;
+    }
+
+    function drawChart(series) {
+      const available = series.flatMap(item => item.points.map(point => point[1]).filter(value => value != null));
+      const label = metrics[metric][0];
+      if (!available.length) {
+        plot.textContent = "這個輪次沒有「" + label + "」紀錄。";
+        return;
+      }
+
+      const width = Math.max(270, Math.round(plot.getBoundingClientRect().width));
+      const height = 244;
+      const chart = svgElement("svg", {viewBox: "0 0 " + width + " " + height, role: "img",
+        "aria-label": label + "的策略比較"});
+      const low = 0;
+      const high = metric === "pressure" ? 4 : ["kv", "available_pct"].includes(metric) ?
+        Math.max(100, Math.ceil(Math.max(...available) / 25) * 25) : Math.max(1, Math.max(...available) * 1.07);
+      const left = width < 380 ? 49 : 65;
+      const right = width - 21;
+      const top = 20, bottom = height - 47;
+      const xMax = selectedRound === ALL ? Math.max(1, rounds.length - 1) : maxTime;
+      const x = value => left + value / xMax * (right - left);
+      const y = value => bottom - (value - low) / (high - low) * (bottom - top);
+      const line = (x1, y1, x2, y2, klass) => svgElement("line", {x1, y1, x2, y2, class: klass});
+      const axisText = (xv, yv, text, anchor) => svgElement("text", {x: xv, y: yv, "text-anchor": anchor, class: "tick text-small"}, text);
+      const stops = metric === "pressure" ? [1, 2, 4] : [0, high / 4, high / 2, high * 3 / 4, high];
+      for (const value of stops) {
+        chart.append(line(left, y(value), right, y(value), "grid"));
+        const formatted = metric === "pressure" ? pressureName(value) : show(value);
+        chart.append(axisText(left - 7, y(value) + 4, formatted, "end"));
+      }
+      chart.append(axisText(left, 12, metrics[metric][1], "start"));
+      if (metric === "kv") chart.append(line(left, y(100), right, y(100), "threshold"));
+
+      const count = width < 380 ? 2 : 4;
+      const ticks = selectedRound === ALL ?
+        [...new Set(Array.from({length: Math.min(rounds.length, count + 1)}, (_, i) =>
+          Math.round(i * (rounds.length - 1) / Math.max(1, Math.min(rounds.length - 1, count)))))] :
+        Array.from({length: count + 1}, (_, i) => maxTime * i / count);
+      for (const value of ticks) {
+        chart.append(axisText(x(value), bottom + 18, selectedRound === ALL ?
+          String(rounds[value]).slice(0, 8) : show(value), "middle"));
+      }
+      chart.append(axisText((left + right) / 2, height - 5, selectedRound === ALL ? "輪次" : "執行經過時間（秒）", "middle"));
+      if (selectedRound !== ALL && currentTime !== null) {
+        chart.append(line(x(currentTime), top, x(currentTime), bottom, "cursor"));
+      }
+
+      const requestMetric = selectedRound !== ALL && ["ttft_ms", "recomputed_tokens", "dropped_return"].includes(metric);
+      series.forEach((item, index) => {
+        let commands = "", previous = false;
+        for (const [time, value] of item.points) {
+          if (value == null) {
+            previous = false;
+            continue;
+          }
+          if (previous && selectedRound !== ALL && ["kv", "pressure", "writes"].includes(metric)) {
+            commands += " H" + x(time) + " V" + y(value);
+          } else {
+            commands += (previous ? " L" : " M") + x(time) + "," + y(value);
+          }
+          previous = true;
+        }
+        if (!requestMetric && commands) {
+          chart.append(svgElement("path", {d: commands.trim(), fill: "none", stroke: color(index),
+            "stroke-width": 2, "stroke-dasharray": dashes[index % 6]}));
+        }
+        if (requestMetric || selectedRound === ALL || item.points.length === 1) {
+          for (const [time, value] of item.points) {
+            if (value == null) continue;
+            const dot = svgElement("circle", {cx: x(time), cy: y(value), r: 3.5, fill: color(index)});
+            dot.setAttribute("data-tooltip", (labels[item.policy] || item.policy) + "・" + display(value, metric));
+            chart.append(dot);
+          }
+        }
+      });
+      if (selectedRound !== ALL) {
+        chart.addEventListener("click", event => {
+          const bounds = chart.getBoundingClientRect();
+          const position = (event.clientX - bounds.left) * width / bounds.width;
+          currentTime = Math.max(0, Math.min(maxTime, (position - left) / (right - left) * xMax));
+          timeInput.value = String(currentTime);
+          render();
+          rememberSelection();
+        });
+      }
+      plot.replaceChildren(chart);
+    }
+
+    function render() {
+      const title = metrics[metric][0];
+      const all = selectedRound === ALL;
+      const policies = [...new Set(activeRuns.map(run => run.policy))].sort((a, b) => {
+        const ordered = Object.keys(labels);
+        const position = policy => ordered.includes(policy) ? ordered.indexOf(policy) : ordered.length;
+        return position(a) - position(b) || a.localeCompare(b);
+      });
+      const series = seriesFor(policies);
+      if (!all) {
+        maxTime = Math.max(.001, ...series.map(item => item.selected?.rows.at(-1).t ?? 0));
+        if (currentTime === null || currentTime > maxTime) currentTime = maxTime;
+        timeInput.max = String(maxTime);
+        timeInput.value = String(currentTime);
+        part("time-label").textContent = "時間游標　" + show(currentTime) + " 秒";
+      }
+      part("time-field").hidden = all;
+      part("metric-heading").textContent = (all ? "跨輪 " : "") + title;
+      part("kv-heading").textContent = all ? "KV 峰值" : "當時 KV 預算";
+      part("pressure-heading").textContent = all ? "最高系統壓力" : "當時系統壓力";
+      part("kv-heading").hidden = metric === "kv";
+      part("pressure-heading").hidden = metric === "pressure";
+      part("summary").textContent = all ? rounds.length + " 輪・圖中每點為該輪" + metrics[metric][2] :
+        "第 " + selectedRound + " 輪・" + show(currentTime) + " 秒以前最新取樣";
+      part("note").textContent = [
+        metric === "kv" ? "虛線為 KV 預算 100%。" : "",
+        all && metric === "writes" ? "下表寫入量為所有輪次合計。" : "",
+        !all && ["ttft_ms", "recomputed_tokens", "dropped_return"].includes(metric) ? "散點是回訪事件，下表 p95 使用全輪回訪。" : "",
+        "「—」代表沒有該項紀錄。"
+      ].filter(Boolean).join(" ");
+      const legend = series.map((item, index) => {
+        const swatch = svgElement("svg", {width: 26, height: 10, viewBox: "0 0 26 10", "aria-hidden": "true"});
+        swatch.append(svgElement("line", {x1: 0, y1: 5, x2: 26, y2: 5, stroke: color(index),
+          "stroke-width": 2, "stroke-dasharray": dashes[index % 6]}));
+        const label = document.createElement("span");
+        label.append(swatch, document.createTextNode(labels[item.policy] || item.policy));
+        return label;
+      });
+      part("legend").replaceChildren(...legend);
+
+      const tableRows = series.map(item => {
+        const runSet = all ? item.runs : item.selected ? [item.selected] : [];
+        const read = key => display(all ? stat(runSet, key) : valueAt(item.selected, key), key);
+        const visits = runSet.reduce((sum, run) => sum + samples(run, "ttft_ms").length, 0);
+        const row = document.createElement("tr");
+        const name = document.createElement("th");
+        name.scope = "row";
+        name.textContent = labels[item.policy] || item.policy;
+        row.append(name);
+        const columns = [
+          read(metric),
+          ...(metric === "kv" ? [] : [read("kv")]),
+          ...(metric === "pressure" ? [] : [read("pressure")]),
+          display(stat(runSet, "ttft_ms"), "ttft_ms") + (visits ? "（" + visits + " 次" + (visits < 20 ? "・最大值" : "") + "）" : "")
+        ];
+        for (const value of columns) {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        }
+        return row;
+      });
+      part("rows").replaceChildren(...tableRows);
+      drawChart(series);
+    }
+
+    function rememberSelection() {
+      if (dataset !== "demo") return;
+      window.openai?.setWidgetState?.({
+        modelContent: {round: selectedRound, metric},
+        privateContent: {visual: "kv-policy-comparison", round: selectedRound, metric, time: currentTime}
+      })?.catch(() => {});
+    }
+
+    function restoreSelection(state) {
+      const saved = state?.privateContent ?? state;
+      if (dataset !== "demo" || saved?.visual !== "kv-policy-comparison" || !(saved.metric in metrics)) return;
+      if (saved.round !== ALL && !rounds.includes(saved.round)) return;
+      metric = saved.metric;
+      selectedRound = saved.round;
+      currentTime = typeof saved.time === "number" ? Math.max(0, saved.time) : null;
+      metricSelect.value = metric;
+      roundSelect.value = selectedRound === ALL ? ALL : "r:" + selectedRound;
+      render();
+    }
+
+    fileInput.addEventListener("change", async () => {
+      const files = Array.from(fileInput.files);
+      if (!files.length) return;
+      fileInput.value = "";
+      const version = ++importVersion;
+      const error = part("error");
+      error.hidden = true;
+      try {
+        const parsed = await Promise.all(files.map(async file => parseCsv(await file.text(), file.name)));
+        if (version !== importVersion) return;
+        const replay = parsed[0].replay;
+        if (parsed.some(file => file.replay !== replay)) {
+          throw new Error("WildChat 重播與系統取樣紀錄請分開匯入。");
+        }
+        const points = parsed.flatMap(file => file.points);
+        const scenarios = [...new Set(points.map(row => row.scenario).filter(Boolean))].sort();
+        const runs = replay ? new Map((scenarios.length ? scenarios : [""]).map(name =>
+          [name, groupRuns(points.filter(row => !row.scenario || row.scenario === name).map(row => ({...row})))])) : groupRuns(points);
+        imported = {fileCount: files.length, replay, scenarios, runs};
+        scenario = scenarios.includes("0.5/0") ? "0.5/0" : (scenarios[0] || "");
+        scenarioSelect.replaceChildren(...scenarios.map(name => {
+          const [coverage, falseRate] = name.split("/").map(Number);
+          return new Option("覆蓋 " + show(coverage * 100) + "%・誤報 " + show(falseRate * 100) + "%", name);
+        }));
+        scenarioSelect.value = scenario;
+        dataset = "imported";
+        datasetSelect.value = dataset;
+        part("source-field").hidden = false;
+        selectData(true);
+      } catch (failure) {
+        if (version !== importVersion) return;
+        error.textContent = failure.message;
+        error.hidden = false;
+      }
+    });
+    datasetSelect.addEventListener("change", () => {
+      dataset = datasetSelect.value;
+      selectData(true);
+    });
+    scenarioSelect.addEventListener("change", () => {
+      scenario = scenarioSelect.value;
+      selectData(false);
+    });
+    roundSelect.addEventListener("change", () => {
+      selectedRound = roundSelect.value === ALL ? ALL : roundSelect.value.slice(2);
+      currentTime = null;
+      render();
+      rememberSelection();
+    });
+    metricSelect.addEventListener("change", () => {
+      metric = metricSelect.value;
+      render();
+      rememberSelection();
+    });
+    timeInput.addEventListener("input", () => {
+      currentTime = Number(timeInput.value);
+      render();
+    });
+    timeInput.addEventListener("change", rememberSelection);
+
+    if (window === window.top) {
+      document.documentElement.style.colorScheme = "light dark";
+      document.body.style.margin = "clamp(12px, 3vw, 36px) auto";
+      document.body.style.width = "min(calc(100% - 24px), 1040px)";
+      document.body.style.fontFamily = "system-ui, sans-serif";
+      root.querySelector("table").classList.add("standalone-table");
+    }
+    selectData(true);
+    restoreSelection(window.openai?.widgetState);
+    window.addEventListener("openai:set_globals", event => restoreSelection(event.detail?.globals?.widgetState));
+    const resize = new ResizeObserver(entries => {
+      const width = Math.round(entries[0].contentRect.width);
+      if (width === resize.width) return;
+      resize.width = width;
+      cancelAnimationFrame(drawFrame);
+      drawFrame = requestAnimationFrame(render);
+    });
+    resize.observe(plot);
+  })();
+  </script>
+</div>
