@@ -39,7 +39,7 @@ FIELDS = (
     "maintain_started_s", "policy_ms", "candidate_ms", "kv_mib", "kv_budget_mib", "kv_written_total_mib",
     "footprint_mib", "footprint_before_mib", "pressure_level", "available_pct", "swap_mib", "swapout_mib_s",
     "compressed_mib", "victim_p99_us", "victim_pageins",
-    "pending_wait_ms", "deferred", "protected_mib", "pending_write_mib",
+    "pending_wait_ms", "deferred", "protected_mib", "pending_write_mib", "inflight_mib",
 )
 
 
@@ -180,7 +180,7 @@ def run(args):
         raise ValueError("Timing arguments must be finite")
     write_limit = int(args.max_write_gb * 1e9)
     if (not math.isfinite(args.max_pass_ms) or args.max_pass_ms <= 0 or args.write_mibps < 0
-            or args.protect_s < 0):
+            or args.protect_s < 0 or not args.max_inflight_mib > 0):
         raise ValueError("Require a positive pass cap and nonnegative write cap and protection")
     if min(args.round, args.budget_mib, write_limit, args.poll_s) <= 0:
         raise ValueError("Round, budget, write allowance and poll interval must be positive")
@@ -221,6 +221,7 @@ def run(args):
             "starting_swap": osmem.swap_used(default=None), "run_started_s": time.monotonic(),
             "async_io": not args.sync_io, "max_pass_ms": None if args.sync_io else args.max_pass_ms,
             "write_mibps": args.write_mibps or None,
+            "max_inflight_mib": None if args.sync_io else args.max_inflight_mib,
             "protect_s": args.protect_s if args.policy == "mlx-kvthrift" else None}
     args.out.mkdir(parents=True, exist_ok=False)
     dump(args.out / "meta.json", meta)
@@ -239,6 +240,7 @@ def run(args):
             engine.kv.write_limit_bytes = write_limit
             engine.kv.async_io = not args.sync_io
             engine.kv.write_bps_limit = args.write_mibps * MiB if args.write_mibps else None
+            engine.kv.max_inflight_bytes = None if args.sync_io else args.max_inflight_mib * MiB
             max_pass_s = None if args.sync_io else args.max_pass_ms / 1e3
             revision = Path(engine.model_path).name
             if trace.get("revision", revision) != revision:
@@ -332,6 +334,7 @@ def run(args):
                     dropped_cols=stats.dropped_cols if stats else 0,
                     deferred=last_log.get("deferred", 0), protected_mib=last_log.get("protected", 0) / MiB,
                     pending_write_mib=engine.kv.pending_write_bytes / MiB,
+                    inflight_mib=engine.kv.inflight_bytes / MiB,
                     kv_mib=engine.kv.resident_bytes() / MiB, kv_budget_mib=current_budget / MiB,
                     kv_written_total_mib=engine.kv.written_bytes / MiB,
                     footprint_mib=None if after is None else after / MiB,
@@ -371,6 +374,13 @@ def run(args):
                     dropped_return=int(returning and resume.recomputed_tokens > 0))
                 maintain()
             wait_until(max(args.pressure_end, time.monotonic() - origin) + args.settle_s)
+            # Background writes still queued count only once they are on the SSD; a failed one
+            # fails the run instead of passing as complete.
+            drain_ms = engine.kv.drain() * 1e3
+            log(max(0, time.monotonic() - origin), "final", policy_ms=drain_ms,
+                kv_mib=engine.kv.resident_bytes() / MiB, kv_written_total_mib=engine.kv.written_bytes / MiB,
+                pending_write_mib=engine.kv.pending_write_bytes / MiB, inflight_mib=engine.kv.inflight_bytes / MiB)
+            meta["final_drain_ms"] = drain_ms
             meta["status"] = "complete"
         except BaseException as error:
             meta["status"] = "failed"
@@ -417,6 +427,8 @@ def main():
     replay.add_argument("--max-pass-ms", type=float, default=50,
                         help="Main-thread time cap of one maintenance pass (B and C)")
     replay.add_argument("--write-mibps", type=float, default=0, help="Background write rate cap, 0 = none")
+    replay.add_argument("--max-inflight-mib", type=float, default=256,
+                        help="Cap on numpy copies held by background jobs; past it a pass stops early")
     replay.add_argument("--protect-s", type=float, default=10,
                         help="C: protect conversations used in the last N seconds, 0 = off")
     replay.add_argument("--victim-mib", type=int, default=512)

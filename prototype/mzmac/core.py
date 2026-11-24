@@ -132,8 +132,9 @@ class MzCore:
         start = kv.resident_bytes(ctx) + w_loaded
 
         def ratio():
-            if deadline is not None and stats.freed_bytes > 0 and time.perf_counter() >= deadline:
-                return -1.0            # out of time: every "until ratio <= target" loop stops
+            if stats.freed_bytes > 0 and ((deadline is not None and time.perf_counter() >= deadline)
+                                          or (kv.async_io and kv.inflight_full())):
+                return -1.0            # out of time or of background room: every loop stops
             return (start - stats.freed_bytes) / full
 
         def apply(op, col, layer):
@@ -168,7 +169,8 @@ class MzCore:
                 for col in reversed(ctx.columns):
                     if ratio() <= target_ratio:
                         break
-                    if col.entries[i].state == KVState.COMPRESSED:
+                    e = col.entries[i]
+                    if e.state == KVState.COMPRESSED and e.pending is None:   # pending: still compressing
                         self.apply("store", col, i, stats)
                 if ratio() <= target_ratio:
                     break

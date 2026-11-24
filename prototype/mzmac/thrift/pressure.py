@@ -140,10 +140,10 @@ class BudgetController:
         self._hi = self._lo = 0
         self.history = []            # (t, score, budget) for plots
 
-    def step(self, sig: PressureSignal, resident: int) -> int:
+    def step(self, sig: PressureSignal, resident: int, settling: bool = False) -> int:
         if sig.score >= self.release_threshold:
             self._hi, self._lo = self._hi + 1, 0
-            if self._hi >= self.persist:
+            if self._hi >= self.persist and resident > 0:     # nothing releasable: no cut
                 frac = self.cut_critical if sig.score >= 0.95 else self.cut
                 self.budget = max(self.min_budget, int(min(self.budget, resident) * (1 - frac)))
                 self._hi = 0         # the next cut needs pressure to persist again
@@ -243,7 +243,9 @@ class FeedbackController:
                               "window": self._armed_window}
             self._armed = None
 
-    def step(self, sig: PressureSignal, resident: int) -> int:
+    def step(self, sig: PressureSignal, resident: int, settling: bool = False) -> int:
+        """settling: the last release is still being carried out in the background (its memory
+        is not back yet), so this sample does not count towards judging it."""
         self._armed = None
         self._recent = (self._recent + [sig.flow])[-max(1, self.persist):]
         if sig.score <= self.recovery_threshold:                     # pressure gone
@@ -257,7 +259,9 @@ class FeedbackController:
         else:
             self._lo = 0
             judged = False                                           # a verdict this sample: cut again next sample at the earliest
-            if self._eval is not None:                               # judging the last cut
+            if self._eval is not None and settling:
+                pass                                                 # hold the verdict until the release is done
+            elif self._eval is not None:                             # judging the last cut
                 self._eval["after"].append(sig.flow)
                 window = self._eval["window"]
                 if len(self._eval["after"]) >= window:
@@ -265,7 +269,9 @@ class FeedbackController:
                     before, after = self._eval["before"], sum(self._eval["after"]) / window
                     need_drop = max(self.min_drop, self.gain * self._eval["share"])
                     self._eval = None
-                    if after <= (1 - need_drop) * before:
+                    # With no flow before the cut there is nothing a cut could be seen to reduce:
+                    # no proof that releasing helps, so it counts as ineffective.
+                    if before >= self.min_drop and after <= (1 - need_drop) * before:
                         self.n_effective += 1
                         self._ineffective, self._wait, self.stage = 0, 0, "full"
                         self.confirmed = True
@@ -291,7 +297,7 @@ class FeedbackController:
                 if critical:
                     self.stage = "full"
                 if (self._hi >= self.persist and not self.gave_up and self._eval is None
-                        and self._wait == 0 and not judged):
+                        and self._wait == 0 and not judged and resident > 0):
                     frac = self.cut_critical if critical else self.cut
                     self.budget = max(self.min_budget, int(min(self.budget, resident) * (1 - frac)))
                     self._armed = sum(self._recent) / len(self._recent)

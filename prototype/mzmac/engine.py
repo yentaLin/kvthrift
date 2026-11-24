@@ -253,3 +253,5 @@ class MzEngine:
             self.kv.save_index()
         self.pool.wait_idle_all()
         self.pool.shutdown()
+        if self.kv.io_error is not None:   # a background release failed after the last wait
+            raise RuntimeError(f"background KV release failed: {self.kv.io_error}") from self.kv.io_error

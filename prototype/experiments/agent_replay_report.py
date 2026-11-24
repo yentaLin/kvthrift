@@ -79,6 +79,7 @@ def summarize(meta, rows, requests):
     before = [float(row["victim_p99_us"]) for row in victims if float(row["t"]) < start]
     during = [float(row["victim_p99_us"]) for row in victims if start + 1 <= float(row["t"]) < end]
     maintaining = [row for row in rows if row["event"] == "maintain"]
+    final = [row for row in rows if row["event"] == "final"]      # after draining background writes
     if not maintaining:
         raise ValueError("Missing maintenance events")
     returns = [row for row in requests.values() if row["returning"] == "1"]
@@ -106,7 +107,7 @@ def summarize(meta, rows, requests):
         "released_kv_mib": sum(float(row["released_mib"]) for row in release),
         "max_release_footprint_drop_mib": max(physical) if physical else None,
         "shortfall_peak_mib": max(float(row["release_shortfall_mib"]) for row in maintaining),
-        "kv_written_mib": float(maintaining[-1]["kv_written_total_mib"]),
+        "kv_written_mib": float((final[-1] if final else maintaining[-1])["kv_written_total_mib"]),
         "restored_cells": sum(int(row["restored_cells"]) for row in requests.values()),
         "decompressed_cells": sum(int(row["decompressed_cells"]) for row in requests.values()),
         "returns": len(returns), "dropped_returns": sum(int(row["dropped_return"]) for row in returns),
@@ -174,7 +175,8 @@ def main():
     checks = {}
     keys = ("model", "revision", "engine", "trace_sha256", "scripted", "scripted_level", "hold_mib", "victim_mib",
             "pressure_start", "pressure_end", "poll_s", "initial_budget_mib", "max_write_bytes", "max_write_mib",
-            "max_swapout_mib", "start_kv_bytes", "boot", "async_io", "max_pass_ms", "write_mibps")
+            "max_swapout_mib", "start_kv_bytes", "boot", "async_io", "max_pass_ms", "write_mibps",
+            "max_inflight_mib")
     for round_id, grouped in sorted(groups.items()):
         if set(grouped) != set(ARMS):
             raise ValueError(f"Round {round_id} needs all three MLX policies")

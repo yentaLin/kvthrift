@@ -4,6 +4,7 @@ background compression and writes (kv.async_io).   python -m tests.test_release_
 
 import os
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace as NS
 
@@ -15,7 +16,7 @@ from mzmac.kv_state import Column, KVStateManager
 from mzmac.profile import DeviceProfile
 from mzmac.threadpool import ThreadPool
 from mzmac.thrift.policy import MzFixedStepPolicy, ThriftPolicy
-from mzmac.thrift.pressure import FeedbackController, ScriptedMonitor
+from mzmac.thrift.pressure import FeedbackController, PressureSignal, ScriptedMonitor
 from mzmac.thrift.write_budget import WriteBudget
 from mzmac.types import KVState, SwapStats
 
@@ -75,6 +76,26 @@ class ProtectionTest(unittest.TestCase):
         policy.maintain(self.backend, self.t)
         self.assertEqual((self.raw_cells(0), self.raw_cells(1)), (0, 16))
 
+    def test_budget_is_not_cut_when_everything_is_protected(self):
+        self.backend.contexts[1].last_used = 99.0
+        self.monitor.set(level=4)
+        policy = self.policy(controller=FeedbackController(2**30, persist=1))
+        for _ in range(5):
+            policy.maintain(self.backend, self.t)
+        self.assertEqual(policy.controller.budget, 2**30, "nothing releasable: no cut")
+        self.assertEqual(self.raw_cells(0) + self.raw_cells(1), 32)
+
+    def test_columns_with_background_work_are_skipped_not_waited_for(self):
+        self.backend.contexts[0].last_used = 0.0
+        busy = threading.Event()                    # never set: waiting for it would hang
+        col = self.backend.contexts[0].columns[0]
+        col.entries[0].pending = busy
+        self.backend.has_pending = lambda c: any(e.pending is not None for e in c.entries)
+        self.monitor.set(score=0.8, level=2)
+        self.policy(budget="fixed").maintain(self.backend, self.t)
+        self.assertEqual(self.raw_cells(0), 16, "the busy column is left alone")
+        self.assertEqual(self.raw_cells(1), 0)
+
     def test_pass_cap_defers_the_rest(self):
         self.backend.contexts[0].last_used = 0.0
         self.monitor.set(score=0.8, level=2)
@@ -86,6 +107,27 @@ class ProtectionTest(unittest.TestCase):
             policy.maintain(self.backend, self.t)
             passes += 1
         self.assertEqual(passes, 32, "the rest is released by later passes, one cell each")
+
+
+class ControllerRegressionTest(unittest.TestCase):
+    def test_zero_flow_does_not_confirm(self):
+        c = FeedbackController(2**30, persist=1, observe=1)
+        for _ in range(4):
+            b = c.step(PressureSignal(score=0.8, flow=0.0), 2**29)
+            c.released(2**28 if b < 2**29 else 0, 2**29)
+        self.assertFalse(c.confirmed)
+        self.assertEqual(c.n_effective, 0)
+        self.assertGreaterEqual(c.n_ineffective, 1)
+
+    def test_verdict_waits_while_the_release_is_settling(self):
+        c = FeedbackController(2**30, persist=1, observe=1)
+        c.step(PressureSignal(score=0.8, flow=0.8), 2**29)
+        c.released(2**28, 2**29)
+        for _ in range(3):
+            c.step(PressureSignal(score=0.8, flow=0.8), 2**28, settling=True)
+        self.assertEqual(c.n_ineffective + c.n_effective, 0, "no verdict before the memory is back")
+        c.step(PressureSignal(score=0.8, flow=0.3), 2**28)
+        self.assertTrue(c.confirmed)
 
 
 class FixedStepCarryOverTest(unittest.TestCase):
@@ -159,6 +201,37 @@ class AsyncIOTest(unittest.TestCase):
         self.kv.store_chunk(self.col, 0)
         with self.assertRaises(RuntimeError):
             self.kv.store_chunk(self.col, 1)
+
+    def test_inflight_copy_counted_until_the_job_ends(self):
+        nb = self.kv.cell_bytes(16)
+        self.kv.store_chunk(self.col, 0)
+        self.assertEqual(self.kv.inflight_bytes, nb, "the numpy copy is still in memory")
+        self.kv.wait_columns([self.col])
+        self.assertEqual(self.kv.inflight_bytes, 0)
+
+    def test_written_and_pending_never_count_the_same_bytes(self):
+        gate, wrote = threading.Event(), threading.Event()
+        e = self.col.entries[0]
+        data = np.zeros(4096, dtype=np.uint8)
+
+        def job(write):
+            write(self.col, "f16", data, 0)
+            wrote.set()
+            gate.wait()
+        self.kv._schedule(e, job, data.nbytes)
+        wrote.wait(5)
+        self.assertEqual((self.kv.written_bytes, self.kv.pending_write_bytes), (data.nbytes, 0))
+        gate.set()
+        self.kv.drain()
+        self.assertEqual((self.kv.written_bytes, self.kv.pending_write_bytes), (data.nbytes, 0))
+
+    def test_drain_reports_a_failed_background_job(self):
+        def job(write):
+            raise OSError("disk full")
+        self.kv._schedule(self.col.entries[0], job, 100)
+        with self.assertRaises(RuntimeError):
+            self.kv.drain()
+        self.assertEqual(self.kv.pending_write_bytes, 0, "an unwritten job releases its reservation")
 
     def test_forget_waits_and_removes_files(self):
         self.kv.store_chunk(self.col, 0)

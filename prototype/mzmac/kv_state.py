@@ -177,6 +177,8 @@ class KVStateManager:
         self.async_io = False          # background compression and writes (module docstring)
         self.write_bps_limit = None    # optional cap on the background write rate (bytes/s)
         self.pending_write_bytes = 0   # scheduled, not yet written
+        self.inflight_bytes = 0        # numpy copies held by background jobs (still in memory)
+        self.max_inflight_bytes = None # optional cap on inflight_bytes (see inflight_full)
         self.pending_wait_s = 0.0      # time callers spent waiting for background jobs
         self.io_error = None
         self._io_lock = threading.Lock()
@@ -363,9 +365,9 @@ class KVStateManager:
             k, v = self._take_host(col, layer)
             e.state, e.lossy = KVState.COMPRESSED, True
 
-            def job():
+            def job(write):
                 e.q = kernels.q8_compress(k, v)
-            self._schedule(e, job, 0)
+            self._schedule(e, job, 0, host_bytes=k.nbytes + v.nbytes)
             return self.cell_bytes(col.n) - self.q8_bytes(col.n), 0, "compressed"
         self.ensure_chunk_form(col, layer)
         e.q = kernels.q8_compress(np.array(e.k[0]), np.array(e.v[0]))
@@ -389,12 +391,12 @@ class KVStateManager:
         e.state, e.lossy = KVState.STORED, True
         offset = layer * size
 
-        def job():
+        def job(write):
             payload = kernels.q8_pack(kernels.q8_compress(k, v))
-            self._write_file(col, "q8", payload, offset)
+            write(col, "q8", payload, offset)
             col.q8_layers.add(layer)
             e.backup = "q8"
-        self._schedule(e, job, size)
+        self._schedule(e, job, size, host_bytes=k.nbytes + v.nbytes)
         return [(self.cell_bytes(col.n) - size, 0, "compressed"), (size, size, "stored")]
 
     def store_chunk(self, col: Column, layer: int):
@@ -411,23 +413,23 @@ class KVStateManager:
                 k, v = self._take_host(col, layer)
                 half = nb // 2
 
-                def job():
-                    self._write_file(col, "f16", k, layer * nb)
-                    self._write_file(col, "f16", v, layer * nb + half)
+                def job(write):
+                    write(col, "f16", k, layer * nb)
+                    write(col, "f16", v, layer * nb + half)
                     col.f16_layers.add(layer)
                     e.backup = "f16"
-                fmt_size, freed = nb, nb
+                fmt_size, freed, host = nb, nb, k.nbytes + v.nbytes
             else:
                 q, nb = e.q, self.q8_bytes(col.n)
 
-                def job():
-                    self._write_file(col, "q8", kernels.q8_pack(q), layer * nb)
+                def job(write):
+                    write(col, "q8", kernels.q8_pack(q), layer * nb)
                     col.q8_layers.add(layer)
                     e.backup = "q8"
-                fmt_size, freed = nb, q.nbytes
+                fmt_size, freed, host = nb, q.nbytes, q.nbytes
                 e.q = None
             e.state = KVState.STORED
-            self._schedule(e, job, fmt_size)
+            self._schedule(e, job, fmt_size, host_bytes=host)
             return freed, fmt_size, "stored"
         written = 0
         if e.state == KVState.RAW:
@@ -468,7 +470,7 @@ class KVStateManager:
     def _record_write(self, nbytes: int):
         with self._io_lock:
             self.written_bytes += nbytes
-        if self.on_write and not self.async_io:
+        if self.on_write:              # main-thread writes only; background ones are charged when scheduled
             self.on_write(nbytes)
 
     # ---- background release (async_io) ------------------------------------------------
@@ -489,40 +491,75 @@ class KVStateManager:
         e.k = e.v = None
         return k, v
 
-    def _write_file(self, col: Column, fmt: str, data, offset: int):
+    def _write_file(self, col: Column, fmt: str, data, offset: int, on_progress):
         fd = _open(self._path(col, fmt), True, self.nocache)
         try:
             pwrite_full(fd, np.ascontiguousarray(data) if isinstance(data, np.ndarray) else data,
-                        offset, self._record_write)
+                        offset, on_progress)
             if self.fsync:
                 os.fsync(fd)
         finally:
             os.close(fd)
 
-    def _schedule(self, e: ChunkEntry, job, write_bytes: int):
-        """Run `job` on the WRITE worker; e.pending is set until it has finished."""
+    def _schedule(self, e: ChunkEntry, job, write_bytes: int, host_bytes: int = 0):
+        """Run `job(write)` on the WRITE worker; e.pending is set until it has finished.
+
+        host_bytes: the numpy copy the job holds.  The MLX arrays are already freed, so these
+        bytes are still in memory until the job ends: inflight_bytes counts them, and the
+        policy treats a release as done only once inflight_bytes is back to zero.
+        write_bytes: what the job will write.  pending_write_bytes counts the part not written
+        yet (each written chunk moves from pending to written_bytes), so the write ceiling
+        never counts a byte twice."""
         done = threading.Event()
         e.pending = done
-        if write_bytes:
+        with self._io_lock:
+            self.pending_write_bytes += write_bytes
+            self.inflight_bytes += host_bytes
+        if write_bytes and self.on_write:  # charged now, on the main thread (WriteBudget is not thread-safe)
+            self.on_write(write_bytes)
+        progress = [0]
+
+        def advance(n: int):
             with self._io_lock:
-                self.pending_write_bytes += write_bytes
-            if self.on_write:          # charged now, on the main thread (WriteBudget is not thread-safe)
-                self.on_write(write_bytes)
+                self.written_bytes += n
+                self.pending_write_bytes -= n
+            progress[0] += n
+
+        def write(col, fmt, data, offset):
+            self._write_file(col, fmt, data, offset, advance)
 
         def run():
             t0 = time.perf_counter()
             try:
-                job()
-            except BaseException as ex:    # surfaced to the main thread by wait_entries
+                job(write)
+            except BaseException as ex:    # surfaced to the main thread by wait_entries / drain
                 self.io_error = self.io_error or ex
             finally:
                 with self._io_lock:
-                    self.pending_write_bytes -= write_bytes
+                    self.pending_write_bytes -= write_bytes - progress[0]
+                    self.inflight_bytes -= host_bytes
                 if write_bytes and self.write_bps_limit:
                     time.sleep(max(0.0, write_bytes / self.write_bps_limit - (time.perf_counter() - t0)))
                 e.pending = None
                 done.set()
         self.pool.enqueue(CoreType.WRITE, run)
+
+    def has_pending(self, col: Column) -> bool:
+        return any(e.pending is not None for e in col.entries)
+
+    def inflight_full(self) -> bool:
+        """The background copies have reached max_inflight_bytes: schedule no more for now."""
+        return self.max_inflight_bytes is not None and self.inflight_bytes >= self.max_inflight_bytes
+
+    def drain(self) -> float:
+        """Wait for every background job; raise if one of them failed.  Returns the wait."""
+        t0 = time.perf_counter()
+        self.pool.wait_idle_all()
+        waited = time.perf_counter() - t0
+        self.pending_wait_s += waited
+        if self.io_error is not None:
+            raise RuntimeError(f"background KV release failed: {self.io_error}") from self.io_error
+        return waited
 
     def wait_entries(self, entries) -> float:
         """Block until the background jobs of these cells are done.  Returns the wait."""

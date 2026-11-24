@@ -111,7 +111,13 @@ class ThriftPolicy:
         resident = kv.resident_bytes()
         protected = sum(kv.col_resident_bytes(col) for col in keep.values())
         idle = resident - protected
-        budget = self.controller.step(sig, idle) if self.budget_mode == "adaptive" else self.fixed_budget
+        # Background jobs of the last release still hold their copies: its effect cannot show yet.
+        settling = getattr(kv, "inflight_bytes", 0) > 0
+        if self.budget_mode == "adaptive":
+            budget = (self.controller.step(sig, idle, settling=settling)
+                      if hasattr(self.controller, "confirmed") else self.controller.step(sig, idle))
+        else:
+            budget = self.fixed_budget
         need = idle - budget
         stage = getattr(self.controller, "stage", "full") if self.budget_mode == "adaptive" else "full"
         if need <= 0:
@@ -159,8 +165,9 @@ class ThriftPolicy:
         out = []
         for col in kv.columns.values():
             resident = kv.col_resident_bytes(col)
-            if resident == 0 or id(col) in exclude or any(kv.contexts[r].running for r in col.refs):
-                continue
+            if (resident == 0 or id(col) in exclude or any(kv.contexts[r].running for r in col.refs)
+                    or getattr(kv, "has_pending", lambda _c: False)(col)):
+                continue                           # pending: already being released in the background
             p = p_block(p_ctx[r] for r in col.refs)
             c = prof.recompute_s(col.start, col.n)
             r = prof.restore_s(kv.n_layers * kv.cell_bytes(col.n))
@@ -181,10 +188,14 @@ class ThriftPolicy:
         out.sort(key=self.candidate_key)
         return out
 
-    def _out_of_time(self, started: float, stats: SwapStats) -> bool:
-        """Past the pass cap, once something was released (every pass makes progress)."""
-        return (self.max_pass_s is not None and stats.freed_bytes > 0
-                and time.perf_counter() - started >= self.max_pass_s)
+    def _out_of_time(self, started: float, stats: SwapStats, kv=None) -> bool:
+        """Past the pass cap, or the background copies are at their cap, once something was
+        released (every pass makes progress)."""
+        if stats.freed_bytes <= 0:
+            return False
+        if kv is not None and getattr(kv, "inflight_full", lambda: False)():
+            return True
+        return self.max_pass_s is not None and time.perf_counter() - started >= self.max_pass_s
 
     def release(self, engine, need: int, now: float, reversible_only: bool = False,
                 exclude=frozenset()) -> SwapStats:
@@ -198,10 +209,10 @@ class ThriftPolicy:
             cands = self.candidates(engine, now, exclude)
             cands.sort(key=lambda x: (x.unbacked > 0, x.density, -x.col.start))   # clean copies first
             for cand in cands:
-                if stats.freed_bytes >= need or self._out_of_time(started, stats):
+                if stats.freed_bytes >= need or self._out_of_time(started, stats, engine.kv):
                     break
                 for layer in range(core.n_layers - 1, -1, -1):
-                    if stats.freed_bytes >= need or self._out_of_time(started, stats):
+                    if stats.freed_bytes >= need or self._out_of_time(started, stats, engine.kv):
                         break
                     e = cand.col.entries[layer]
                     if e.state == KVState.RAW or (e.state == KVState.COMPRESSED and e.backup):
@@ -209,7 +220,7 @@ class ThriftPolicy:
         else:
             self.release_candidates(engine, now, stats, need=need, exclude=exclude, started=started)
         core.clear_cache()
-        stats.deferred = int(stats.freed_bytes < need and self._out_of_time(started, stats))
+        stats.deferred = int(stats.freed_bytes < need and self._out_of_time(started, stats, engine.kv))
         stats.pass_s = time.perf_counter() - started
         return stats
 
@@ -222,7 +233,7 @@ class ThriftPolicy:
         }
         started = time.perf_counter() if started is None else started
         for cand in self.candidates(engine, now, exclude):
-            if stats.freed_bytes >= need or self._out_of_time(started, stats):
+            if stats.freed_bytes >= need or self._out_of_time(started, stats, engine.kv):
                 break
             if cand.density >= theta:
                 continue
@@ -241,7 +252,7 @@ class ThriftPolicy:
                 continue
             denied = False
             for layer in range(core.n_layers - 1, -1, -1):   # rear layers first, as in mzCache
-                if stats.freed_bytes >= need or self._out_of_time(started, stats):
+                if stats.freed_bytes >= need or self._out_of_time(started, stats, engine.kv):
                     break
                 if not storing:
                     core.apply("compress", col, layer, stats)
@@ -315,7 +326,8 @@ class MzFixedStepPolicy:
         for ctx in sorted(kv.contexts.values(), key=lambda c: c.last_used):
             if stats.freed_bytes >= need or ctx.running:
                 continue
-            if deadline is not None and stats.freed_bytes > 0 and time.perf_counter() >= deadline:
+            if stats.freed_bytes > 0 and ((deadline is not None and time.perf_counter() >= deadline)
+                                          or getattr(kv, "inflight_full", lambda: False)()):
                 break
             ctx_full = kv.full_bytes(ctx)
             if ctx_full == 0:
