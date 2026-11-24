@@ -1,0 +1,14 @@
+\begin{table*}[t]
+\centering\small
+\caption{Exploratory pressure windows in execution order. All quantities are system-wide net changes or counter deltas over each window. Ratios are not attributable to the holder alone. Swapout and device writes are different counters and must not be added together.}
+\label{tab:kv-live}
+\begin{tabular}{lrrrrrr}
+\toprule
+Payload & $\Delta U$ (GiB) & $\Delta C$ (GiB) & $\Delta U/\Delta C$ & Swapout (MiB) & Writes (MiB) & Window (s) \\
+\midrule
+FP16 & 4.671 & 3.590 & 1.301 & 28.69 & 51.18 & 72.74 \\
+8-bit & 0.649 & 0.212 & 3.060 & 588.75 & 601.44 & 84.79 \\
+Random & 1.628 & 0.947 & 1.719 & 784.81 & 790.84 & 90.81 \\
+\bottomrule
+\end{tabular}
+\end{table*}

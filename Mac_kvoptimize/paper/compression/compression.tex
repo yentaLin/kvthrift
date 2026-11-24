@@ -1,0 +1,83 @@
+% Required packages: booktabs, graphicx, amsmath; references.bib.
+% Paths are relative to the main document's working directory.
+\section{KV-Cache Compressibility}
+\label{sec:kv-compression}
+
+\paragraph{Research question.}
+We investigate whether general-purpose lossless compression substantially
+reduces the storage required by a real-text KV cache, and distinguish this
+effect from the size reduction obtained by application-level KV quantization.
+Our measurements characterize one cache instance; they do not establish
+compression ratios across workloads or models.
+
+\paragraph{Experimental setup.}
+We use an Apple M1 Mac with 16\,GiB of unified memory, macOS 26.6.2,
+MLX 0.32.4, and MLX-LM 0.32.0.
+The model is \texttt{mlx-community/Llama-3.1-8B-Instruct-4bit}
+(snapshot \texttt{90215b22}). The 4-bit designation applies to model
+weights; the unquantized KV payload in this experiment is FP16.
+We prefill a single 2,048-token input constructed by concatenating
+conversation text from a local WildChat-1M shard~\cite{wildchat_dataset}
+in file order and truncating the resulting token sequence.
+Prefill uses 512-token chunks.
+The FP16 payload is exported in a block-major layout with 16 tokens per
+block, occupying 256\,MiB. A separate prefill of the same input is converted
+to an 8-bit MLX-LM KV cache with group size 64; all cache-state arrays, including quantization
+scales and biases, are serialized in layer/state order, occupying 136\,MiB.
+A seeded random-byte payload of 256\,MiB is the control.
+
+\paragraph{Page-wise lossless compression.}
+We independently compress every 16\,KiB page using LZ4, LZFSE, and ZLIB
+through Apple's Compression library~\cite{apple_compression}.
+There are 16,384 pages in each FP16 and random payload and 8,704 pages
+in the 8-bit payload. If a page does not shrink, we account for its
+original size. For original size $B$ and aggregate accounted size $B_c$,
+we report compression factor $R=B/B_c$ and space saving $S=1-B_c/B$.
+Accounting excludes external container/index metadata and runtime scratch
+space. We evaluate each payload/codec pair once; pages are units of
+accounting, not independent workload repetitions.
+
+\input{tables/offline}
+
+\paragraph{Results.}
+Table~\ref{tab:kv-lossless} shows that LZ4 saves only 0.10\% of the FP16
+payload; 98.22\% of its pages do not shrink. LZFSE and ZLIB save 6.04\%
+and 7.29\%, respectively. The random control does not shrink under any
+of the three codecs. Lossless compression of the already quantized
+payload saves a further 0.51--7.12\% relative to its own 136\,MiB baseline.
+None of the tested pages shrinks to half its original size or less.
+
+\input{tables/sizes}
+
+Quantization has a much larger observed size effect:
+the serialized 8-bit payload is 53.125\% of the FP16 payload, a 46.875\%
+reduction before further lossless compression (Table~\ref{tab:kv-sizes}).
+This comparison includes scales and biases but uses different serialization
+layouts; it does not isolate precision from layout effects on lossless
+compressibility. Quantization is lossy, and this experiment does not
+measure downstream answer quality, quantization/dequantization latency,
+or inference-time peak memory.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{output/pdf/kv_compression.pdf}
+  \caption{Two distinct size effects for one 2,048-token cache.
+  Left: additional page-wise lossless savings, normalized to each
+  payload's own input size. Right: serialized payload sizes before
+  lossless compression; the 8-bit state includes scales and biases.
+  No confidence intervals are shown because there is one input and
+  one evaluation per payload/codec pair.}
+  \label{fig:kv-compression}
+\end{figure*}
+
+\paragraph{Implications and scope.}
+For this cache instance and these page-wise codecs, generic lossless
+compression provides limited additional byte reduction, whereas
+application-level quantization offers a larger storage reduction that
+requires separate quality and runtime validation.
+An exploratory pressure experiment confirms movement of an anonymous
+KV-byte holder into the OS compressor's accounting, but its global
+counters cannot identify a KV-specific compressed size
+(Appendix~\ref{app:kv-live}). Thus, the lossless results above must not
+be interpreted as the compression ratio of the macOS kernel compressor,
+or as evidence that compression necessarily leads to swap.

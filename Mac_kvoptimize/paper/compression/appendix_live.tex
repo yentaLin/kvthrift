@@ -1,0 +1,53 @@
+\section{Exploratory OS Compression Observation}
+\label{app:kv-live}
+
+\paragraph{Protocol.}
+After constructing the payloads, the harness releases its model reference
+and clears the MLX allocator cache. It evaluates the payloads in the fixed
+order FP16, 8-bit, and random, once each in one session.
+An idle holder fills 2\,GiB of private anonymous mappings by repeating the
+payload and overwrites the first eight bytes of each page with a page
+identifier. It also retains its source payload and interpreter state.
+This is an anonymous-memory proxy, not a live Metal KV allocation.
+After a 10\,s settling period, a separate pressure process increases its
+allocation in 0.5\,GiB steps with 5\,s nominal dwell time and a 10\,GiB cap;
+it is configured to stop after two warning-level steps, subject to
+swap safety limits. The post-pressure snapshot is taken 5\,s after
+the pressure process exits, while the holder is still alive.
+There is a 20\,s interval between payload conditions.
+
+\paragraph{Counters.}
+Let $U$ denote the system-wide uncompressed-equivalent pages represented
+by the compressor counter and $C$ the system-wide pages occupied by the
+compressor, obtained through \texttt{host\_statistics64}~\cite{apple_vm_stats}.
+The exported \texttt{live\_ratio} is $\Delta U/\Delta C$, using snapshots
+before pressure allocation and after its release. These are net changes
+in system-wide gauges, not cumulative compressed-byte throughput.
+The per-process compressed counter reports uncompressed-equivalent
+accounting; it does not provide that process's compressed physical size.
+
+\input{tables/live}
+
+\paragraph{Observed behavior.}
+For the FP16 condition, the holder's compressed accounting rises from
+zero to approximately 2.247\,GiB, while its internal resident accounting
+falls from 2.261\,GiB to 0.0145\,GiB. Its footprint remains approximately
+2.262\,GiB. The system records 28.69\,MiB of swapout counter traffic and
+51.18\,MiB of device writes over the corresponding measurement window.
+These observations do not identify which process caused the writes or
+which data was swapped.
+
+\paragraph{Attribution limits.}
+In the FP16 window, $\Delta U=4.671$\,GiB exceeds the holder's entire
+approximately 2.262\,GiB footprint. The resulting ratio of 1.301 therefore
+contains changes from other processes and cannot be assigned to KV
+alone. The 8-bit and random ratios in Table~\ref{tab:kv-live} are likewise
+system-wide observations, not per-payload codec measurements.
+All conditions use the same nominal 2\,GiB mapping size, rather than
+the same logical token count; quantization's byte reduction is therefore
+not tested by this live comparison. Fixed condition order, different
+measurement durations, evolving swap/cache state, and background activity
+prevent a causal ranking of the three payloads. We do not report a
+KV-specific kernel compression factor, CPU overhead, or compression-induced
+swap cost. Independent repetitions with controlled order and better
+attribution are required for those claims.

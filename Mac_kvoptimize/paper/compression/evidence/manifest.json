@@ -1,0 +1,64 @@
+{
+  "source_run": "20261030_095411_phase3_f4",
+  "measurement_commit_recorded": "4bf7558dc779b396ca8b1edbdfa775836da593fd",
+  "original_metadata_sha256": "c1c372837a0976c56ebbe3026b6530e7a9f2e338e34bb141ecdd471bd28ba85e",
+  "note": "Source code copies are current inspected files, not asserted to match the measurement commit. Payload bytes and prompt token IDs were not retained by the original experiment.",
+  "files": [
+    {
+      "bundle_path": "data/offline.csv",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/results/20261030_095411_phase3_f4/offline.csv",
+      "sha256": "692b6912d0826ae2935e59ec0698aca936b8022b60bcc6f2d35110ef73dc6b79"
+    },
+    {
+      "bundle_path": "data/live.csv",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/results/20261030_095411_phase3_f4/live.csv",
+      "sha256": "6ebf8436b625b645efb5ce06bb8c3c21fcf218b8ab3d6d699d7b7685abfde050"
+    },
+    {
+      "bundle_path": "data/holder_kv_fp16.csv",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/results/20261030_095411_phase3_f4/holder_kv_fp16.csv",
+      "sha256": "d78899263b23d6d6fb5b6dd30a84528b3cadeeebf7badd0567c9b3a6b2a49cf1"
+    },
+    {
+      "bundle_path": "data/pressure_kv_fp16.csv",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/results/20261030_095411_phase3_f4/pressure_kv_fp16.csv",
+      "sha256": "6b12e5eca284938131d5d895ea0b2a163c437cc1f351db582c8379dd1e750812"
+    },
+    {
+      "bundle_path": "evidence/phase3_f4_kv_compress.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/bench/phase3_f4_kv_compress.py",
+      "sha256": "64803c711b94f398efaf566f91578a55971512995c92b97a1117f8c77b427641"
+    },
+    {
+      "bundle_path": "evidence/pagecomp.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/harness/pagecomp.py",
+      "sha256": "53b776fe80c79e3ba6a08d5e7e26d8263cb737b9193b8942ef609fd810173f3e"
+    },
+    {
+      "bundle_path": "evidence/hog.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/harness/hog.py",
+      "sha256": "c13a67f40594a2138a67993ea87b2ca71e277452436b96beae176755e3e6114d"
+    },
+    {
+      "bundle_path": "evidence/measure.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/harness/measure.py",
+      "sha256": "aa00f6ce017afe685cc5fd6dfb096ca3382429de48c02261543b18bceb6b17f7"
+    },
+    {
+      "bundle_path": "evidence/phase1b_paged_restore.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/bench/phase1b_paged_restore.py",
+      "sha256": "01f4bdbfa1f283190c5b2acb3d4dbf812c93688148d71aac277882e33f7f8aa6"
+    },
+    {
+      "bundle_path": "evidence/vmstat.py",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/harness/vmstat.py",
+      "sha256": "899b667d8fdf6738fd62d5646a803f16aef2df84b71abf749d38247de626dd2e"
+    },
+    {
+      "bundle_path": "data/run_metadata.json",
+      "original_path": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/results/20261030_095411_phase3_f4/meta.json",
+      "transformation": "Selected metadata fields; original meta.json hash recorded separately.",
+      "sha256": "46ab95a43a2eed115af93e2d27620c408d6b8de2138c2b544bab76685faf9518"
+    }
+  ]
+}

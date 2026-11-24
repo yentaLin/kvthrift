@@ -1,0 +1,14 @@
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\caption{Serialized KV payload sizes before lossless compression. The 8-bit payload includes quantization scales and biases; this is a lossy-format size comparison, not a quality or peak-memory result.}
+\label{tab:kv-sizes}
+\begin{tabular}{lrrr}
+\toprule
+KV format & MiB & Relative & Saved \\
+\midrule
+FP16 & 256 & 100.000\% & 0.000\% \\
+8-bit & 136 & 53.125\% & 46.875\% \\
+\bottomrule
+\end{tabular}
+\end{table}

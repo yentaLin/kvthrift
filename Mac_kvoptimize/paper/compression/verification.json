@@ -1,0 +1,120 @@
+{
+  "offline_pairs": 9,
+  "live_conditions": 3,
+  "independent_inputs": 1,
+  "q8_relative_size": 0.53125,
+  "offline": [
+    {
+      "payload": "kv_fp16",
+      "codec": "lz4",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 268153861,
+      "saved_percent": 0.10490231215953827
+    },
+    {
+      "payload": "kv_fp16",
+      "codec": "lzfse",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 252208623,
+      "saved_percent": 6.044966354966164
+    },
+    {
+      "payload": "kv_fp16",
+      "codec": "zlib",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 248863274,
+      "saved_percent": 7.29120597243309
+    },
+    {
+      "payload": "kv_q8",
+      "codec": "lz4",
+      "input_bytes": 142606336,
+      "accounted_stored_bytes": 141880783,
+      "saved_percent": 0.5087803391849333
+    },
+    {
+      "payload": "kv_q8",
+      "codec": "lzfse",
+      "input_bytes": 142606336,
+      "accounted_stored_bytes": 134829479,
+      "saved_percent": 5.453374105341291
+    },
+    {
+      "payload": "kv_q8",
+      "codec": "zlib",
+      "input_bytes": 142606336,
+      "accounted_stored_bytes": 132447282,
+      "saved_percent": 7.123844763811893
+    },
+    {
+      "payload": "random",
+      "codec": "lz4",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 268435456,
+      "saved_percent": 0.0
+    },
+    {
+      "payload": "random",
+      "codec": "lzfse",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 268435456,
+      "saved_percent": 0.0
+    },
+    {
+      "payload": "random",
+      "codec": "zlib",
+      "input_bytes": 268435456,
+      "accounted_stored_bytes": 268435456,
+      "saved_percent": 0.0
+    }
+  ],
+  "fp16_holder_before": {
+    "t_ns": "220017499833",
+    "state": "hold",
+    "target_bytes": "2147483648",
+    "allocated_bytes": "2147483648",
+    "touched_bytes": "0",
+    "footprint": "2429261440",
+    "pressure_level": "1",
+    "swap_used": "0",
+    "swapouts_since_start_bytes": "0",
+    "compressor_pages": "57647",
+    "uncompressed_in_compressor_pages": "175116",
+    "pid_pageins": "0",
+    "compressed_bytes": "0",
+    "internal_bytes": "2427764736",
+    "touch_pages": "",
+    "touch_ms": "",
+    "touch_p50_us": "",
+    "touch_p99_us": "",
+    "touch_max_us": "",
+    "reason": ""
+  },
+  "fp16_holder_after": {
+    "t_ns": "292725764166",
+    "state": "hold",
+    "target_bytes": "2147483648",
+    "allocated_bytes": "2147483648",
+    "touched_bytes": "0",
+    "footprint": "2429277824",
+    "pressure_level": "1",
+    "swap_used": "30081024",
+    "swapouts_since_start_bytes": "30081024",
+    "compressor_pages": "292898",
+    "uncompressed_in_compressor_pages": "481267",
+    "pid_pageins": "0",
+    "compressed_bytes": "2412183552",
+    "internal_bytes": "15597568",
+    "touch_pages": "",
+    "touch_ms": "",
+    "touch_p50_us": "",
+    "touch_p99_us": "",
+    "touch_max_us": "",
+    "reason": ""
+  },
+  "all_bundled_source_hashes_match": true,
+  "latex_structural_checks_pass": true,
+  "latex_compiled": false,
+  "latex_compile_note": "No local LaTeX engine; compile main.tex in Overleaf with pdfLaTeX.",
+  "pdf_visual_review": "Recorded separately in visual_review.json after raster inspection."
+}

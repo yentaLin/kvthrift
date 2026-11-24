@@ -1,0 +1,23 @@
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{3pt}
+\caption{Page-wise lossless compression of one KV instance and a random control. Savings are relative to each payload's own size; unchanged is the fraction of pages that do not shrink.}
+\label{tab:kv-lossless}
+\begin{tabular}{llrrr}
+\toprule
+Payload & Codec & Factor & Saved & Unchanged \\
+\midrule
+FP16 & LZ4 & 1.001$\times$ & 0.10\% & 98.22\% \\
+FP16 & LZFSE & 1.064$\times$ & 6.04\% & 0.00\% \\
+FP16 & ZLIB & 1.079$\times$ & 7.29\% & 0.00\% \\
+\midrule
+8-bit & LZ4 & 1.005$\times$ & 0.51\% & 96.90\% \\
+8-bit & LZFSE & 1.058$\times$ & 5.45\% & 0.00\% \\
+8-bit & ZLIB & 1.077$\times$ & 7.12\% & 0.00\% \\
+\midrule
+Random & LZ4 & 1.000$\times$ & 0.00\% & 100.00\% \\
+Random & LZFSE & 1.000$\times$ & 0.00\% & 100.00\% \\
+Random & ZLIB & 1.000$\times$ & 0.00\% & 100.00\% \\
+\bottomrule
+\end{tabular}
+\end{table}
