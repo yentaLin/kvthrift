@@ -4,6 +4,9 @@ import unittest
 
 import numpy as np
 
+import pandas as pd
+
+from pressure_score import features
 from pressure_score.labels import label_run, seconds_to_next
 from pressure_score.pressure import build_schedule
 
@@ -100,6 +103,49 @@ class LabelTest(unittest.TestCase):
     def test_seconds_to_next(self):
         out = seconds_to_next(np.array([0.0, 1.0, 5.0]), [1.0, 4.0])
         self.assertEqual(list(out), [1.0, 3.0, np.inf])
+
+
+def synthetic_signals(n=40, dt=0.25, stale_rows=(), total=1_000_000, free=20_000, inactive=10_000, spec=30_000):
+    rows = []
+    for i in range(n):
+        rows.append({"t_mono": i * dt, "stale": int(i in stale_rows), "level": 1, "swap_used_bytes": 0,
+                     "total_pages": total, "page_size": 16384, "free_count": free + 100 * i,
+                     "inactive_count": inactive, "speculative_count": spec, "compressor_page_count": 1000,
+                     "total_uncompressed_pages_in_compressor": 3000,
+                     "compressions": 1000 * i, "decompressions": 0, "swapouts": 0, "swapins": 0, "pageins": 0})
+    for i in stale_rows:                     # a stale read repeats the previous counters
+        for k in ("compressions", "free_count"):
+            rows[i][k] = rows[i - 1][k]
+    return pd.DataFrame(rows)
+
+
+class FeatureTest(unittest.TestCase):
+    def test_rates_skip_stale_rows(self):
+        f = features.compute(synthetic_signals(stale_rows=(10,)))
+        self.assertAlmostEqual(f.loc[5, "compress__rate"], 4000.0)
+        self.assertAlmostEqual(f.loc[10, "compress__rate"], 4000.0)   # stale: carries the last fresh rate
+        self.assertAlmostEqual(f.loc[11, "compress__rate"], 4000.0)   # 2000 pages over 0.5 s
+        self.assertAlmostEqual(f.loc[20, "compress__ma1"], 4000.0)
+
+    def test_level_changes(self):
+        f = features.compute(synthetic_signals())
+        self.assertAlmostEqual(f.loc[20, "avail__now"], (20_000 + 2000 + 10_000) / 1e6)
+        self.assertAlmostEqual(f.loc[20, "avail__d1"], 400 / 1e6)     # 4 rows of +100 pages
+        self.assertAlmostEqual(f.loc[20, "comp_ratio__now"], 3.0)
+        self.assertTrue(np.isnan(f.loc[2, "avail__d1"]))               # no row 1 s back yet
+
+    def test_old_score_versions_differ_only_in_avail(self):
+        f = features.compute(synthetic_signals(n=8))
+        row = f.iloc[-1]
+        # fixed avail ~0.031 scores 0.6 on the avail term; with speculative ~0.061 only ~0.29
+        self.assertGreater(row["old_score_fixed"], row["old_score_orig"])
+        self.assertAlmostEqual(row["old_score_fixed"], 0.6)
+
+    def test_groups_cover_features(self):
+        self.assertEqual(len(features.FEATURES), len(set(features.FEATURES)))
+        f = features.compute(synthetic_signals(n=8))
+        for col in features.FEATURES:
+            self.assertIn(col, f.columns)
 
 
 if __name__ == "__main__":
