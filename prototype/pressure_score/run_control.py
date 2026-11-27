@@ -6,7 +6,7 @@
 
 Run from prototype/:
 
-    python -m pressure_score.run_control --shape ramp --method zero-one --target-frac 1.0 \\
+    python -m pressure_score.run_control --shape ramp --method random --target-frac 1.0 \\
         --victim-mib 1024 --victim-data mixed --rep 1
 
 Output: pressure_score/results/<UTC time>_1a_control_<settings>/ with
@@ -132,7 +132,7 @@ def stop_child(proc: subprocess.Popen, timeout_s: float = 20.0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--shape", choices=SHAPES, required=True)
-    ap.add_argument("--method", choices=METHODS, default="zero-one")
+    ap.add_argument("--method", choices=METHODS, default="random")
     ap.add_argument("--target-frac", type=float, default=1.0)
     ap.add_argument("--victim-mib", type=int, default=1024)
     ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
@@ -147,7 +147,7 @@ def main():
     a = ap.parse_args()
     if a.baseline_s + a.window_s + a.recovery_s > 105:
         raise SystemExit("phases add up to more than 105 s (the 2-minute rule)")
-    if not shutil.which("stress-ng") and a.shape != "none":
+    if not shutil.which("stress-ng") and (a.shape == "cpu" or (a.shape != "none" and a.method != "random")):
         raise SystemExit("stress-ng not found (brew install stress-ng)")
     if not a.allow_battery and not on_ac():
         raise SystemExit("not on AC power (use --allow-battery for a smoke test)")

@@ -1,9 +1,16 @@
-"""Pressure for the 1a control runs: stress-ng instances started and stopped on a timetable.
+"""Pressure for the 1a control runs: memory-holding processes started and stopped on a timetable.
 
-Each memory instance is one `stress-ng --vm 1 --vm-bytes 256M --vm-hang 0` process: it writes
-its memory once with the chosen pattern and then holds it idle, so it uses no CPU after the
-fill (design 6.1.1).  Patterns: zero-one (compressible), lfsr32 (incompressible).  rand-set is
-refused: it repeats one random byte per 8-byte chunk and compresses well.
+Each memory instance is one process that writes 256 MiB once and then holds it idle, so it uses
+no CPU after the fill (design 6.1.1).  --method picks what is written:
+
+    random     pressure_score.hog: raw PCG64 output, incompressible.  The main method.
+    lfsr32     `stress-ng --vm 1 --vm-bytes 256M --vm-hang 0 --vm-method lfsr32`: compressible,
+               about 2.8x on this machine (consecutive LFSR outputs are regular)
+    zero-one   the same with --vm-method zero-one: compresses 3.5-5x
+
+Measured 2026-11-27 (README run log): with lfsr32 the macOS compressor held 12.0 GB in 4.2 GB and
+11.4 GB of pressure never forced a swap-out.  rand-set is refused: it repeats one random byte per
+8-byte chunk and compresses well.
 
 Shapes over the pressure window (default 60 s), n = number of instances:
 
@@ -20,6 +27,7 @@ Everything stops at the end of the window (PressureRunner.stop_all).
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import psutil
@@ -27,7 +35,8 @@ import psutil
 MiB = 2**20
 INSTANCE_MIB = 256
 SHAPES = ("step", "ramp", "burst", "saw", "cpu", "none")
-METHODS = ("zero-one", "lfsr32")
+METHODS = ("random", "lfsr32", "zero-one")
+PROTOTYPE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def build_schedule(shape: str, n: int, window_s: float = 60.0) -> list:
@@ -70,7 +79,7 @@ def build_schedule(shape: str, n: int, window_s: float = 60.0) -> list:
 
 
 class PressureRunner:
-    def __init__(self, method: str = "zero-one", shape: str = "ramp", timeout_s: float = 180.0):
+    def __init__(self, method: str = "random", shape: str = "ramp", timeout_s: float = 180.0):
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS} (rand-set compresses well; see the module docstring)")
         self.method, self.shape, self.timeout_s = method, shape, timeout_s
@@ -79,12 +88,16 @@ class PressureRunner:
     def _cmd(self):
         if self.shape == "cpu":
             return ["stress-ng", "--cpu", "1", "--timeout", f"{self.timeout_s:.0f}s", "--quiet"]
+        if self.method == "random":
+            return [sys.executable, "-m", "pressure_score.hog", "--mib", str(INSTANCE_MIB),
+                    "--timeout", f"{self.timeout_s:.0f}"]
         return ["stress-ng", "--vm", "1", "--vm-bytes", f"{INSTANCE_MIB}M", "--vm-hang", "0",
                 "--vm-method", self.method, "--timeout", f"{self.timeout_s:.0f}s", "--quiet"]
 
     def start(self, i: int):
         # own session: stopping the group also stops stress-ng's worker children
-        self.procs[i] = subprocess.Popen(self._cmd(), start_new_session=True,
+        env = {**os.environ, "PYTHONPATH": PROTOTYPE}
+        self.procs[i] = subprocess.Popen(self._cmd(), start_new_session=True, cwd=PROTOTYPE, env=env,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self, i: int):

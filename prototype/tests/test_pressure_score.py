@@ -49,6 +49,23 @@ class ScheduleTest(unittest.TestCase):
         s = build_schedule("burst", 1, window_s=30.0)
         self.assertEqual([e[0] for e in s], [0, 3, 10, 13, 20, 23])
 
+    def test_random_method_uses_the_hog(self):
+        from pressure_score.pressure import PressureRunner
+        cmd = PressureRunner(method="random", shape="ramp")._cmd()
+        self.assertIn("pressure_score.hog", cmd)
+        self.assertIn("--timeout", cmd)
+        self.assertEqual(PressureRunner(method="lfsr32", shape="ramp")._cmd()[0], "stress-ng")
+
+    def test_hog_data_does_not_compress(self):
+        import zlib
+        from pressure_score.hog import fill_random
+        buf = np.empty(4 * 2**20, dtype=np.uint8)
+        fill_random(buf, seed=1)
+        self.assertGreater(len(zlib.compress(buf.tobytes(), 6)) / buf.nbytes, 0.99)
+        other = np.empty_like(buf)
+        fill_random(other, seed=2)
+        self.assertFalse(np.array_equal(buf[:4096], other[:4096]))   # different seeds, different pages
+
     def test_rand_set_refused(self):
         from pressure_score.pressure import PressureRunner
         with self.assertRaises(ValueError):
