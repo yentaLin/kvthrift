@@ -1,0 +1,377 @@
+"""Analysis of the 1a control runs (design section 5): which signals make up the pressure score.
+
+    python -m pressure_score.analyze pressure_score/results [more run dirs ...] \\
+        [--k 5] [--harm p99] [--horizon 3] [--lead 2] [--fa 0.05] [--include-invalid]
+
+Writes pressure_score/results/<UTC time>_1a_analysis/:
+
+    meta.json            inputs, parameters, commit
+    runs.csv             every run found: used or not and why, stale share, onsets, baseline p99
+    single.csv           each signal alone (fitted on its features)
+    compare.csv          old score (original and avail-fixed), best single signal, selected
+                         formula, all signals, gradient-boosted trees (interaction check)
+    A_forward.csv        forward selection, one signal at a time           fig_A_forward.png
+    B_ablation.csv       all signals minus one                              fig_B_ablation.png
+    C_corr.csv           Spearman correlation of the signals on calm rows   fig_C_corr.png
+    D_stability.csv      B per condition (shape, data, victim)              fig_D_stability.png
+    E_response.csv       label rate per value bin of each signal            fig_E_response.png
+    formula.json         the selected formula, fitted on all calm rows
+    control.csv          victim p99 by load (none, cpu, memory fill, memory hold)  fig_control.png
+    timeline_<run>.csv   per run: pressure, signals, victim p99, events     fig_timeline_<run>.png
+
+Every figure is drawn from the CSV next to it.  Model: logistic regression on standardised
+features (rates log1p first).  Folds hold out a whole shape (or a whole run when fewer than two
+shapes have onsets); thresholds are set on the training folds (evaluate.py).
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import time
+
+import numpy as np
+import pandas as pd
+
+from . import dataset
+from . import evaluate as ev
+from .features import GROUPS, HAND_VALUES
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPRESENTATIVE = {g: (cols[1] if len(cols) > 1 and cols[1].endswith("__ma1") else cols[0]) for g, cols in GROUPS.items()}
+CONDITIONS = ("shape", "method", "victim_data", "victim_mib", "target_frac")
+
+
+def _dump(obj, path):
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, default=float)
+
+
+def _round(d: dict) -> dict:
+    return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in d.items()}
+
+
+class Study:
+    def __init__(self, rows: pd.DataFrame, a):
+        self.a = a
+        self.y = f"y_{a.horizon:g}"
+        self.calm = ev.calm_rows(rows)
+        self.events = ev.onset_events(rows)
+        self.kw = dict(y=self.y, lead_s=a.lead, far_s=a.far)
+
+    def run(self, groups=None, fixed=None, kind="logistic"):
+        cols = ev.columns(groups) if groups else None
+        score, thr = ev.oof_scores(self.calm, cols=cols, fixed=fixed, kind=kind, y=self.y, fa=self.a.fa, far_s=self.a.far)
+        return score, thr, ev.metrics(self.calm, self.events, score, thr, **self.kw)
+
+    @staticmethod
+    def better(m1: dict, m2: dict) -> bool:
+        """m1 better than m2: higher early recall, then higher AUC."""
+        key = lambda m: (np.nan_to_num(m["early_recall"], nan=-1), np.nan_to_num(m["auc"], nan=-1))
+        return key(m1) > key(m2)
+
+
+def forward(study: Study, groups: list) -> pd.DataFrame:
+    chosen, rows = [], []
+    left = list(groups)
+    while left:
+        best = None
+        for g in left:
+            _, _, m = study.run(chosen + [g])
+            if best is None or study.better(m, best[1]):
+                best = (g, m)
+        chosen.append(best[0])
+        left.remove(best[0])
+        rows.append({"step": len(chosen), "added": best[0], "signals": "+".join(chosen), **best[1]})
+        print(f"  A forward {len(chosen):2d}: +{best[0]:<11s} early recall {best[1]['early_recall']:.3f}  auc {best[1]['auc']:.3f}", flush=True)
+    return pd.DataFrame(rows)
+
+
+def select(fwd: pd.DataFrame, tolerance: float = 0.02, cap: int = 4) -> list:
+    """Smallest prefix within `tolerance` of the best early recall, at most `cap` signals."""
+    best = fwd["early_recall"].max()
+    ok = fwd[(fwd["early_recall"] >= best - tolerance) & (fwd["step"] <= cap)]
+    row = ok.iloc[0] if len(ok) else fwd[fwd["step"] <= cap].sort_values("early_recall").iloc[-1]
+    return row["signals"].split("+")
+
+
+def condition_masks(calm: pd.DataFrame):
+    for c in CONDITIONS:
+        for v in sorted(calm[c].dropna().unique(), key=str):
+            yield c, v, (calm[c] == v).to_numpy()
+
+
+def fit_formula(study: Study, groups: list) -> dict:
+    cols = ev.columns(groups)
+    calm = study.calm
+    m = ev.make_model(cols).fit(calm[cols].to_numpy(float), calm[study.y].to_numpy())
+    scaler, lr = m.named_steps["standardscaler"], m.named_steps["logisticregression"]
+    score = m.predict_proba(calm[cols].to_numpy(float))[:, 1]
+    thr = ev.threshold(score, calm["to_onset"].to_numpy(), study.a.fa, study.a.far)
+    return {"signals": groups, "features": cols, "intercept": float(lr.intercept_[0]),
+            "coef_standardised": dict(zip(cols, map(float, lr.coef_[0]))),
+            "feature_mean_after_log1p": dict(zip(cols, map(float, scaler.mean_))),
+            "feature_std_after_log1p": dict(zip(cols, map(float, scaler.scale_))),
+            "threshold_at_fa": thr, "fa": study.a.fa, "horizon_s": study.a.horizon,
+            "note": "score = sigmoid(intercept + sum coef * (x' - mean) / std), x' = log1p(x) for rate features"}
+
+
+def response_curves(calm: pd.DataFrame, y: str, bins: int = 10) -> pd.DataFrame:
+    out = []
+    for g, col in REPRESENTATIVE.items():
+        x, yy = calm[col].to_numpy(float), calm[y].to_numpy(float)
+        ok = np.isfinite(x) & np.isfinite(yy)
+        if ok.sum() < bins:
+            continue
+        edges = np.unique(np.quantile(x[ok], np.linspace(0, 1, bins + 1)))
+        if len(edges) < 2:
+            continue
+        idx = np.clip(np.searchsorted(edges, x[ok], side="right") - 1, 0, len(edges) - 2)
+        for b in range(len(edges) - 1):
+            sel = idx == b
+            if sel.any():
+                out.append({"signal": g, "feature": col, "bin": b, "lo": edges[b], "hi": edges[b + 1],
+                            "x_median": float(np.median(x[ok][sel])), "rate": float(yy[ok][sel].mean()),
+                            "n": int(sel.sum()), "hand_value": HAND_VALUES.get(col, (None, np.nan))[1],
+                            "hand_label": HAND_VALUES.get(col, (None, None))[0]})
+    return pd.DataFrame(out)
+
+
+def control_table(rows: pd.DataFrame) -> pd.DataFrame:
+    def load(r):
+        if r["phase"] == "baseline":
+            return "baseline"
+        if r["phase"] != "pressure":
+            return None
+        if r["shape"] in ("none", "cpu"):
+            return r["shape"]
+        return "memory: filling" if r["filling"] == 1 else "memory: holding"
+    df = rows[["run", "shape", "phase", "filling", "p99_1s"]].copy()
+    df["load"] = df.apply(load, axis=1)
+    return df.dropna(subset=["load", "p99_1s"])[["run", "shape", "load", "p99_1s"]]
+
+
+# ------------------------------------------------------------------ figures (from the CSVs)
+
+def figures(out: str, runs: pd.DataFrame, rows: pd.DataFrame, a):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    def save(fig, name):
+        fig.tight_layout()
+        fig.savefig(os.path.join(out, name), dpi=130)
+        plt.close(fig)
+
+    p = lambda n: os.path.join(out, n)
+    if os.path.exists(p("A_forward.csv")):
+        f = pd.read_csv(p("A_forward.csv"))
+        fig, ax = plt.subplots(figsize=(7, 4))
+        ax.plot(f["step"], f["early_recall"], "o-", label="early recall")
+        ax.plot(f["step"], f["auc"], "s--", label="AUC")
+        for s, g, r in zip(f["step"], f["added"], f["early_recall"]):
+            ax.annotate("+" + g, (s, r), textcoords="offset points", xytext=(0, 6), ha="center", fontsize=8)
+        ax.set(xlabel="signals in the model", ylabel="held-out score", ylim=(0, 1.05),
+               title=f"A. forward selection (FA {a.fa:.0%}, lead >= {a.lead:g} s)")
+        ax.legend()
+        save(fig, "fig_A_forward.png")
+    if os.path.exists(p("B_ablation.csv")):
+        f = pd.read_csv(p("B_ablation.csv")).sort_values("drop_early_recall")
+        fig, ax = plt.subplots(figsize=(7, 4))
+        ax.barh(f["dropped"], f["drop_early_recall"])
+        ax.set(xlabel="early recall lost when the signal is removed", title="B. all signals minus one")
+        save(fig, "fig_B_ablation.png")
+    if os.path.exists(p("C_corr.csv")):
+        c = pd.read_csv(p("C_corr.csv"), index_col=0)
+        fig, ax = plt.subplots(figsize=(6.5, 5.5))
+        im = ax.imshow(c.to_numpy(), vmin=-1, vmax=1, cmap="RdBu_r")
+        ax.set_xticks(range(len(c)), c.columns, rotation=60, ha="right", fontsize=8)
+        ax.set_yticks(range(len(c)), c.index, fontsize=8)
+        fig.colorbar(im, ax=ax, label="Spearman")
+        ax.set_title("C. correlation between signals (calm rows)")
+        save(fig, "fig_C_corr.png")
+    if os.path.exists(p("D_stability.csv")):
+        d = pd.read_csv(p("D_stability.csv"))
+        if len(d):
+            d["condition"] = d["condition"] + "=" + d["value"].astype(str)
+            piv = d.pivot_table(index="dropped", columns="condition", values="drop_early_recall")
+            fig, ax = plt.subplots(figsize=(max(6, 0.6 * piv.shape[1] + 3), 0.4 * len(piv) + 2))
+            im = ax.imshow(piv.to_numpy(), cmap="Reds", vmin=0)
+            ax.set_xticks(range(piv.shape[1]), piv.columns, rotation=60, ha="right", fontsize=8)
+            ax.set_yticks(range(len(piv)), piv.index, fontsize=8)
+            fig.colorbar(im, ax=ax, label="early recall lost")
+            ax.set_title("D. is a signal key in every condition?")
+            save(fig, "fig_D_stability.png")
+    if os.path.exists(p("E_response.csv")):
+        e = pd.read_csv(p("E_response.csv"))
+        sigs = list(dict.fromkeys(e["signal"]))
+        if sigs:
+            ncol = 4
+            nrow = int(np.ceil(len(sigs) / ncol))
+            fig, axes = plt.subplots(nrow, ncol, figsize=(3.2 * ncol, 2.6 * nrow), squeeze=False)
+            for ax, g in zip(axes.flat, sigs):
+                s = e[e["signal"] == g]
+                ax.plot(s["x_median"], s["rate"], "o-")
+                hv = s["hand_value"].iloc[0]
+                if np.isfinite(hv):
+                    ax.axvline(hv, color="gray", ls="--", lw=1, label=f"hand: {s['hand_label'].iloc[0]}")
+                    ax.legend(fontsize=7)
+                ax.set_title(s["feature"].iloc[0], fontsize=9)
+                ax.set_ylim(0, 1)
+            for ax in list(axes.flat)[len(sigs):]:
+                ax.axis("off")
+            fig.suptitle(f"E. share of calm rows followed by an onset within {a.horizon:g} s, by signal value")
+            save(fig, "fig_E_response.png")
+    if os.path.exists(p("compare.csv")):
+        c = pd.read_csv(p("compare.csv"))
+        fig, ax = plt.subplots(figsize=(7, 4))
+        x = np.arange(len(c))
+        ax.bar(x - 0.2, c["early_recall"], 0.4, label="early recall")
+        ax.bar(x + 0.2, c["false_alarm"], 0.4, label="false alarm (held out)")
+        ax.axhline(a.fa, color="gray", ls=":", lw=1)
+        ax.set_xticks(x, c["model"], rotation=30, ha="right", fontsize=8)
+        ax.set(ylim=(0, 1.05), title="old score vs the selected formula")
+        ax.legend()
+        save(fig, "fig_compare.png")
+    if os.path.exists(p("control.csv")):
+        c = pd.read_csv(p("control.csv"))
+        order = [x for x in ("baseline", "none", "cpu", "memory: filling", "memory: holding") if x in set(c["load"])]
+        if order:
+            fig, ax = plt.subplots(figsize=(7, 4))
+            ax.boxplot([c.loc[c["load"] == o, "p99_1s"] for o in order], tick_labels=order, showfliers=False)
+            ax.set_yscale("log")
+            ax.set(ylabel="victim p99 over 1 s (µs)", title="is the slowdown caused by memory?")
+            save(fig, "fig_control.png")
+    for run in runs.loc[runs["used"], "run"].head(a.max_timelines):
+        tl = pd.read_csv(p(f"timeline_{run}.csv"))
+        base = float(runs.loc[runs["run"] == run, "base_p99_us"].iloc[0])
+        fig, ax = plt.subplots(3, 1, figsize=(9, 7), sharex=True)
+        ax[0].plot(tl["t_run"], tl["pressure_mib"], color="k")
+        ax[0].set_ylabel("stress-ng MiB")
+        for col in ("decompress__ma1", "compress__ma1", "swapout__ma1"):
+            ax[1].plot(tl["t_run"], tl[col] + 1, label=col.split("__")[0])
+        ax[1].set_yscale("log")
+        ax[1].set_ylabel("pages/s (+1)")
+        tw = ax[1].twinx()
+        tw.plot(tl["t_run"], tl["avail__now"], color="gray", ls="--", label="avail")
+        tw.set_ylabel("avail")
+        ax[1].legend(fontsize=7, loc="upper left")
+        ax[2].plot(tl["t_run"], tl["p99_1s"], color="tab:red")
+        ax[2].axhline(a.k * base, color="tab:red", ls=":", lw=1)
+        ax[2].set_yscale("log")
+        ax[2].set_ylabel("victim p99 1 s (µs)")
+        for t0, sl in zip(tl["t_run"], tl["slow"]):
+            if sl == 1:
+                for x in ax:
+                    x.axvspan(t0 - 0.125, t0 + 0.125, color="tab:red", alpha=0.08, lw=0)
+        for t0 in tl.loc[tl["onset"] == 1, "t_run"]:
+            for x in ax:
+                x.axvline(t0, color="tab:red", lw=1)
+        ax[2].set_xlabel("seconds since the baseline started")
+        ax[0].set_title(run, fontsize=8)
+        save(fig, f"fig_timeline_{run}.png")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="+")
+    ap.add_argument("--k", type=float, default=5.0, help="slow: p99 over 1 s > k x baseline")
+    ap.add_argument("--harm", choices=["p99", "slowfrac"], default="p99")
+    ap.add_argument("--horizon", type=float, default=3.0, choices=[1.0, 3.0, 5.0, 10.0])
+    ap.add_argument("--lead", type=float, default=2.0, help="warning must hold this long before the onset")
+    ap.add_argument("--fa", type=float, default=0.05)
+    ap.add_argument("--far", type=float, default=10.0, help="far negative: no onset within this many s")
+    ap.add_argument("--include-invalid", action="store_true")
+    ap.add_argument("--max-timelines", type=int, default=12)
+    ap.add_argument("--out-root", default=os.path.join(HERE, "results"))
+    a = ap.parse_args()
+
+    rows, runs = dataset.load_runs(a.paths, include_invalid=a.include_invalid, k=a.k, harm=a.harm)
+    out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1a_analysis")
+    os.makedirs(out)
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip()
+    meta = {"name": os.path.basename(out), "params": vars(a), "commit": commit,
+            "runs_found": len(runs), "runs_used": int(runs["used"].sum()) if len(runs) else 0}
+    runs.to_csv(os.path.join(out, "runs.csv"), index=False)
+    print(f"runs: {meta['runs_used']} used of {meta['runs_found']} found -> {out}")
+    if rows.empty:
+        meta["result"] = "no usable runs"
+        _dump(meta, os.path.join(out, "meta.json"))
+        return
+
+    keep = ["t_run", "pressure_mib", "decompress__ma1", "compress__ma1", "swapout__ma1", "avail__now",
+            "p99_1s", "slow", "onset", "calm"]
+    for run, r in rows.groupby("run"):
+        r[keep].to_csv(os.path.join(out, f"timeline_{run}.csv"), index=False)
+    control_table(rows).to_csv(os.path.join(out, "control.csv"), index=False)
+
+    study = Study(rows, a)
+    n_events = len(study.events)
+    meta.update(calm_rows=len(study.calm), onsets=n_events, label=study.y)
+    print(f"calm rows {len(study.calm)}, onsets {n_events}")
+    if n_events == 0 or study.calm[study.y].nunique() < 2:
+        meta["result"] = "no onsets: nothing to predict (only timelines and control written)"
+        _dump(meta, os.path.join(out, "meta.json"))
+        figures(out, runs, rows, a)
+        print(meta["result"])
+        return
+
+    groups = list(GROUPS)
+    single = []
+    for g in groups:
+        _, _, m = study.run([g])
+        single.append({"signal": g, **m})
+    single = pd.DataFrame(single).sort_values(["early_recall", "auc"], ascending=False)
+    single.to_csv(os.path.join(out, "single.csv"), index=False)
+
+    fwd = forward(study, groups)
+    fwd.to_csv(os.path.join(out, "A_forward.csv"), index=False)
+    chosen = select(fwd)
+
+    s_full, t_full, m_full = study.run(groups)
+    abl, stab, scores = [], [], {}
+    for g in groups:
+        s, t, m = study.run([x for x in groups if x != g])
+        scores[g] = (s, t)
+        abl.append({"dropped": g, **m, "drop_early_recall": m_full["early_recall"] - m["early_recall"],
+                    "drop_auc": m_full["auc"] - m["auc"]})
+    pd.DataFrame(abl).to_csv(os.path.join(out, "B_ablation.csv"), index=False)
+    for c, v, mask in condition_masks(study.calm):
+        full = ev.metrics(study.calm, study.events, s_full, t_full, mask=mask, **study.kw)
+        for g, (s, t) in scores.items():
+            m = ev.metrics(study.calm, study.events, s, t, mask=mask, **study.kw)
+            stab.append({"condition": c, "value": v, "dropped": g, "events": m["events"],
+                         "drop_early_recall": full["early_recall"] - m["early_recall"]})
+    pd.DataFrame(stab).to_csv(os.path.join(out, "D_stability.csv"), index=False)
+
+    reps = [REPRESENTATIVE[g] for g in groups]
+    corr = study.calm[reps].rank().corr()
+    corr.index = corr.columns = groups
+    corr.to_csv(os.path.join(out, "C_corr.csv"))
+    response_curves(study.calm, study.y).to_csv(os.path.join(out, "E_response.csv"), index=False)
+
+    cmp_rows = []
+    for name, kw in [("old score (original)", {"fixed": "old_score_orig"}),
+                     ("old score (avail fixed)", {"fixed": "old_score_fixed"}),
+                     (f"best single: {single.iloc[0]['signal']}", {"groups": [single.iloc[0]["signal"]]}),
+                     (f"selected: {'+'.join(chosen)}", {"groups": chosen}),
+                     ("all signals", {"groups": groups}),
+                     ("all signals, trees", {"groups": groups, "kind": "tree"})]:
+        _, _, m = study.run(**kw)
+        cmp_rows.append({"model": name, **m})
+    pd.DataFrame(cmp_rows).to_csv(os.path.join(out, "compare.csv"), index=False)
+    formula = fit_formula(study, chosen)
+    _dump(formula, os.path.join(out, "formula.json"))
+
+    meta["selected"] = chosen
+    meta["compare"] = [_round(r) for r in cmp_rows]
+    _dump(meta, os.path.join(out, "meta.json"))
+    figures(out, runs, rows, a)
+    print("\nselected signals:", " + ".join(chosen))
+    print(pd.DataFrame(cmp_rows)[["model", "early_recall", "false_alarm", "auc", "median_lead_s", "events"]]
+          .to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+    print(f"\n-> {out}")
+
+
+if __name__ == "__main__":
+    main()
