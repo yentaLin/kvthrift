@@ -40,6 +40,7 @@
 | avail | (free + inactive + speculative) / 總頁數 | 比例 |
 | free | `free_count` | 頁 |
 | 壓縮器大小 | `compressor_page_count` | 頁 |
+| 壓縮器內的原始頁數 | `total_uncompressed_pages_in_compressor`（除以上一列 = 全系統壓縮比） | 頁 |
 | swap 使用量 | `vm.swapusage` | bytes |
 | 受害程式 page-in | `proc_pid_rusage`（計時程式與瀏覽器） | 次/s |
 
@@ -87,10 +88,32 @@ H_t(T) = 1  如果 (t, t+T] 之間有任何區間有傷害，否則 0       T �
 
 | 項目 | 要確認什麼 | 狀態 |
 |---|---|---|
-| stress-ng | 能否安裝；`--vm` 在 macOS 上能否穩定佔住指定的 MiB；寫入的資料能不能控制成可壓縮或不可壓縮 | Homebrew 有 0.22.02，尚未安裝（需要你執行 `brew install stress-ng`） |
+| stress-ng | 能否安裝；`--vm` 在 macOS 上能否穩定佔住指定的 MiB；寫入的資料能不能控制成可壓縮或不可壓縮 | 已安裝 0.22.02，部分確認（見 6.1.1） |
 | Speedometer 3 | 完整跑一次要幾分鐘；能否只跑部分子測試；結果能否自動存成 JSON | 未確認 |
 | 瀏覽器自動化 | 用哪個瀏覽器、怎麼自動啟動 Speedometer 並收回結果（Safari 的 safaridriver 第一次啟用需要 sudo，要由你執行） | 未確認 |
 | 開源專案 | 選一個編譯時間 60–90 秒、會用掉數 GB 記憶體的專案 | 未選 |
+
+#### 6.1.1 stress-ng 確認結果（2026-11-27，M1 16 GB，macOS 26.6.2）
+
+每項都用 `--vm 1 --vm-bytes 256M`、執行 5 秒，每 0.5 秒讀一次所有 stress-ng 程序的 `phys_footprint` 加總。
+
+| 測試 | 結果 |
+|---|---|
+| `--vm-keep`（持續重寫），`zero-one` 與 `rand-set` | 整段穩定在 259 MiB |
+| `--vm-hang 0`（寫一次後閒置），`zero-one` | 整段穩定在 259 MiB，結束時歸零 |
+| CPU：`--vm-keep`，`lfsr32` | 工作程序吃滿一個核心（100%） |
+| CPU：`--vm-hang 0`，`lfsr32` | 寫完後 0% |
+
+據此做的決定：
+
+- **主要用 `--vm-hang 0`**。`--vm-keep` 會佔滿一個 CPU 核心，受害程式變慢可能是搶 CPU 而不是記憶體，兩者分不開。
+  `--vm-keep` 只當變體（「一直在用記憶體的程式」），而且要加一組「同樣 CPU 負載、只佔 16 MiB」的對照，扣掉 CPU 的影響。
+- **資料種類**（依 man page 對各方法的說明）：
+  - 可壓縮：`zero-one`（整片記憶體先寫全 0、再寫全 1）。
+  - 不可壓縮：`lfsr32`（32 位元 LFSR 產生的偽隨機值）。
+  - **不要用 `rand-set`**：它在每 8 bytes 裡填同一個隨機 byte，其實很好壓縮，名稱容易誤導。
+- **還沒確認**：macOS 壓縮器實際對 `zero-one`／`lfsr32` 的壓縮比。這要有壓力才看得到，所以放在第一次執行時一起確認：
+  記錄器加記 `total_uncompressed_pages_in_compressor`，用 `它 / compressor_page_count` 得到全系統壓縮比。
 
 如果 stress-ng 在 macOS 上無法控制資料是否可壓縮，控制組改用自己寫的壓力產生器（參考 `experiments/exp9_victim_signal.py` 的 holder），並在報告中說明原因。
 
