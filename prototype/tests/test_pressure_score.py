@@ -238,6 +238,26 @@ class EvaluateTest(unittest.TestCase):
         self.assertLess(res["compress"]["early_recall"], 0.5)
         self.assertLessEqual(res["decompress"]["false_alarm"], 0.1)
 
+    def test_lead_stops_at_a_break(self):
+        from pressure_score.evaluate import metrics
+        t = np.arange(0.0, 20.0, 0.25)
+        keep = ~((t > 8.0) & (t < 10.0))              # the victim was not calm in (8, 10)
+        t = t[keep]
+        calm = pd.DataFrame({"run": "r", "t": t, "to_onset": 20.0 - t, "observed_s": 30.0, "y_3": (20.0 - t <= 3).astype(float)})
+        score = (((t >= 5) & (t <= 8)) | (t >= 10)).astype(float)
+        events = pd.DataFrame({"run": ["r"], "t": [20.0]})
+        m = metrics(calm, events, score, np.full(len(t), 0.5), lead_s=2.0)
+        self.assertEqual(m["early_recall"], 1.0)
+        self.assertAlmostEqual(m["median_lead_s"], 10.0)   # from 10 s, not from the earlier alarm at 5 s
+
+    def test_no_calm_row_at_decision_time_is_a_miss(self):
+        from pressure_score.evaluate import metrics
+        t = np.arange(0.0, 15.0, 0.25)                # calm rows stop 5 s before the onset
+        calm = pd.DataFrame({"run": "r", "t": t, "to_onset": 20.0 - t, "observed_s": 30.0, "y_3": 0.0})
+        events = pd.DataFrame({"run": ["r"], "t": [20.0]})
+        m = metrics(calm, events, np.ones(len(t)), np.full(len(t), 0.5), lead_s=2.0)
+        self.assertEqual(m["early_recall"], 0.0)
+
     def test_threshold_respects_ties(self):
         from pressure_score.evaluate import threshold
         score = np.array([0.0] * 60 + [0.5] * 35 + [0.8] * 5, float)

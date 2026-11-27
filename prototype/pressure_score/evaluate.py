@@ -5,10 +5,13 @@ Only calm rows (the victim is fine now) are predicted.  For a score and a thresh
     false alarm rate   share of far-negative calm rows (no onset within `far_s`, and those `far_s`
                        seconds observed) at or above it
     early recall       share of onsets whose decision row -- the last calm row at or before
-                       onset - `lead_s` -- is at or above it: at the last moment a release could
-                       still finish in time, the score said "release"
+                       onset - `lead_s`, at most `gap_s` before it -- is at or above it: at the last
+                       moment a release could still finish in time, the score said "release".
+                       No calm row in that half second counts as a miss.
     lead               for detected onsets, onset minus the start of the unbroken alarm run that
-                       contains the decision row
+                       contains the decision row.  The run breaks where two calm rows are more than
+                       `gap_s` apart (the victim was not calm in between), so an earlier, separate
+                       alarm is not counted as part of this warning; it is capped at `window_s`.
 
 "Any alarm in the 30 s before the onset" would not do: at a 5% false-alarm rate pure noise has
 about a hundred chances in that window and "detects" nearly every onset (it did, 7 of 8, in the
@@ -118,7 +121,7 @@ def onset_events(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def metrics(calm: pd.DataFrame, events: pd.DataFrame, score, thr, *, y="y_3", lead_s=2.0,
-            window_s=30.0, far_s=10.0, mask=None) -> dict:
+            window_s=30.0, far_s=10.0, gap_s=0.5, mask=None) -> dict:
     """mask: restrict to a subset of calm rows (and the events of the same runs/settings)."""
     score, thr = np.asarray(score, float), np.asarray(thr, float)
     sel = np.ones(len(calm), bool) if mask is None else np.asarray(mask, bool)
@@ -133,14 +136,16 @@ def metrics(calm: pd.DataFrame, events: pd.DataFrame, score, thr, *, y="y_3", le
     detected, leads = 0, []
     t_all, run_all = calm["t"].to_numpy(), calm["run"].to_numpy()
     for run, te in zip(ev["run"], ev["t"]):
-        idx = np.flatnonzero(sel & (run_all == run) & (t_all <= te - lead_s) & (t_all >= te - window_s))
+        # decision row: the last calm row at or before te - lead_s, and no more than gap_s before it
+        idx = np.flatnonzero(sel & (run_all == run) & (t_all <= te - lead_s) & (t_all >= te - lead_s - gap_s))
         if not len(idx):
-            continue                                  # no calm row early enough: counts as missed
-        j = idx[-1]                                   # decision row (calm rows are sorted by run, t)
+            continue                                  # no calm row at the decision time: missed
+        j = idx[-1]                                   # calm rows are sorted by run, t
         if alarm[j]:
             detected += 1
-            k = j
-            while k - 1 >= 0 and run_all[k - 1] == run and alarm[k - 1] and t_all[j] - t_all[k - 1] <= window_s:
+            k = j                                     # walk back while the alarm is unbroken
+            while (k - 1 >= 0 and run_all[k - 1] == run and alarm[k - 1]
+                   and t_all[k] - t_all[k - 1] <= gap_s and te - t_all[k - 1] <= window_s):
                 k -= 1
             leads.append(te - t_all[k])
     out.update(events=len(ev), early_recall=detected / len(ev) if len(ev) else np.nan,
