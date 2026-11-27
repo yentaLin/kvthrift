@@ -58,6 +58,37 @@
 - **1b**：用 1a 的機率決定開始／解除門檻、需要連續幾次、取樣頻率；同時選 T。
 - **1c**：其他程式的 page-in 什麼時候看得到（受害程式的記憶體被壓縮 vs 被 swap）。
 
+## 程式與執行方式（控制組）
+
+| 檔案 | 作用 |
+|---|---|
+| `sampler.py` | 每 0.25 秒記錄系統原始計數（唯一固定讀 `host_statistics64` 的程式） |
+| `victim.py` | 計時程式：記錄每一次記憶體存取的延遲 |
+| `pressure.py` | 依型態啟動／停止 stress-ng（step、ramp、burst、saw、cpu、none） |
+| `run_control.py` | 單次執行（約 105 秒）：前置檢查、三個階段、安全停止、`meta.json` |
+| `labels.py`、`features.py` | 標記（首次變慢）與特徵（速率、水位、變化率、舊分數兩版） |
+| `dataset.py`、`evaluate.py` | 讀入所有執行；以整次執行切分驗證、決策點的提早預警率 |
+| `analyze.py` | 五項分析、新舊比較、最後的公式、圖表（每張圖旁邊都有 CSV） |
+
+測試：`python -m tests.test_pressure_score`（不需要模型，約 2 秒）。
+
+所有指令都在 `prototype/` 底下執行，Python 用 `../.venv/bin/python`。
+
+1. **準備**：接電源、重新開機、只開 Terminal。swap 超過 1 GiB 的執行會被標成不合格。
+2. **第一次（確認流程與壓力量）**：
+
+       ../.venv/bin/python -m pressure_score.run_control --shape ramp --method zero-one --target-frac 1.0 --victim-mib 1024 --victim-data mixed --rep 1
+
+   看 `fig_timeline` 確認：壓力有上去、受害程式有變慢、沒有被安全機制提早停止。
+   如果一直沒變慢就把 `--target-frac` 調高，太早被停就調低。
+3. **對照組**（每天各 2 次）：`--shape none` 與 `--shape cpu`。
+4. **全部組合**：4 型態 × 2 壓力資料 × 2 受害大小 × 2 受害資料 × 3 次，每次約 105 秒。
+5. **分析**（可以隨時對目前已有的執行跑）：
+
+       ../.venv/bin/python -m pressure_score.analyze pressure_score/results
+
+注意：根目錄的 `.gitignore` 會忽略所有 `results/` 資料夾，所以執行結果預設不會進 git；要保存時用 `git add -f`。
+
 ## 執行紀錄
 
 | 日期 | 執行 | commit | 結果 | 備註 |
