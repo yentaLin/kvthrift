@@ -2,7 +2,8 @@
 
 Only calm rows (the victim is fine now) are predicted.  For a score and a threshold:
 
-    false alarm rate   share of far-negative calm rows (no onset within `far_s`) at or above it
+    false alarm rate   share of far-negative calm rows (no onset within `far_s`, and those `far_s`
+                       seconds observed) at or above it
     early recall       share of onsets whose decision row -- the last calm row at or before
                        onset - `lead_s` -- is at or above it: at the last moment a release could
                        still finish in time, the score said "release"
@@ -69,11 +70,16 @@ def folds(df: pd.DataFrame) -> list:
     return [(g, (df[key] != g).to_numpy(), (df[key] == g).to_numpy()) for g in sorted(df[key].unique())]
 
 
-def threshold(score: np.ndarray, to_onset: np.ndarray, fa: float, far_s: float) -> float:
+def far_negative(to_onset: np.ndarray, observed_s: np.ndarray, far_s: float) -> np.ndarray:
+    """Calm rows with no onset within far_s, where those far_s seconds were actually observed."""
+    return (to_onset > far_s) & (observed_s >= far_s)
+
+
+def threshold(score: np.ndarray, far: np.ndarray, fa: float) -> float:
     """Smallest threshold at which at most `fa` of the far negatives alarm (score >= threshold).
     A quantile would not do for scores with few distinct values (the old score): every tie at
     the quantile alarms, and the false-alarm rate came out at 32% instead of 5%."""
-    neg = np.sort(score[(to_onset > far_s) & np.isfinite(score)])
+    neg = np.sort(score[far & np.isfinite(score)])
     if not len(neg):
         return np.inf
     values = np.unique(neg)
@@ -88,19 +94,20 @@ def oof_scores(calm: pd.DataFrame, *, cols=None, fixed=None, kind="logistic", y=
     the existing column `fixed` (e.g. an old score) and only set the threshold per fold."""
     score = np.full(len(calm), np.nan)
     thr = np.full(len(calm), np.nan)
-    to_onset = calm["to_onset"].to_numpy()
+    far = far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), far_s)
     for _, tr, te in folds(calm):
         if fixed is not None:
             s_tr = calm.loc[tr, fixed].to_numpy(float)
             score[te] = calm.loc[te, fixed].to_numpy(float)
         else:
-            ytr = calm.loc[tr, y].to_numpy()
+            fit = tr & np.isfinite(calm[y].to_numpy())  # rows whose future was not observed: no label
+            ytr = calm.loc[fit, y].to_numpy()
             if len(np.unique(ytr)) < 2:
                 continue                              # no positive (or no negative) to learn from
-            m = make_model(cols, kind).fit(calm.loc[tr, cols].to_numpy(float), ytr)
+            m = make_model(cols, kind).fit(calm.loc[fit, cols].to_numpy(float), ytr)
             s_tr = m.predict_proba(calm.loc[tr, cols].to_numpy(float))[:, 1]
             score[te] = m.predict_proba(calm.loc[te, cols].to_numpy(float))[:, 1]
-        thr[te] = threshold(s_tr, to_onset[tr], fa, far_s)
+        thr[te] = threshold(s_tr, far[tr], fa)
     return score, thr
 
 
@@ -116,8 +123,7 @@ def metrics(calm: pd.DataFrame, events: pd.DataFrame, score, thr, *, y="y_3", le
     score, thr = np.asarray(score, float), np.asarray(thr, float)
     sel = np.ones(len(calm), bool) if mask is None else np.asarray(mask, bool)
     alarm = (score >= thr) & np.isfinite(score)
-    to_onset = calm["to_onset"].to_numpy()
-    far = sel & (to_onset > far_s) & np.isfinite(score)
+    far = sel & far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), far_s) & np.isfinite(score)
     out = {"false_alarm": float(alarm[far].mean()) if far.any() else np.nan}
     yv = calm[y].to_numpy()
     ok = sel & np.isfinite(score) & np.isfinite(yv)

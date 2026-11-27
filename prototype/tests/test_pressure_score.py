@@ -115,6 +115,13 @@ class LabelTest(unittest.TestCase):
         self.assertTrue(np.isnan(self.at(56.0, "y_3")))    # not calm: not a prediction sample
         self.assertEqual(self.at(62.0, "calm"), 1)
 
+    def test_unobserved_future_is_unknown(self):
+        last = self.df.loc[self.df["calm"] == 1, "t"].max()          # 99.75: the victim's last window
+        self.assertAlmostEqual(self.at(last - 3.0, "observed_s"), 3.0)
+        self.assertEqual(self.at(last - 3.0, "y_3"), 0)               # (t, t+3] fully observed, no onset
+        self.assertTrue(np.isnan(self.at(last - 2.75, "y_3")))        # 2.75 s observed: unknown, not "no"
+        self.assertEqual(self.at(last - 2.75, "y_1"), 0)
+
     def test_start_is_not_labelled(self):
         self.assertTrue(np.isnan(self.at(2.0, "calm")))    # less than 1 s window + 3 s calm history
 
@@ -234,7 +241,7 @@ class EvaluateTest(unittest.TestCase):
     def test_threshold_respects_ties(self):
         from pressure_score.evaluate import threshold
         score = np.array([0.0] * 60 + [0.5] * 35 + [0.8] * 5, float)
-        thr = threshold(score, np.full(100, np.inf), fa=0.05, far_s=10.0)
+        thr = threshold(score, np.ones(100, bool), fa=0.05)
         self.assertEqual(thr, 0.8)
         self.assertLessEqual((score >= thr).mean(), 0.05)
 

@@ -10,7 +10,8 @@ On a time grid t (the sampler's rows):
                 takes 2 s is recorded only when it ends).
     calm(t)     no slow grid point in [t - calm_s, t]
     onset       a slow grid point with no slow grid point in [t - calm_s, t)
-    Y_T(t)      for calm t: 1 if an onset falls in (t, t + T], else 0; NaN when not calm
+    Y_T(t)      for calm t: 1 if an onset falls in (t, t + T]; 0 if none does and the victim was
+                observed through t + T; NaN when not calm or the future was not observed
 
 The alternative definition `--harm slowfrac` replaces the p99 test with: the share of touches
 slower than 100 µs in (t - 1 s, t] exceeds `slow_frac`.
@@ -90,7 +91,12 @@ def label_run(t_grid, t_touch, lat_us, baseline: tuple, *, k: float = 5.0, harm:
                        "calm": np.where(calm_ok, calm.astype(float), np.nan),
                        "onset": (onset & calm_ok).astype(int)})
     to_onset = seconds_to_next(t_grid, onset_t)
+    # How far ahead the victim was watched.  Past its last touch nothing is known: "no onset
+    # within T" is only a fact when the whole (t, t+T] was observed.
+    observed_s = np.where(covered, t_grid[covered].max() - t_grid, 0.0) if covered.any() else np.zeros(len(t_grid))
     for T in horizons:
-        df[f"y_{T:g}"] = np.where(df["calm"] == 1, (to_onset <= T).astype(float), np.nan)
+        y = np.where(to_onset <= T, 1.0, np.where(observed_s >= T, 0.0, np.nan))
+        df[f"y_{T:g}"] = np.where(df["calm"] == 1, y, np.nan)
     df["to_onset"] = to_onset                       # for lead times and far negatives; inf if none
+    df["observed_s"] = observed_s                   # far negatives need observed_s >= far_s
     return df, list(onset_t), base

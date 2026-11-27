@@ -104,10 +104,12 @@ def condition_masks(calm: pd.DataFrame):
 def fit_formula(study: Study, groups: list) -> dict:
     cols = ev.columns(groups)
     calm = study.calm
-    m = ev.make_model(cols).fit(calm[cols].to_numpy(float), calm[study.y].to_numpy())
+    fit = np.isfinite(calm[study.y].to_numpy())
+    m = ev.make_model(cols).fit(calm.loc[fit, cols].to_numpy(float), calm.loc[fit, study.y].to_numpy())
     scaler, lr = m.named_steps["standardscaler"], m.named_steps["logisticregression"]
     score = m.predict_proba(calm[cols].to_numpy(float))[:, 1]
-    thr = ev.threshold(score, calm["to_onset"].to_numpy(), study.a.fa, study.a.far)
+    far = ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), study.a.far)
+    thr = ev.threshold(score, far, study.a.fa)
     return {"signals": groups, "features": cols, "intercept": float(lr.intercept_[0]),
             "coef_standardised": dict(zip(cols, map(float, lr.coef_[0]))),
             "feature_mean_after_log1p": dict(zip(cols, map(float, scaler.mean_))),
