@@ -20,7 +20,10 @@ Writes pressure_score/results/<UTC time>_1a_analysis/:
     E_response.csv       label rate per value bin of each signal            fig_E_response.png
     formula.json         the selected formula, fitted on all calm rows
     control.csv          victim p99 by load (none, cpu, memory fill, memory hold)  fig_control.png
-    timeline_<run>.csv   per run: pressure, signals, victim p99, events     fig_timeline_<run>.png
+    timeline_<run>.csv   per run: pressure, signals, victim p99, events, and the warning scores
+                         (nested select-then-fit; old score, avail fixed) with their thresholds
+                         and alarms                                         fig_timeline_<run>.png
+    decision.csv         every onset: its decision row and whether each score alarmed there
 
 Every figure is drawn from the CSV next to it.  Model: logistic regression on standardised
 features (rates log1p first).  Folds hold out a whole shape (or a whole run when fewer than two
@@ -199,6 +202,36 @@ def response_curves(calm: pd.DataFrame, y: str, bins: int = 10) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+TIMELINE_COLS = ["t", "t_run", "pressure_mib", "decompress__ma1", "compress__ma1", "swapout__ma1",
+                 "avail__now", "p99_1s", "slow", "onset", "calm"]
+
+
+def write_timelines(out: str, rows: pd.DataFrame, scored: pd.DataFrame = None, lead_s: float = 2.0):
+    """timeline_<run>.csv.  With `scored` (calm rows with score_*/thr_* columns) the warning scores,
+    their thresholds and alarms are added (rows that are not calm have no score: nothing is
+    predicted there), and decision.csv lists every onset's decision row and whether it alarmed."""
+    tl = rows[TIMELINE_COLS + ["run"]].copy()
+    decisions = []
+    if scored is not None:
+        tl = tl.merge(scored, on=["run", "t"], how="left")
+        for name in [c[len("score_"):] for c in scored.columns if c.startswith("score_")]:
+            tl[f"alarm_{name}"] = (tl[f"score_{name}"] >= tl[f"thr_{name}"]).astype(float).where(tl[f"score_{name}"].notna())
+        for run, r in tl.groupby("run"):
+            for te, te_run in zip(r.loc[r["onset"] == 1, "t"], r.loc[r["onset"] == 1, "t_run"]):
+                d = r[(r["calm"] == 1) & (r["t"] <= te - lead_s) & (r["t"] >= te - lead_s - 0.5)]
+                row = {"run": run, "onset_t_run": te_run}
+                if len(d):
+                    last = d.iloc[-1]
+                    row["decision_t_run"] = last["t_run"]
+                    for name in [c[len("score_"):] for c in scored.columns if c.startswith("score_")]:
+                        row[f"alarm_{name}"] = last[f"alarm_{name}"]
+                decisions.append(row)
+    for run, r in tl.groupby("run"):
+        r.drop(columns=["run", "t"]).to_csv(os.path.join(out, f"timeline_{run}.csv"), index=False)
+    if decisions:
+        pd.DataFrame(decisions).to_csv(os.path.join(out, "decision.csv"), index=False)
+
+
 def control_table(rows: pd.DataFrame) -> pd.DataFrame:
     def load(r):
         if r["phase"] == "baseline":
@@ -307,7 +340,8 @@ def figures(out: str, runs: pd.DataFrame, rows: pd.DataFrame, a):
     for run in runs.loc[runs["used"], "run"].head(a.max_timelines):
         tl = pd.read_csv(p(f"timeline_{run}.csv"))
         base = float(runs.loc[runs["run"] == run, "base_p99_us"].iloc[0])
-        fig, ax = plt.subplots(3, 1, figsize=(9, 7), sharex=True)
+        scored = "score_selected" in tl
+        fig, ax = plt.subplots(4 if scored else 3, 1, figsize=(9, 9 if scored else 7), sharex=True)
         ax[0].plot(tl["t_run"], tl["pressure_mib"], color="k")
         ax[0].set_ylabel("stress-ng MiB")
         for col in ("decompress__ma1", "compress__ma1", "swapout__ma1"):
@@ -322,6 +356,21 @@ def figures(out: str, runs: pd.DataFrame, rows: pd.DataFrame, a):
         ax[2].axhline(a.k * base, color="tab:red", ls=":", lw=1)
         ax[2].set_yscale("log")
         ax[2].set_ylabel("victim p99 1 s (µs)")
+        if scored:
+            for name, color in (("selected", "tab:blue"), ("old", "tab:gray")):
+                ax[3].plot(tl["t_run"], tl[f"score_{name}"], color=color, lw=1,
+                           label="select then fit (nested)" if name == "selected" else "old score (avail fixed)")
+                ax[3].step(tl["t_run"], tl[f"thr_{name}"], color=color, ls=":", lw=1, where="post")
+            for t0, al in zip(tl["t_run"], tl["alarm_selected"]):
+                if al == 1:
+                    ax[3].axvspan(t0 - 0.125, t0 + 0.125, color="tab:blue", alpha=0.12, lw=0)
+            if os.path.exists(p("decision.csv")):
+                dec = pd.read_csv(p("decision.csv"))
+                for _, d in dec[(dec["run"] == run) & dec["decision_t_run"].notna()].iterrows():
+                    hit = d.get("alarm_selected") == 1
+                    ax[3].plot(d["decision_t_run"], 1.02, marker="v", color="tab:green" if hit else "k", clip_on=False)
+            ax[3].set(ylabel="warning score", ylim=(0, 1.05))
+            ax[3].legend(fontsize=7, loc="upper left")
         for t0, sl in zip(tl["t_run"], tl["slow"]):
             if sl == 1:
                 for x in ax:
@@ -329,7 +378,7 @@ def figures(out: str, runs: pd.DataFrame, rows: pd.DataFrame, a):
         for t0 in tl.loc[tl["onset"] == 1, "t_run"]:
             for x in ax:
                 x.axvline(t0, color="tab:red", lw=1)
-        ax[2].set_xlabel("seconds since the baseline started")
+        ax[-1].set_xlabel("seconds since the baseline started   (red line: onset; triangle: decision point, green = alarmed in time)")
         ax[0].set_title(run, fontsize=8)
         save(fig, f"fig_timeline_{run}.png")
 
@@ -361,10 +410,7 @@ def main():
         _dump(meta, os.path.join(out, "meta.json"))
         return
 
-    keep = ["t_run", "pressure_mib", "decompress__ma1", "compress__ma1", "swapout__ma1", "avail__now",
-            "p99_1s", "slow", "onset", "calm"]
-    for run, r in rows.groupby("run"):
-        r[keep].to_csv(os.path.join(out, f"timeline_{run}.csv"), index=False)
+    write_timelines(out, rows)
     control_table(rows).to_csv(os.path.join(out, "control.csv"), index=False)
 
     study = Study.from_rows(rows, a)
@@ -426,6 +472,10 @@ def main():
     cmp_rows.insert(2, {"model": "select then fit (nested)",
                         **ev.metrics(study.calm, study.events, s_nest, t_nest, **study.kw)})
     pd.DataFrame(cmp_rows).to_csv(os.path.join(out, "compare.csv"), index=False)
+    s_old, t_old, _ = study.run(fixed="old_score_fixed")
+    scored = pd.DataFrame({"run": study.calm["run"], "t": study.calm["t"], "score_selected": s_nest,
+                           "thr_selected": t_nest, "score_old": s_old, "thr_old": t_old})
+    write_timelines(out, rows, scored, lead_s=a.lead)
     formula = fit_formula(study, chosen)
     _dump(formula, os.path.join(out, "formula.json"))
 
