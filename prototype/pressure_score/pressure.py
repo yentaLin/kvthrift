@@ -1,0 +1,144 @@
+"""Pressure for the 1a control runs: stress-ng instances started and stopped on a timetable.
+
+Each memory instance is one `stress-ng --vm 1 --vm-bytes 256M --vm-hang 0` process: it writes
+its memory once with the chosen pattern and then holds it idle, so it uses no CPU after the
+fill (design 6.1.1).  Patterns: zero-one (compressible), lfsr32 (incompressible).  rand-set is
+refused: it repeats one random byte per 8-byte chunk and compresses well.
+
+Shapes over the pressure window (default 60 s), n = number of instances:
+
+    step    all n start at 0 and stay
+    ramp    instance k starts at k * 50 / n; the last 10 s hold
+    burst   all n start at 0, 20 and 40 s and stop 6 s later
+    saw     two 30 s cycles: instance k starts at c + k * 25 / n, all stop at c + 25
+    cpu     control: one `stress-ng --cpu 1` for the whole window, no memory
+    none    control: nothing
+
+Everything stops at the end of the window (PressureRunner.stop_all).
+"""
+
+import os
+import signal
+import subprocess
+import time
+
+import psutil
+
+MiB = 2**20
+INSTANCE_MIB = 256
+SHAPES = ("step", "ramp", "burst", "saw", "cpu", "none")
+METHODS = ("zero-one", "lfsr32")
+
+
+def build_schedule(shape: str, n: int, window_s: float = 60.0) -> list:
+    """[(seconds into the window, "start" | "stop", instance id)], sorted by time.
+
+    Instance ids are unique per started process (a restarted slot gets a new id)."""
+    if shape not in SHAPES:
+        raise ValueError(f"unknown shape {shape!r}")
+    if shape == "none":
+        return []
+    if shape == "cpu":
+        return [(0.0, "start", 0)]
+    if n < 1:
+        raise ValueError("need at least one instance")
+    scale = window_s / 60.0
+    ev, nxt = [], 0
+
+    def start(t):
+        nonlocal nxt
+        ev.append((t, "start", nxt))
+        nxt += 1
+        return nxt - 1
+
+    if shape == "step":
+        for _ in range(n):
+            start(0.0)
+    elif shape == "ramp":
+        for k in range(n):
+            start(k * 50.0 * scale / n)
+    elif shape == "burst":
+        for c in (0.0, 20.0, 40.0):
+            ids = [start(c * scale) for _ in range(n)]
+            ev += [((c + 6.0) * scale, "stop", i) for i in ids]
+    elif shape == "saw":
+        for c in (0.0, 30.0):
+            ids = [start((c + k * 25.0 / n) * scale) for k in range(n)]
+            ev += [((c + 25.0) * scale, "stop", i) for i in ids]
+    order = {"stop": 0, "start": 1}          # at equal times stop first, so a slot is free again
+    return sorted(ev, key=lambda e: (e[0], order[e[1]], e[2]))
+
+
+class PressureRunner:
+    def __init__(self, method: str = "zero-one", shape: str = "ramp", timeout_s: float = 180.0):
+        if method not in METHODS:
+            raise ValueError(f"method must be one of {METHODS} (rand-set compresses well; see the module docstring)")
+        self.method, self.shape, self.timeout_s = method, shape, timeout_s
+        self.procs = {}                       # instance id -> Popen
+
+    def _cmd(self):
+        if self.shape == "cpu":
+            return ["stress-ng", "--cpu", "1", "--timeout", f"{self.timeout_s:.0f}s", "--quiet"]
+        return ["stress-ng", "--vm", "1", "--vm-bytes", f"{INSTANCE_MIB}M", "--vm-hang", "0",
+                "--vm-method", self.method, "--timeout", f"{self.timeout_s:.0f}s", "--quiet"]
+
+    def start(self, i: int):
+        # own session: stopping the group also stops stress-ng's worker children
+        self.procs[i] = subprocess.Popen(self._cmd(), start_new_session=True,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(self, i: int):
+        p = self.procs.pop(i, None)
+        if p is None:
+            return
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+
+    def stop_all(self):
+        for i in list(self.procs):
+            self.stop(i)
+
+    def footprint_bytes(self) -> int:
+        """phys_footprint summed over every running stress-ng process of this runner."""
+        from mzmac import osmem
+        total = 0
+        for p in self.procs.values():
+            try:
+                pids = [p.pid] + [c.pid for c in psutil.Process(p.pid).children(recursive=True)]
+            except psutil.NoSuchProcess:
+                continue
+            total += sum(osmem.proc_rusage(pid).get("phys_footprint", 0) for pid in pids)
+        return total
+
+    def running(self) -> int:
+        return len(self.procs)
+
+
+def run_window(runner: PressureRunner, schedule: list, window_s: float, on_tick, tick_s: float = 0.25):
+    """Execute `schedule` over `window_s` seconds.  on_tick(t_in_window) is called every tick_s
+    and returns a reason string to abort (safety stop) or None.  Returns the abort reason or None."""
+    start = time.monotonic()
+    pending = list(schedule)
+    k = 0
+    try:
+        while True:
+            t = time.monotonic() - start
+            while pending and pending[0][0] <= t:
+                _, action, i = pending.pop(0)
+                runner.start(i) if action == "start" else runner.stop(i)
+            reason = on_tick(t)
+            if reason:
+                return reason
+            if t >= window_s:
+                return None
+            k += 1
+            time.sleep(max(0.0, start + k * tick_s - time.monotonic()))
+    finally:
+        runner.stop_all()
