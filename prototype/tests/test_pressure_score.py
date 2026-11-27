@@ -262,8 +262,11 @@ class EvaluateTest(unittest.TestCase):
         from pressure_score.evaluate import threshold
         score = np.array([0.0] * 60 + [0.5] * 35 + [0.8] * 5, float)
         thr = threshold(score, np.ones(100, bool), fa=0.05)
-        self.assertEqual(thr, 0.8)
+        self.assertGreater(thr, 0.5)                  # 0.5 itself would alarm on 40%
+        self.assertLess(thr, 0.51)                    # but anything just above it is allowed:
         self.assertLessEqual((score >= thr).mean(), 0.05)
+        self.assertTrue(0.6 >= thr)                   # a test score of 0.6 must alarm
+        self.assertEqual(threshold(np.array([0.2, 0.3]), np.ones(2, bool), fa=1.0), 0.2)
 
     def test_fixed_score_threshold(self):
         from pressure_score import evaluate as ev

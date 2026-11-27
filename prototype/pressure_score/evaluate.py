@@ -79,16 +79,23 @@ def far_negative(to_onset: np.ndarray, observed_s: np.ndarray, far_s: float) -> 
 
 
 def threshold(score: np.ndarray, far: np.ndarray, fa: float) -> float:
-    """Smallest threshold at which at most `fa` of the far negatives alarm (score >= threshold).
-    A quantile would not do for scores with few distinct values (the old score): every tie at
-    the quantile alarms, and the false-alarm rate came out at 32% instead of 5%."""
+    """Lowest threshold at which at most `fa` of the far negatives alarm (score >= threshold).
+
+    Any threshold in (v_k, v_k+1] between two observed negative scores alarms on the same
+    training rows, so the lowest one that keeps the false-alarm budget sits just above the largest
+    value whose "at or above" count exceeds the budget -- not at the next observed value, which
+    would miss test scores in between.  Counts, not quantiles: scores with few distinct values
+    (the old score) put whole groups of ties at a quantile, and every tie alarms (the false-alarm
+    rate came out at 32% instead of 5%)."""
     neg = np.sort(score[far & np.isfinite(score)])
     if not len(neg):
         return np.inf
     values = np.unique(neg)
     n_at_or_above = len(neg) - np.searchsorted(neg, values, side="left")
-    ok = values[n_at_or_above <= fa * len(neg) + 1e-9]          # counts, not shares: no rounding
-    return float(ok.min()) if len(ok) else float(np.nextafter(neg[-1], np.inf))
+    over = values[n_at_or_above > fa * len(neg) + 1e-9]          # these would alarm too often
+    if not len(over):
+        return float(values.min())                               # even the lowest score is allowed
+    return float(np.nextafter(over.max(), np.inf))
 
 
 def oof_scores(calm: pd.DataFrame, *, cols=None, fixed=None, kind="logistic", y="y_3", fa=0.05,
