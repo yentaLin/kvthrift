@@ -55,6 +55,25 @@ class ScheduleTest(unittest.TestCase):
             PressureRunner(method="rand-set")
 
 
+class SamplerTailTest(unittest.TestCase):
+    def test_counts_cumulative_swapouts_and_skips_partial_rows(self):
+        from pressure_score.run_control import SamplerTail
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "signals.csv")
+            with open(path, "w") as f:
+                f.write("t_mono,swapouts,page_size\r\n1.0,100,16384\r\n1.25,100,16")   # last row half written
+            tail = SamplerTail(path)
+            tail.poll()
+            self.assertEqual(tail.last["swapouts"], "100")
+            self.assertEqual(tail.swapped_out_mib(), 0.0)
+            with open(path, "a") as f:
+                f.write("384\r\n1.5,164,16384\r\n")
+            tail.poll()
+            self.assertEqual(tail.last["t_mono"], "1.5")
+            self.assertEqual(tail.last["page_size"], "16384")
+            self.assertAlmostEqual(tail.swapped_out_mib(), 64 * 16384 / 2**20)    # 64 pages = 1 MiB
+
+
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
     t = np.arange(0.0, end, 1.0 / rate)
     keep = np.ones(len(t), bool)

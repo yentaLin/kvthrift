@@ -17,9 +17,11 @@ Output: pressure_score/results/<UTC time>_1a_control_<settings>/ with
     phases.csv     when each phase started
 
 Pressure total = target-frac x memory available (free + inactive) just before the window, in
-256 MiB instances.  Safety: the window stops early when the level reaches critical or swap in
-use has grown by more than --max-swapout-mib since the run started (read with vm.swapusage, so
-the sampler stays the only caller of host_statistics64).  Runs started with more than
+256 MiB instances.  Safety: the window stops early when the level reaches critical, when the
+system has swapped out more than --max-swapout-mib since the sampler's first row (cumulative
+swap-out counter: every page written to the SSD counts, even if it was read back since), or when
+the sampler has written no row for 2 s (the check would be blind).  The counter is read from the
+sampler's rows, so the sampler stays the only caller of host_statistics64.  Runs started with more than
 --valid-swap-gib of swap in use are kept but marked valid: false (design 6.2).  No KV is written.
 """
 
@@ -54,6 +56,46 @@ def machine_state() -> dict:
             "available_mib": available_pages(vm) * page / MiB,
             "compressor_mib": vm["compressor_page_count"] * page / MiB,
             "swapouts": vm["swapouts"]}
+
+
+class SamplerTail:
+    """Reads the rows the sampler appends to signals.csv, so the safety check can use the
+    cumulative swap-out counter without a second caller of host_statistics64."""
+
+    def __init__(self, path: str):
+        self.path, self.pos, self.header = path, 0, None
+        self.first = self.last = None          # first and latest complete row (dicts)
+        self.last_seen = time.monotonic()
+
+    def poll(self):
+        # binary: text mode turns the csv module's \r\n into \n, and the offset then drifts
+        with open(self.path, "rb") as f:
+            f.seek(self.pos)
+            chunk = f.read()
+        lines = chunk.split(b"\n")
+        complete, rest = lines[:-1], lines[-1]  # the last piece may be a row still being written
+        self.pos += len(chunk) - len(rest)
+        for raw in complete:
+            line = raw.decode().rstrip("\r")
+            if not line:
+                continue
+            if self.header is None:
+                self.header = line.split(",")
+                continue
+            row = dict(zip(self.header, line.split(",")))
+            self.first = self.first or row
+            self.last = row
+            self.last_seen = time.monotonic()
+        return self.last
+
+    def swapped_out_mib(self) -> float:
+        if self.first is None:
+            return 0.0
+        pages = int(self.last["swapouts"]) - int(self.first["swapouts"])
+        return pages * int(self.last["page_size"]) / MiB
+
+    def silent_s(self) -> float:
+        return time.monotonic() - self.last_seen
 
 
 def on_ac() -> bool:
@@ -159,20 +201,27 @@ def main():
         schedule = build_schedule(a.shape, n, a.window_s)
         meta.update(window_state=before, n_instances=n, target_mib=n * INSTANCE_MIB, schedule=schedule)
         # host_statistics64 is left to the sampler: a second caller makes its reads stale (in the
-        # first smoke run 19 of 73 sampler rows were).  Swap growth comes from vm.swapusage.
+        # first smoke run 19 of 73 sampler rows were).  The cumulative swap-out count comes from
+        # the sampler's own rows.
+        tail = SamplerTail(os.path.join(run, "signals.csv"))
+        tail.poll()
         swap0 = start_state["swap_used_mib"]
         rows = []
 
         def tick(t):
             level = osmem.pressure_level()
-            swapped_mib = osmem.swap_used(default=-1) / MiB - swap0
+            tail.poll()
+            swapped_mib = tail.swapped_out_mib()
             rows.append({"t_mono": time.monotonic(), "t_window": t, "running": runner.running(),
                          "footprint_mib": runner.footprint_bytes() / MiB, "level": level,
-                         "swap_growth_mib": swapped_mib})
+                         "swapped_out_mib": swapped_mib,
+                         "swap_growth_mib": osmem.swap_used(default=-1) / MiB - swap0})
             if level >= 4:
                 return "critical pressure level"
             if swapped_mib > a.max_swapout_mib:
-                return f"swap grew by {swapped_mib:.0f} MiB > {a.max_swapout_mib:.0f} MiB since the start"
+                return f"swapped out {swapped_mib:.0f} MiB > {a.max_swapout_mib:.0f} MiB since the run started"
+            if tail.silent_s() > 2.0:
+                return f"sampler wrote no row for {tail.silent_s():.1f} s: swap-out cannot be checked"
             return None
 
         phase("pressure")
@@ -185,7 +234,7 @@ def main():
         time.sleep(a.recovery_s)
         phase("end")
         with open(os.path.join(run, "pressure.csv"), "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["t_mono", "t_window", "running", "footprint_mib", "level", "swap_growth_mib"])
+            w = csv.DictWriter(f, fieldnames=["t_mono", "t_window", "running", "footprint_mib", "level", "swapped_out_mib", "swap_growth_mib"])
             w.writeheader()
             w.writerows(rows)
     finally:
