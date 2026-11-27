@@ -268,6 +268,19 @@ class EvaluateTest(unittest.TestCase):
         self.assertTrue(0.6 >= thr)                   # a test score of 0.6 must alarm
         self.assertEqual(threshold(np.array([0.2, 0.3]), np.ones(2, bool), fa=1.0), 0.2)
 
+    def test_nested_selection_holds_out_each_shape(self):
+        from types import SimpleNamespace
+        from pressure_score.analyze import Study, nested_selection
+        a = SimpleNamespace(horizon=3.0, lead=2.0, far=10.0, fa=0.05)
+        study = Study.from_rows(self.rows, a)
+        inner = study.subset((study.calm["shape"] != "step").to_numpy())
+        self.assertEqual(set(inner.calm["shape"]), {"ramp"})
+        self.assertEqual(set(inner.events["run"]), set(inner.calm["run"]) & set(study.events["run"]))
+        score, thr, picks = nested_selection(study, ["decompress", "compress", "avail"])
+        self.assertEqual(list(picks["held_out"]), ["ramp", "step"])
+        self.assertTrue((picks["selected"] == "decompress").all())
+        self.assertTrue(np.isfinite(score).all())
+
     def test_fixed_score_threshold(self):
         from pressure_score import evaluate as ev
         calm = ev.calm_rows(self.rows)

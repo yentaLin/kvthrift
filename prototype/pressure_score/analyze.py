@@ -8,8 +8,11 @@ Writes pressure_score/results/<UTC time>_1a_analysis/:
     meta.json            inputs, parameters, commit
     runs.csv             every run found: used or not and why, stale share, onsets, baseline p99
     single.csv           each signal alone (fitted on its features)
-    compare.csv          old score (original and avail-fixed), best single signal, selected
-                         formula, all signals, gradient-boosted trees (interaction check)
+    compare.csv          old score (original and avail-fixed), select-then-fit scored with
+                         nested validation (the honest estimate for the chosen formula), best
+                         single signal, the full-data selection (optimistic), all signals,
+                         gradient-boosted trees (interaction check)
+    nested_selection.csv which signals each outer fold selected, and its held-out score
     A_forward.csv        forward selection, one signal at a time           fig_A_forward.png
     B_ablation.csv       all signals minus one                              fig_B_ablation.png
     C_corr.csv           Spearman correlation of the signals on calm rows   fig_C_corr.png
@@ -52,12 +55,20 @@ def _round(d: dict) -> dict:
 
 
 class Study:
-    def __init__(self, rows: pd.DataFrame, a):
+    def __init__(self, calm: pd.DataFrame, events: pd.DataFrame, a):
         self.a = a
         self.y = f"y_{a.horizon:g}"
-        self.calm = ev.calm_rows(rows)
-        self.events = ev.onset_events(rows)
+        self.calm = calm.reset_index(drop=True)
+        self.events = events
         self.kw = dict(y=self.y, lead_s=a.lead, far_s=a.far)
+
+    @classmethod
+    def from_rows(cls, rows: pd.DataFrame, a):
+        return cls(ev.calm_rows(rows), ev.onset_events(rows), a)
+
+    def subset(self, mask) -> "Study":
+        calm = self.calm[np.asarray(mask, bool)]
+        return Study(calm, self.events[self.events["run"].isin(set(calm["run"]))], self.a)
 
     def run(self, groups=None, fixed=None, kind="logistic"):
         cols = ev.columns(groups) if groups else None
@@ -71,10 +82,10 @@ class Study:
         return key(m1) > key(m2)
 
 
-def forward(study: Study, groups: list) -> pd.DataFrame:
+def forward(study: Study, groups: list, max_steps: int = None, verbose: bool = True) -> pd.DataFrame:
     chosen, rows = [], []
     left = list(groups)
-    while left:
+    while left and (max_steps is None or len(chosen) < max_steps):
         best = None
         for g in left:
             _, _, m = study.run(chosen + [g])
@@ -83,7 +94,8 @@ def forward(study: Study, groups: list) -> pd.DataFrame:
         chosen.append(best[0])
         left.remove(best[0])
         rows.append({"step": len(chosen), "added": best[0], "signals": "+".join(chosen), **best[1]})
-        print(f"  A forward {len(chosen):2d}: +{best[0]:<11s} early recall {best[1]['early_recall']:.3f}  auc {best[1]['auc']:.3f}", flush=True)
+        if verbose:
+            print(f"  A forward {len(chosen):2d}: +{best[0]:<11s} early recall {best[1]['early_recall']:.3f}  auc {best[1]['auc']:.3f}", flush=True)
     return pd.DataFrame(rows)
 
 
@@ -93,6 +105,36 @@ def select(fwd: pd.DataFrame, tolerance: float = 0.02, cap: int = 4) -> list:
     ok = fwd[(fwd["early_recall"] >= best - tolerance) & (fwd["step"] <= cap)]
     row = ok.iloc[0] if len(ok) else fwd[fwd["step"] <= cap].sort_values("early_recall").iloc[-1]
     return row["signals"].split("+")
+
+
+def nested_selection(study: Study, groups: list, cap: int = 4):
+    """Selection inside the validation loop (design 5.1).  For each outer fold the held-out
+    shape (or run) takes no part in choosing the signals: forward selection and `select` run on
+    the other folds with their own inner folds, the chosen signals are fitted there, and only
+    then is the held-out part scored.  The resulting (score, threshold) estimate how well the
+    *procedure* "select, then fit" does on data it has not seen; the full-data selection (A) is
+    descriptive and its scores are optimistic."""
+    calm = study.calm
+    score = np.full(len(calm), np.nan)
+    thr = np.full(len(calm), np.nan)
+    picks = []
+    for name, tr, te in ev.folds(calm):
+        inner = study.subset(tr)
+        if not len(inner.events) or inner.calm[study.y].nunique() < 2:
+            picks.append({"held_out": name, "selected": "", "why": "no onsets to select on"})
+            continue
+        chosen = select(forward(inner, groups, max_steps=cap, verbose=False), cap=cap)
+        cols = ev.columns(chosen)
+        fit = tr & np.isfinite(calm[study.y].to_numpy())
+        m = ev.make_model(cols).fit(calm.loc[fit, cols].to_numpy(float), calm.loc[fit, study.y].to_numpy())
+        s_tr = m.predict_proba(calm.loc[tr, cols].to_numpy(float))[:, 1]
+        far = ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), study.a.far)
+        score[te] = m.predict_proba(calm.loc[te, cols].to_numpy(float))[:, 1]
+        thr[te] = ev.threshold(s_tr, far[tr], study.a.fa)
+        held = ev.metrics(calm, study.events, score, thr, mask=te, **study.kw)
+        picks.append({"held_out": name, "selected": "+".join(chosen), "why": "", **held})
+        print(f"  nested: held out {name!s:<8s} selected {'+'.join(chosen):<40s} early recall {held['early_recall']:.3f}", flush=True)
+    return score, thr, pd.DataFrame(picks)
 
 
 def condition_masks(calm: pd.DataFrame):
@@ -307,7 +349,7 @@ def main():
         r[keep].to_csv(os.path.join(out, f"timeline_{run}.csv"), index=False)
     control_table(rows).to_csv(os.path.join(out, "control.csv"), index=False)
 
-    study = Study(rows, a)
+    study = Study.from_rows(rows, a)
     n_events = len(study.events)
     meta.update(calm_rows=len(study.calm), onsets=n_events, label=study.y)
     print(f"calm rows {len(study.calm)}, onsets {n_events}")
@@ -356,11 +398,15 @@ def main():
     for name, kw in [("old score (original)", {"fixed": "old_score_orig"}),
                      ("old score (avail fixed)", {"fixed": "old_score_fixed"}),
                      (f"best single: {single.iloc[0]['signal']}", {"groups": [single.iloc[0]["signal"]]}),
-                     (f"selected: {'+'.join(chosen)}", {"groups": chosen}),
+                     (f"selected on all data: {'+'.join(chosen)} (optimistic)", {"groups": chosen}),
                      ("all signals", {"groups": groups}),
                      ("all signals, trees", {"groups": groups, "kind": "tree"})]:
         _, _, m = study.run(**kw)
         cmp_rows.append({"model": name, **m})
+    s_nest, t_nest, picks = nested_selection(study, groups)
+    picks.to_csv(os.path.join(out, "nested_selection.csv"), index=False)
+    cmp_rows.insert(2, {"model": "select then fit (nested)",
+                        **ev.metrics(study.calm, study.events, s_nest, t_nest, **study.kw)})
     pd.DataFrame(cmp_rows).to_csv(os.path.join(out, "compare.csv"), index=False)
     formula = fit_formula(study, chosen)
     _dump(formula, os.path.join(out, "formula.json"))
