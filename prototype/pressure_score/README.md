@@ -84,6 +84,12 @@
    如果一直沒變慢就把 `--target-frac` 調高，太早被停就調低。
 3. **對照組**（每天各 2 次）：`--shape none` 與 `--shape cpu`。
 4. **全部組合**：4 型態 × 2 壓力資料 × 2 受害大小 × 2 受害資料 × 3 次，每次約 105 秒。
+   **自動依序跑完**（2026-11-27 起建議用這個）：
+
+       ../.venv/bin/python -m pressure_score.run_batch --dry-run     # 看計畫與進度
+       ../.venv/bin/python -m pressure_score.run_batch               # 開始／接續
+
+   計畫共 35 次（主實驗：random × 4 型態 × 受害程式 mixed／random × 3 次；對照組：none、cpu、random f0.8 各 3 次，lfsr32 step f1.2 兩次），以固定的亂數順序穿插，已經有合格結果的組合會自動略過。每次開始前檢查：swap 超過 4 GiB 就停下來請你重開機，重開後執行同一個指令會從停下的地方接著跑；沒接電源也會停。每次之間等 15 秒讓機器穩定。按 Ctrl-C 會乾淨地停掉目前這一次。
 5. **分析**（可以隨時對目前已有的執行跑）：
 
        ../.venv/bin/python -m pressure_score.analyze pressure_score/results

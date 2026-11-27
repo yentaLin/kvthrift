@@ -91,6 +91,35 @@ class SamplerTailTest(unittest.TestCase):
             self.assertAlmostEqual(tail.swapped_out_mib(), 64 * 16384 / 2**20)    # 64 pages = 1 MiB
 
 
+class BatchPlanTest(unittest.TestCase):
+    def test_plan_size_and_uniqueness(self):
+        from pressure_score.run_batch import build_plan
+        plan = build_plan()
+        self.assertEqual(len(plan), 35)
+        keys = {tuple(r[k] for k in ("shape", "method", "target_frac", "victim_data", "rep")) for r in plan}
+        self.assertEqual(len(keys), 35)
+        self.assertEqual(plan, build_plan())                       # fixed shuffle
+        self.assertNotEqual([r["shape"] for r in plan[:4]], ["step"] * 4)
+
+    def test_existing_runs_cover_slots(self):
+        from pressure_score.run_batch import build_plan, status
+        with tempfile.TemporaryDirectory() as d:
+            def run(name, valid=True, complete=True, **settings):
+                os.makedirs(os.path.join(d, name))
+                with open(os.path.join(d, name, "meta.json"), "w") as f:
+                    json.dump({"name": name, "valid": valid, "complete": complete, "settings": settings}, f)
+            base = dict(victim_mib=1024, victim_data="mixed", rep=1)
+            run("t1_1a_control_ramp", shape="ramp", method="random", target_frac=1.0, **base)
+            run("t2_1a_control_none", shape="none", method="zero-one", target_frac=1.0, **base)   # method ignored
+            run("t3_1a_control_ramp_bad", valid=False, shape="ramp", method="random", target_frac=1.0,
+                victim_mib=1024, victim_data="mixed", rep=2)
+            run("t4_1a_control_ramp_lfsr", shape="ramp", method="lfsr32", target_frac=1.0, **base)  # not planned
+            st = status(build_plan(), d)
+            done = {name for _, name in st if name}
+            self.assertEqual(done, {"t1_1a_control_ramp", "t2_1a_control_none"})
+            self.assertEqual(sum(1 for _, n in st if n is None), 33)
+
+
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
     t = np.arange(0.0, end, 1.0 / rate)
     keep = np.ones(len(t), bool)
