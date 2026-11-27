@@ -65,6 +65,19 @@ def make_model(cols, kind: str = "logistic"):
     raise ValueError(kind)
 
 
+def formula_score(formula: dict, df: pd.DataFrame) -> np.ndarray:
+    """Apply an exported formula (analyze.fit_formula) with numpy only, step by step as its
+    "recipe" says: log1p, fill missing, standardise, logistic."""
+    z = np.zeros(len(df))
+    for f in formula["features"]:
+        x = df[f["name"]].to_numpy(float)
+        if f["log1p"]:
+            x = np.log1p(np.clip(x, 0, None))
+        x = np.where(np.isfinite(x), x, f["fill_if_missing"])
+        z += f["coef"] * (x - f["mean"]) / f["std"]
+    return 1.0 / (1.0 + np.exp(-(formula["intercept"] + z)))
+
+
 def folds(df: pd.DataFrame) -> list:
     """[(name, train mask, test mask)] over calm rows.  (Onset rows themselves are never calm, so
     a shape "has onsets" when some of its calm rows have a finite time to the next onset.)"""

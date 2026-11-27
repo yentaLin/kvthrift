@@ -281,6 +281,15 @@ class EvaluateTest(unittest.TestCase):
         self.assertTrue((picks["selected"] == "decompress").all())
         self.assertTrue(np.isfinite(score).all())
 
+    def test_exported_formula_reproduces_the_model(self):
+        from types import SimpleNamespace
+        from pressure_score.analyze import Study, fit_formula
+        study = Study.from_rows(self.rows, SimpleNamespace(horizon=3.0, lead=2.0, far=10.0, fa=0.05))
+        f = fit_formula(study, ["decompress", "avail"])
+        self.assertLess(f["reproduction_max_abs_diff"], 1e-9)
+        self.assertEqual([x["log1p"] for x in f["features"]], [True, True, True, False, False, False])
+        json.dumps(f)                                  # plain JSON, nothing sklearn-specific
+
     def test_fixed_score_threshold(self):
         from pressure_score import evaluate as ev
         calm = ev.calm_rows(self.rows)

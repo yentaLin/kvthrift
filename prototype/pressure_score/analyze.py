@@ -144,20 +144,38 @@ def condition_masks(calm: pd.DataFrame):
 
 
 def fit_formula(study: Study, groups: list) -> dict:
+    """The selected logistic model as a self-contained recipe (evaluate.formula_score applies it),
+    fitted on every labelled calm row, with a check that the recipe reproduces the model."""
+    import sklearn
     cols = ev.columns(groups)
     calm = study.calm
     fit = np.isfinite(calm[study.y].to_numpy())
     m = ev.make_model(cols).fit(calm.loc[fit, cols].to_numpy(float), calm.loc[fit, study.y].to_numpy())
-    scaler, lr = m.named_steps["standardscaler"], m.named_steps["logisticregression"]
-    score = m.predict_proba(calm[cols].to_numpy(float))[:, 1]
+    imp, scaler, lr = (m.named_steps["simpleimputer"], m.named_steps["standardscaler"],
+                       m.named_steps["logisticregression"])
+    X = calm[cols].to_numpy(float)
+    score = m.predict_proba(X)[:, 1]
     far = ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), study.a.far)
-    thr = ev.threshold(score, far, study.a.fa)
-    return {"signals": groups, "features": cols, "intercept": float(lr.intercept_[0]),
-            "coef_standardised": dict(zip(cols, map(float, lr.coef_[0]))),
-            "feature_mean_after_log1p": dict(zip(cols, map(float, scaler.mean_))),
-            "feature_std_after_log1p": dict(zip(cols, map(float, scaler.scale_))),
-            "threshold_at_fa": thr, "fa": study.a.fa, "horizon_s": study.a.horizon,
-            "note": "score = sigmoid(intercept + sum coef * (x' - mean) / std), x' = log1p(x) for rate features"}
+    formula = {
+        "signals": groups,
+        "features": [{"name": c, "log1p": c in ev.RATE_FEATURES, "fill_if_missing": float(fill),
+                      "mean": float(mu), "std": float(sd), "coef": float(w)}
+                     for c, fill, mu, sd, w in zip(cols, imp.statistics_, scaler.mean_, scaler.scale_, lr.coef_[0])],
+        "intercept": float(lr.intercept_[0]),
+        "threshold": ev.threshold(score, far, study.a.fa),
+        "recipe": ["x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+                   "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+                   "z = (x - mean) / std",
+                   "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+                   "alarm when score >= threshold"],
+        "fitted_on": {"calm_rows": int(fit.sum()), "runs": int(calm["run"].nunique()),
+                      "label": study.y, "class_weight": "balanced", "C": 1.0},
+        "threshold_rule": f"lowest score at which <= {study.a.fa:.0%} of far negatives (no onset within "
+                          f"{study.a.far:g} s, observed) alarm",
+        "sklearn": sklearn.__version__,
+    }
+    formula["reproduction_max_abs_diff"] = float(np.max(np.abs(ev.formula_score(formula, calm) - score)))
+    return formula
 
 
 def response_curves(calm: pd.DataFrame, y: str, bins: int = 10) -> pd.DataFrame:
