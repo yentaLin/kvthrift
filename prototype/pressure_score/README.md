@@ -44,7 +44,7 @@
 |---|---|---|
 | level | `sysctl kern.memorystatus_vm_pressure_level` | 1／2／4 |
 | swap-out、壓縮、解壓 | `host_statistics64` 累計值，取兩次差 | 頁/s（1 頁 16 KiB） |
-| avail | `(free + inactive + speculative) × 頁大小 / 總記憶體` | 比例 |
+| avail | `(free + inactive) × 頁大小 / 總記憶體`（2026-11-27 修正：原本多加了 speculative，但它已經算在 free 裡） | 比例 |
 | swap 使用量 | `sysctl vm.swapusage` | bytes |
 | 各程式 page-in | `proc_pid_rusage`（只看得到同一個使用者的程式） | 次/s |
 | 受害程式自己 | 存取延遲、自己被壓縮的 bytes（`task_vm_info`） | µs、bytes |

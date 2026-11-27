@@ -26,8 +26,7 @@ def samples(count, interval):
             "t": time.monotonic(),
             "footprint_mib": usage["phys_footprint"] / MIB if usage else None,
             "free_mib": vm["free_count"] * osmem.PAGE / MIB,
-            "available_mib": (vm["free_count"] + vm["inactive_count"] +
-                              vm["speculative_count"]) * osmem.PAGE / MIB,
+            "available_mib": (vm["free_count"] + vm["inactive_count"]) * osmem.PAGE / MIB,
             "compressed_mib": vm["compressor_page_count"] * osmem.PAGE / MIB,
             "swapout_mib": vm["swapouts"] * osmem.PAGE / MIB,
             "pressure_level": osmem.pressure_level(),

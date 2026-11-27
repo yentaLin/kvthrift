@@ -37,14 +37,14 @@
 | swap-out、swap-in | `host_statistics64` 的 `swapouts`、`swapins` 取差 | 頁/s |
 | 壓縮、解壓 | `compressions`、`decompressions` 取差 | 頁/s |
 | 全系統 page-in | `pageins` 取差 | 頁/s |
-| avail | (free + inactive + speculative) / 總頁數 | 比例 |
+| avail | (free + inactive) / 總頁數（XNU 的 free_count 已含 speculative；free、inactive、speculative 三欄原始值都另外記錄） | 比例 |
 | free | `free_count` | 頁 |
 | 壓縮器大小 | `compressor_page_count` | 頁 |
 | 壓縮器內的原始頁數 | `total_uncompressed_pages_in_compressor`（除以上一列 = 全系統壓縮比） | 頁 |
 | swap 使用量 | `vm.swapusage` | bytes |
 | 受害程式 page-in | `proc_pid_rusage`（計時程式與瀏覽器） | 次/s |
 
-衍生特徵在分析時才算：1 秒與 3 秒的移動平均、avail／free／壓縮器大小的變化率、舊公式算出的分數（只當對照組）。
+衍生特徵在分析時才算：1 秒與 3 秒的移動平均、avail／free／壓縮器大小的變化率、舊公式算出的分數（只當對照組，分成兩版：原版——avail 多算了 speculative，以及只修正 avail 的版本，用來分出改善有多少只是來自修正這個錯誤）。
 
 ## 4. 標準答案：什麼叫「被拖慢」
 
