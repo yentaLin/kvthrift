@@ -64,7 +64,8 @@
 |---|---|
 | `sampler.py` | 每 0.25 秒記錄系統原始計數（唯一固定讀 `host_statistics64` 的程式） |
 | `victim.py` | 計時程式：記錄每一次記憶體存取的延遲 |
-| `pressure.py` | 依型態啟動／停止 stress-ng（step、ramp、burst、saw、cpu、none） |
+| `pressure.py` | 依型態啟動／停止壓力程序（step、ramp、burst、saw、cpu、none） |
+| `hog.py` | 不可壓縮的壓力：每個實例用亂數填 256 MiB 後閒置（`--method random`，預設） |
 | `run_control.py` | 單次執行（約 105 秒）：前置檢查、三個階段、安全停止、`meta.json` |
 | `labels.py`、`features.py` | 標記（首次變慢）與特徵（速率、水位、變化率、舊分數兩版） |
 | `dataset.py`、`evaluate.py` | 讀入所有執行；以整次執行切分驗證、決策點的提早預警率 |
@@ -77,7 +78,7 @@
 1. **準備**：接電源、重新開機、只開 Terminal。swap 超過 1 GiB 的執行會被標成不合格。
 2. **第一次（確認流程與壓力量）**：
 
-       ../.venv/bin/python -m pressure_score.run_control --shape ramp --method zero-one --target-frac 1.0 --victim-mib 1024 --victim-data mixed --rep 1
+       ../.venv/bin/python -m pressure_score.run_control --shape ramp --method random --target-frac 1.0 --victim-mib 1024 --victim-data mixed --rep 1
 
    看 `fig_timeline` 確認：壓力有上去、受害程式有變慢、沒有被安全機制提早停止。
    如果一直沒變慢就把 `--target-frac` 調高，太早被停就調低。
