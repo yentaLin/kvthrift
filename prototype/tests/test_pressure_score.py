@@ -2,6 +2,9 @@
 
 import unittest
 
+import numpy as np
+
+from pressure_score.labels import label_run, seconds_to_next
 from pressure_score.pressure import build_schedule
 
 
@@ -44,6 +47,59 @@ class ScheduleTest(unittest.TestCase):
         from pressure_score.pressure import PressureRunner
         with self.assertRaises(ValueError):
             PressureRunner(method="rand-set")
+
+
+def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
+    t = np.arange(0.0, end, 1.0 / rate)
+    keep = np.ones(len(t), bool)
+    for a, b in stall_spans:
+        keep &= ~((t >= a) & (t < b))
+    t = t[keep]
+    lat = np.full(len(t), base_us)
+    for a, b in slow_spans:
+        lat[(t >= a) & (t < b)] = slow_us
+    return t, lat
+
+
+class LabelTest(unittest.TestCase):
+    def setUp(self):
+        self.t_grid = np.arange(0.0, 100.0, 0.25)
+        self.t_touch, self.lat = synthetic_touches(slow_spans=[(50, 55), (57, 58), (70, 71)],
+                                                   stall_spans=[(85, 86.5)])
+        self.df, self.onsets, self.base = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), k=5.0)
+
+    def at(self, t, col):
+        return self.df.loc[np.isclose(self.df["t"], t), col].item()
+
+    def test_base_is_the_quiet_p99(self):
+        self.assertAlmostEqual(self.base, 10.0)
+
+    def test_onsets(self):
+        # A span starting at 50 s shows on the next grid point: the window (49, 50] holds one slow
+        # touch of 400, the window (49.25, 50.25] holds 100.  57-58 is within 3 s of the 50-55
+        # episode, so it is not a new onset.  The stall shows once the window has < 100 touches.
+        self.assertEqual([round(x, 2) for x in self.onsets], [50.25, 70.25, 85.75])
+
+    def test_calm_and_labels(self):
+        self.assertEqual(self.at(45.0, "calm"), 1)
+        self.assertEqual(self.at(45.0, "y_3"), 0)          # onset is 5 s away
+        self.assertEqual(self.at(48.0, "y_3"), 1)          # onset 2.25 s away
+        self.assertEqual(self.at(47.25, "y_3"), 1)         # exactly 3 s away: (t, t+3] includes it
+        self.assertEqual(self.at(47.0, "y_3"), 0)
+        self.assertEqual(self.at(56.0, "calm"), 0)         # less than 3 s after the slow span
+        self.assertTrue(np.isnan(self.at(56.0, "y_3")))    # not calm: not a prediction sample
+        self.assertEqual(self.at(62.0, "calm"), 1)
+
+    def test_start_is_not_labelled(self):
+        self.assertTrue(np.isnan(self.at(2.0, "calm")))    # less than 1 s window + 3 s calm history
+
+    def test_slowfrac_definition(self):
+        _, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), harm="slowfrac")
+        self.assertEqual([round(x, 2) for x in onsets], [50.25, 70.25, 85.75])
+
+    def test_seconds_to_next(self):
+        out = seconds_to_next(np.array([0.0, 1.0, 5.0]), [1.0, 4.0])
+        self.assertEqual(list(out), [1.0, 3.0, np.inf])
 
 
 if __name__ == "__main__":
