@@ -17,8 +17,9 @@ Output: pressure_score/results/<UTC time>_1a_control_<settings>/ with
     phases.csv     when each phase started
 
 Pressure total = target-frac x memory available (free + inactive) just before the window, in
-256 MiB instances.  Safety: the window stops early when the level reaches critical or the system
-has swapped out more than --max-swapout-mib since the run started.  Runs started with more than
+256 MiB instances.  Safety: the window stops early when the level reaches critical or swap in
+use has grown by more than --max-swapout-mib since the run started (read with vm.swapusage, so
+the sampler stays the only caller of host_statistics64).  Runs started with more than
 --valid-swap-gib of swap in use are kept but marked valid: false (design 6.2).  No KV is written.
 """
 
@@ -157,20 +158,21 @@ def main():
             n = max(1, min(MAX_INSTANCES, round(a.target_frac * before["available_mib"] / INSTANCE_MIB)))
         schedule = build_schedule(a.shape, n, a.window_s)
         meta.update(window_state=before, n_instances=n, target_mib=n * INSTANCE_MIB, schedule=schedule)
-        swap0 = start_state["swapouts"]
+        # host_statistics64 is left to the sampler: a second caller makes its reads stale (in the
+        # first smoke run 19 of 73 sampler rows were).  Swap growth comes from vm.swapusage.
+        swap0 = start_state["swap_used_mib"]
         rows = []
 
         def tick(t):
-            vm = osmem.vm_stats()
             level = osmem.pressure_level()
-            swapped_mib = (vm["swapouts"] - swap0) * osmem.PAGE / MiB
+            swapped_mib = osmem.swap_used(default=-1) / MiB - swap0
             rows.append({"t_mono": time.monotonic(), "t_window": t, "running": runner.running(),
                          "footprint_mib": runner.footprint_bytes() / MiB, "level": level,
-                         "swapped_out_mib": swapped_mib})
+                         "swap_growth_mib": swapped_mib})
             if level >= 4:
                 return "critical pressure level"
             if swapped_mib > a.max_swapout_mib:
-                return f"swap-out since start {swapped_mib:.0f} MiB > {a.max_swapout_mib:.0f} MiB"
+                return f"swap grew by {swapped_mib:.0f} MiB > {a.max_swapout_mib:.0f} MiB since the start"
             return None
 
         phase("pressure")
@@ -183,7 +185,7 @@ def main():
         time.sleep(a.recovery_s)
         phase("end")
         with open(os.path.join(run, "pressure.csv"), "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["t_mono", "t_window", "running", "footprint_mib", "level", "swapped_out_mib"])
+            w = csv.DictWriter(f, fieldnames=["t_mono", "t_window", "running", "footprint_mib", "level", "swap_growth_mib"])
             w.writeheader()
             w.writerows(rows)
     finally:

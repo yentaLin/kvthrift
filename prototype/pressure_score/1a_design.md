@@ -43,7 +43,7 @@
 | `host_statistics64` 全部欄位 | free、active、inactive、speculative、wire、壓縮器頁數、壓縮器內的原始頁數、累計的 swap-out／swap-in／壓縮／解壓／page-in／fault 等 |
 | swap 使用量 | `vm.swapusage` |
 | 受害程式的 page-in 與 footprint | `proc_pid_rusage`（**只當診斷，不當模型輸入**：上線時引擎不知道誰是受害者） |
-| 是否可能是快取值 | 所有累計計數都和上一筆完全相同時標記為 `stale`（實測：讀取間隔 ≤ 0.1 秒時有一半以上的讀取沒有更新） |
+| 是否可能是快取值 | 所有累計計數都和上一筆完全相同時標記為 `stale`。實測（2026-11-27）：間隔 ≤ 0.1 秒時一半以上沒有更新；記錄器單獨執行時，0.25 秒間隔 12%（9/72）、0.5 秒間隔 8%（3/36），放慢沒有明顯改善，所以維持 0.25 秒。執行程式若也每 0.25 秒讀一次，比例升到 26%（19/73），因此安全檢查改用 `vm.swapusage`，記錄器是唯一固定讀取 `host_statistics64` 的程式。stale 的列不產生新數值，速率只在新鮮的列之間計算；分析會報告每次執行的 stale 比例 |
 
 **avail 的定義**：`(free + inactive) / 總頁數`。XNU 的 `free_count` 已經包含 speculative，所以不能再加（2026-11-27 修正，見 `mzmac/thrift/pressure.py` 的 `available_pages`）。
 
