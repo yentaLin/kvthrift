@@ -1,5 +1,8 @@
 """Model-free checks for experiment 1a (pressure_score).   python -m tests.test_pressure_score"""
 
+import json
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -146,6 +149,82 @@ class FeatureTest(unittest.TestCase):
         f = features.compute(synthetic_signals(n=8))
         for col in features.FEATURES:
             self.assertIn(col, f.columns)
+
+
+def write_synthetic_run(root, name, shape, slow_starts, seed, lead=4.0, length=100.0):
+    """A run directory in the layout run_control writes: decompressions rise `lead` s before each
+    slow span (3 s long); compressions are noise only."""
+    rng = np.random.default_rng(seed)
+    d = os.path.join(root, name)
+    os.makedirs(d)
+    t = np.arange(0.0, length, 0.25)
+    dec_rate = 1000 + rng.normal(0, 100, len(t))
+    for s0 in slow_starts:
+        dec_rate[(t >= s0 - lead) & (t < s0 + 3)] = 20000
+    comp_rate = 5000 + rng.normal(0, 2000, len(t)).clip(-4000)
+    sig = synthetic_signals(n=len(t))
+    sig["t_mono"] = t
+    sig["decompressions"] = np.cumsum(dec_rate * 0.25)
+    sig["compressions"] = np.cumsum(comp_rate * 0.25)
+    sig.to_csv(os.path.join(d, "signals.csv"), index=False)
+    tt, lat = synthetic_touches(slow_spans=[(s0, s0 + 3) for s0 in slow_starts], end=length)
+    pd.DataFrame({"t_mono": tt, "lat_us": lat}).to_csv(os.path.join(d, "touches.csv"), index=False)
+    pd.DataFrame({"t_mono": [0.0, 20.0, 80.0, 100.0],
+                  "phase": ["baseline", "pressure", "recovery", "end"]}).to_csv(os.path.join(d, "phases.csv"), index=False)
+    settings = {"shape": shape, "method": "zero-one", "target_frac": 1.0, "victim_mib": 1024,
+                "victim_data": "mixed", "rep": seed}
+    with open(os.path.join(d, "meta.json"), "w") as f:
+        json.dump({"settings": settings, "valid": True, "complete": True, "invalid_reasons": []}, f)
+    return d
+
+
+class EvaluateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from pressure_score import dataset
+        cls.tmp = tempfile.TemporaryDirectory()
+        for i, (shape, starts) in enumerate([("step", [30, 60]), ("ramp", [40, 70]),
+                                             ("step", [35, 65]), ("ramp", [45, 72])]):
+            write_synthetic_run(cls.tmp.name, f"run{i}", shape, starts, seed=i)
+        cls.rows, cls.runs = dataset.load_runs([cls.tmp.name])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_loading(self):
+        self.assertEqual(len(self.runs), 4)
+        self.assertTrue(self.runs["used"].all())
+        self.assertEqual(int(self.runs["onsets"].sum()), 8)
+        self.assertEqual(set(self.rows["phase"]), {"baseline", "pressure", "recovery"})
+
+    def test_decompress_is_found_and_noise_is_not(self):
+        from pressure_score import evaluate as ev
+        calm = ev.calm_rows(self.rows)
+        events = ev.onset_events(self.rows)
+        self.assertEqual([f[0] for f in ev.folds(calm)], ["ramp", "step"])     # leave one shape out
+        res = {}
+        for g in ("decompress", "compress"):
+            score, thr = ev.oof_scores(calm, cols=ev.columns([g]))
+            res[g] = ev.metrics(calm, events, score, thr)
+        self.assertEqual(res["decompress"]["early_recall"], 1.0)
+        self.assertGreater(res["decompress"]["median_lead_s"], 2.0)
+        self.assertLess(res["compress"]["early_recall"], 0.5)
+        self.assertLessEqual(res["decompress"]["false_alarm"], 0.1)
+
+    def test_threshold_respects_ties(self):
+        from pressure_score.evaluate import threshold
+        score = np.array([0.0] * 60 + [0.5] * 35 + [0.8] * 5, float)
+        thr = threshold(score, np.full(100, np.inf), fa=0.05, far_s=10.0)
+        self.assertEqual(thr, 0.8)
+        self.assertLessEqual((score >= thr).mean(), 0.05)
+
+    def test_fixed_score_threshold(self):
+        from pressure_score import evaluate as ev
+        calm = ev.calm_rows(self.rows)
+        score, thr = ev.oof_scores(calm, fixed="old_score_fixed")
+        self.assertTrue(np.isfinite(thr).all())
+        self.assertTrue(np.array_equal(score, calm["old_score_fixed"].to_numpy(float)))
 
 
 if __name__ == "__main__":

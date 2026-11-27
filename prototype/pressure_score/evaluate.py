@@ -1,0 +1,142 @@
+"""Scoring for experiment 1a (design 5.1).
+
+Only calm rows (the victim is fine now) are predicted.  For a score and a threshold:
+
+    false alarm rate   share of far-negative calm rows (no onset within `far_s`) at or above it
+    early recall       share of onsets whose decision row -- the last calm row at or before
+                       onset - `lead_s` -- is at or above it: at the last moment a release could
+                       still finish in time, the score said "release"
+    lead               for detected onsets, onset minus the start of the unbroken alarm run that
+                       contains the decision row
+
+"Any alarm in the 30 s before the onset" would not do: at a 5% false-alarm rate pure noise has
+about a hundred chances in that window and "detects" nearly every onset (it did, 7 of 8, in the
+synthetic test).
+    AUC                calm rows, label y_<T>
+
+The threshold is set on the training rows so that `fa` of their far negatives alarm, then applied
+to the test rows.  Folds hold out whole runs: by shape when the data has at least two shapes
+with onsets (leave one shape out), otherwise run by run.
+"""
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
+
+from .features import GROUPS, RATE_FEATURES
+
+
+def calm_rows(df: pd.DataFrame) -> pd.DataFrame:
+    return df[df["calm"] == 1].sort_values(["run", "t"]).reset_index(drop=True)
+
+
+def columns(groups) -> list:
+    return [c for g in groups for c in GROUPS[g]]
+
+
+def _prep(cols):
+    """log1p for rate features (heavy tailed, never negative), identity otherwise."""
+    rate_idx = [i for i, c in enumerate(cols) if c in RATE_FEATURES]
+
+    def f(X):
+        X = np.array(X, dtype=float, copy=True)
+        if rate_idx:
+            X[:, rate_idx] = np.log1p(np.clip(X[:, rate_idx], 0, None))
+        return X
+    return FunctionTransformer(f)
+
+
+def make_model(cols, kind: str = "logistic"):
+    if kind == "logistic":
+        return make_pipeline(_prep(cols), SimpleImputer(strategy="median"), StandardScaler(),
+                             LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced"))
+    if kind == "tree":
+        return make_pipeline(_prep(cols), HistGradientBoostingClassifier(max_depth=3, max_iter=200,
+                                                                          class_weight="balanced"))
+    raise ValueError(kind)
+
+
+def folds(df: pd.DataFrame) -> list:
+    """[(name, train mask, test mask)] over calm rows.  (Onset rows themselves are never calm, so
+    a shape "has onsets" when some of its calm rows have a finite time to the next onset.)"""
+    with_onsets = df.loc[np.isfinite(df["to_onset"]), "shape"].unique()
+    key = "shape" if len(with_onsets) >= 2 else "run"
+    return [(g, (df[key] != g).to_numpy(), (df[key] == g).to_numpy()) for g in sorted(df[key].unique())]
+
+
+def threshold(score: np.ndarray, to_onset: np.ndarray, fa: float, far_s: float) -> float:
+    """Smallest threshold at which at most `fa` of the far negatives alarm (score >= threshold).
+    A quantile would not do for scores with few distinct values (the old score): every tie at
+    the quantile alarms, and the false-alarm rate came out at 32% instead of 5%."""
+    neg = np.sort(score[(to_onset > far_s) & np.isfinite(score)])
+    if not len(neg):
+        return np.inf
+    values = np.unique(neg)
+    n_at_or_above = len(neg) - np.searchsorted(neg, values, side="left")
+    ok = values[n_at_or_above <= fa * len(neg) + 1e-9]          # counts, not shares: no rounding
+    return float(ok.min()) if len(ok) else float(np.nextafter(neg[-1], np.inf))
+
+
+def oof_scores(calm: pd.DataFrame, *, cols=None, fixed=None, kind="logistic", y="y_3", fa=0.05,
+               far_s=10.0) -> tuple:
+    """Out-of-fold (score, threshold) for every calm row.  Either fit a model on `cols`, or use
+    the existing column `fixed` (e.g. an old score) and only set the threshold per fold."""
+    score = np.full(len(calm), np.nan)
+    thr = np.full(len(calm), np.nan)
+    to_onset = calm["to_onset"].to_numpy()
+    for _, tr, te in folds(calm):
+        if fixed is not None:
+            s_tr = calm.loc[tr, fixed].to_numpy(float)
+            score[te] = calm.loc[te, fixed].to_numpy(float)
+        else:
+            ytr = calm.loc[tr, y].to_numpy()
+            if len(np.unique(ytr)) < 2:
+                continue                              # no positive (or no negative) to learn from
+            m = make_model(cols, kind).fit(calm.loc[tr, cols].to_numpy(float), ytr)
+            s_tr = m.predict_proba(calm.loc[tr, cols].to_numpy(float))[:, 1]
+            score[te] = m.predict_proba(calm.loc[te, cols].to_numpy(float))[:, 1]
+        thr[te] = threshold(s_tr, to_onset[tr], fa, far_s)
+    return score, thr
+
+
+def onset_events(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per onset: run, t, and the run's settings (from the full table, not only calm rows)."""
+    keep = [c for c in ("run", "t", "shape", "method", "target_frac", "victim_mib", "victim_data") if c in df]
+    return df.loc[df["onset"] == 1, keep].reset_index(drop=True)
+
+
+def metrics(calm: pd.DataFrame, events: pd.DataFrame, score, thr, *, y="y_3", lead_s=2.0,
+            window_s=30.0, far_s=10.0, mask=None) -> dict:
+    """mask: restrict to a subset of calm rows (and the events of the same runs/settings)."""
+    score, thr = np.asarray(score, float), np.asarray(thr, float)
+    sel = np.ones(len(calm), bool) if mask is None else np.asarray(mask, bool)
+    alarm = (score >= thr) & np.isfinite(score)
+    to_onset = calm["to_onset"].to_numpy()
+    far = sel & (to_onset > far_s) & np.isfinite(score)
+    out = {"false_alarm": float(alarm[far].mean()) if far.any() else np.nan}
+    yv = calm[y].to_numpy()
+    ok = sel & np.isfinite(score) & np.isfinite(yv)
+    out["auc"] = float(roc_auc_score(yv[ok], score[ok])) if ok.any() and len(np.unique(yv[ok])) == 2 else np.nan
+    runs = set(calm.loc[sel, "run"])
+    ev = events[events["run"].isin(runs)]
+    detected, leads = 0, []
+    t_all, run_all = calm["t"].to_numpy(), calm["run"].to_numpy()
+    for run, te in zip(ev["run"], ev["t"]):
+        idx = np.flatnonzero(sel & (run_all == run) & (t_all <= te - lead_s) & (t_all >= te - window_s))
+        if not len(idx):
+            continue                                  # no calm row early enough: counts as missed
+        j = idx[-1]                                   # decision row (calm rows are sorted by run, t)
+        if alarm[j]:
+            detected += 1
+            k = j
+            while k - 1 >= 0 and run_all[k - 1] == run and alarm[k - 1] and t_all[j] - t_all[k - 1] <= window_s:
+                k -= 1
+            leads.append(te - t_all[k])
+    out.update(events=len(ev), early_recall=detected / len(ev) if len(ev) else np.nan,
+               median_lead_s=float(np.median(leads)) if leads else np.nan)
+    return out
