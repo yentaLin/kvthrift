@@ -14,13 +14,13 @@ SETTINGS = ("shape", "method", "target_frac", "victim_mib", "victim_data", "rep"
 
 
 def find_runs(paths) -> list:
-    """Run directories under the given paths (a path may itself be a run directory)."""
+    """Run directories under the given paths (a path may itself be a run directory).  Only
+    directories with a signals.csv count: analysis outputs also have a meta.json."""
     out = []
     for p in paths:
-        if os.path.exists(os.path.join(p, "meta.json")):
-            out.append(p)
-        else:
-            out += sorted(os.path.dirname(m) for m in glob.glob(os.path.join(p, "**", "meta.json"), recursive=True))
+        cands = [p] if os.path.exists(os.path.join(p, "meta.json")) else \
+            sorted(os.path.dirname(m) for m in glob.glob(os.path.join(p, "**", "meta.json"), recursive=True))
+        out += [d for d in cands if os.path.exists(os.path.join(d, "signals.csv"))]
     return out
 
 
