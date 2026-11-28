@@ -227,6 +227,7 @@ def main():
         phase("pressure")
         reason = run_window(runner, schedule, a.window_s, tick)
         meta["abort_reason"] = reason
+        meta["abort_t_mono"] = rows[-1]["t_mono"] if reason and rows else None   # labels stop here
         if reason:
             print(f"  safety stop: {reason}")
             meta["invalid_reasons"].append(f"pressure window stopped early: {reason}")

@@ -24,6 +24,21 @@ def find_runs(paths) -> list:
     return out
 
 
+def safety_stop_time(run_dir: str, meta: dict):
+    """Monotonic time of the safety stop, or None.  Runs before 2026-11-28 did not record it:
+    the stop came on the last tick of pressure.csv."""
+    if not meta.get("abort_reason"):
+        return None
+    if meta.get("abort_t_mono") is not None:
+        return float(meta["abort_t_mono"])
+    p = os.path.join(run_dir, "pressure.csv")
+    if os.path.exists(p) and os.path.getsize(p) > 0:
+        t = pd.read_csv(p)["t_mono"]
+        if len(t):
+            return float(t.max())
+    raise ValueError("safety stop without a recorded time")
+
+
 def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", abs_us: float = 1000.0,
              horizons=(1.0, 3.0, 5.0, 10.0)):
     """(rows, info).  rows: one row per sampler row.  info: one dict describing the run."""
@@ -35,8 +50,10 @@ def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", abs_us: float =
     feat = features.compute(sig)
     t = feat["t"].to_numpy()
     ph = dict(zip(phases["phase"], phases["t_mono"]))
+    t_stop = safety_stop_time(run_dir, meta)
     lab, onsets, base = labels.label_run(t, touches["t_mono"].to_numpy(), touches["lat_us"].to_numpy(),
-                                         (ph["baseline"], ph["pressure"]), k=k, harm=harm, abs_us=abs_us, horizons=horizons)
+                                         (ph["baseline"], ph["pressure"]), k=k, harm=harm, abs_us=abs_us,
+                                         horizons=horizons, t_end=t_stop)
     rows = pd.concat([feat, lab.drop(columns=["t"])], axis=1)
     order = [p for p in ("baseline", "pressure", "recovery", "end") if p in ph]
     rows["phase"] = pd.cut(t, bins=[ph[p] for p in order] + [np.inf], labels=order[:len(order)], right=False)
@@ -65,6 +82,8 @@ def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", abs_us: float =
             "n_instances": meta.get("n_instances"), "rows": len(rows),
             "stale_frac": float(rows["stale"].mean()), "base_p99_us": base, "onsets": len(onsets),
             "swap_at_start_mib": meta.get("start_state", {}).get("swap_used_mib"),
+            "t_stop_run": None if t_stop is None else t_stop - ph["baseline"],
+            "block": s.get("block"), "position": s.get("position"),
             "invalid_reasons": "; ".join(meta.get("invalid_reasons", []))}
     return rows, info
 

@@ -181,6 +181,14 @@ class LabelTest(unittest.TestCase):
         _, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), harm="slowfrac")
         self.assertEqual([round(x, 2) for x in onsets], [50.25, 70.25, 85.75])
 
+    def test_safety_stop_cuts_the_recording(self):
+        df, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), k=5.0, t_end=60.0)
+        self.assertEqual([round(x, 2) for x in onsets], [50.25])            # 70.25 and 85.75 are after the stop
+        row = df.loc[np.isclose(df["t"], 45.0)].iloc[0]
+        self.assertAlmostEqual(row["observed_s"], 15.0)
+        self.assertTrue(np.isnan(df.loc[np.isclose(df["t"], 62.0), "calm"].item()))   # after the stop: unknown
+        self.assertTrue(np.isnan(df.loc[np.isclose(df["t"], 58.0), "y_3"].item()))    # (58, 61] crosses it
+
     def test_seconds_to_next(self):
         out = seconds_to_next(np.array([0.0, 1.0, 5.0]), [1.0, 4.0])
         self.assertEqual(list(out), [1.0, 3.0, np.inf])

@@ -59,15 +59,19 @@ def seconds_to_next(t_grid: np.ndarray, events: np.ndarray) -> np.ndarray:
 
 def label_run(t_grid, t_touch, lat_us, baseline: tuple, *, k: float = 5.0, harm: str = "p99", abs_us: float = 1000.0,
               slow_frac: float = 0.05, calm_s: float = 3.0, horizons=(1.0, 3.0, 5.0, 10.0),
-              min_touches: int = 100, window_s: float = 1.0) -> tuple:
+              min_touches: int = 100, window_s: float = 1.0, t_end: float = None) -> tuple:
     """Returns (frame indexed like t_grid, list of onset times, base p99).
 
     baseline = (start, end) of the baseline phase on the same clock as t_grid.  Grid points
     outside the victim's recording (before its first touch + window_s, after its last touch)
-    get slow = calm = NaN."""
+    get slow = calm = NaN.  t_end cuts the recording short: a run with a safety stop is only
+    observed up to the stop (SIGKILL hands the memory back at once, so what follows is not the
+    pressure the shape asked for), and windows reaching past it are unknown."""
     t_grid = np.asarray(t_grid, dtype=float)
     p99, frac, n = window_stats(t_grid, np.asarray(t_touch, float), np.asarray(lat_us, float), window_s)
     covered = (t_grid >= np.min(t_touch) + window_s) & (t_grid <= np.max(t_touch))
+    if t_end is not None:
+        covered &= t_grid <= t_end
     b0, b1 = baseline
     in_base = covered & (t_grid >= b0 + 1.0) & (t_grid <= b1) & (n >= min_touches)
     if not in_base.any():
