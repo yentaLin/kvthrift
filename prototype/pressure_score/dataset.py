@@ -24,7 +24,8 @@ def find_runs(paths) -> list:
     return out
 
 
-def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", horizons=(1.0, 3.0, 5.0, 10.0)):
+def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", abs_us: float = 1000.0,
+             horizons=(1.0, 3.0, 5.0, 10.0)):
     """(rows, info).  rows: one row per sampler row.  info: one dict describing the run."""
     with open(os.path.join(run_dir, "meta.json")) as f:
         meta = json.load(f)
@@ -35,7 +36,7 @@ def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", horizons=(1.0, 
     t = feat["t"].to_numpy()
     ph = dict(zip(phases["phase"], phases["t_mono"]))
     lab, onsets, base = labels.label_run(t, touches["t_mono"].to_numpy(), touches["lat_us"].to_numpy(),
-                                         (ph["baseline"], ph["pressure"]), k=k, harm=harm, horizons=horizons)
+                                         (ph["baseline"], ph["pressure"]), k=k, harm=harm, abs_us=abs_us, horizons=horizons)
     rows = pd.concat([feat, lab.drop(columns=["t"])], axis=1)
     order = [p for p in ("baseline", "pressure", "recovery", "end") if p in ph]
     rows["phase"] = pd.cut(t, bins=[ph[p] for p in order] + [np.inf], labels=order[:len(order)], right=False)

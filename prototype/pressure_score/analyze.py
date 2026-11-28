@@ -1,7 +1,7 @@
 """Analysis of the 1a control runs (design section 5): which signals make up the pressure score.
 
     python -m pressure_score.analyze pressure_score/results [more run dirs ...] \\
-        [--k 5] [--harm p99] [--horizon 3] [--lead 2] [--fa 0.05] [--include-invalid]
+        [--k 5] [--harm p99|abs|slowfrac] [--abs-us 1000] [--horizon 3] [--lead 2] [--fa 0.05] [--include-invalid]
 
 Writes pressure_score/results/<UTC time>_1a_analysis/:
 
@@ -387,7 +387,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--k", type=float, default=5.0, help="slow: p99 over 1 s > k x baseline")
-    ap.add_argument("--harm", choices=["p99", "slowfrac"], default="p99")
+    ap.add_argument("--harm", choices=["p99", "abs", "slowfrac"], default="p99",
+                    help="p99: p99 over 1 s > k x baseline; abs: p99 over 1 s > --abs-us; slowfrac: share of touches > 100 us")
+    ap.add_argument("--abs-us", type=float, default=1000.0)
     ap.add_argument("--horizon", type=float, default=3.0, choices=[1.0, 3.0, 5.0, 10.0])
     ap.add_argument("--lead", type=float, default=2.0, help="warning must hold this long before the onset")
     ap.add_argument("--fa", type=float, default=0.05)
@@ -397,7 +399,8 @@ def main():
     ap.add_argument("--out-root", default=os.path.join(HERE, "results"))
     a = ap.parse_args()
 
-    rows, runs = dataset.load_runs(a.paths, include_invalid=a.include_invalid, k=a.k, harm=a.harm)
+    rows, runs = dataset.load_runs(a.paths, include_invalid=a.include_invalid, k=a.k, harm=a.harm,
+                                    abs_us=a.abs_us)
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1a_analysis")
     os.makedirs(out)
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True).stdout.strip()

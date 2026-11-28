@@ -171,6 +171,12 @@ class LabelTest(unittest.TestCase):
     def test_start_is_not_labelled(self):
         self.assertTrue(np.isnan(self.at(2.0, "calm")))    # less than 1 s window + 3 s calm history
 
+    def test_absolute_definition(self):
+        _, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), harm="abs", abs_us=400.0)
+        self.assertEqual([round(x, 2) for x in onsets], [50.25, 70.25, 85.75])
+        _, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), harm="abs", abs_us=1000.0)
+        self.assertEqual([round(x, 2) for x in onsets], [85.75])          # only the stall is that slow
+
     def test_slowfrac_definition(self):
         _, onsets, _ = label_run(self.t_grid, self.t_touch, self.lat, (0.0, 20.0), harm="slowfrac")
         self.assertEqual([round(x, 2) for x in onsets], [50.25, 70.25, 85.75])

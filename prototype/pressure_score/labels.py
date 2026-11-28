@@ -13,6 +13,12 @@ On a time grid t (the sampler's rows):
     Y_T(t)      for calm t: 1 if an onset falls in (t, t + T]; 0 if none does and the victim was
                 observed through t + T; NaN when not calm or the future was not observed
 
+`--harm abs` replaces the relative test with an absolute one: p99_1s(t) > abs_us (default 1 ms).
+The 2026-11-27 calibration runs showed why: the victim's quiet p99 moves with the CPU clock
+(about 12 µs idle, 0.6 µs under a CPU load), decompressing its pages costs about 50 µs (4-5x the
+quiet p99, harmless), and swapping costs 1.4 ms and more.  k = 5 flagged decompression-level
+slowdowns in runs where no window ever exceeded 1 ms.
+
 The alternative definition `--harm slowfrac` replaces the p99 test with: the share of touches
 slower than 100 µs in (t - 1 s, t] exceeds `slow_frac`.
 """
@@ -51,7 +57,7 @@ def seconds_to_next(t_grid: np.ndarray, events: np.ndarray) -> np.ndarray:
     return out
 
 
-def label_run(t_grid, t_touch, lat_us, baseline: tuple, *, k: float = 5.0, harm: str = "p99",
+def label_run(t_grid, t_touch, lat_us, baseline: tuple, *, k: float = 5.0, harm: str = "p99", abs_us: float = 1000.0,
               slow_frac: float = 0.05, calm_s: float = 3.0, horizons=(1.0, 3.0, 5.0, 10.0),
               min_touches: int = 100, window_s: float = 1.0) -> tuple:
     """Returns (frame indexed like t_grid, list of onset times, base p99).
@@ -69,6 +75,8 @@ def label_run(t_grid, t_touch, lat_us, baseline: tuple, *, k: float = 5.0, harm:
     base = float(np.median(p99[in_base]))
     if harm == "p99":
         slow = p99 > k * base
+    elif harm == "abs":
+        slow = p99 > abs_us
     elif harm == "slowfrac":
         slow = frac > slow_frac
     else:
