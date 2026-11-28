@@ -101,32 +101,46 @@ class PressureRunner:
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self, i: int):
-        p = self.procs.pop(i, None)
-        if p is None:
-            return
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
+        self.stop_many([i])
 
-    def stop_all(self):
-        for i in list(self.procs):
-            self.stop(i)
+    def stop_many(self, ids, kill: bool = False, timeout_s: float = 5.0):
+        """Signal every listed instance first, then wait for them together.  Stopping them one
+        by one (signal, wait, next) took several seconds for 46 instances on a swapping machine,
+        and swap-out kept growing meanwhile (3.5-5 GB in step and burst runs, 2026-11-27).
+        kill=True sends SIGKILL: the memory comes back at once (used by the safety stop)."""
+        procs = [self.procs.pop(i) for i in list(ids) if i in self.procs]
+        sig = signal.SIGKILL if kill else signal.SIGTERM
+        for p in procs:
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + timeout_s
+        for p in procs:
+            try:
+                p.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+
+    def stop_all(self, kill: bool = False):
+        self.stop_many(list(self.procs), kill=kill)
 
     def footprint_bytes(self) -> int:
         """phys_footprint summed over every running stress-ng process of this runner."""
         from mzmac import osmem
         total = 0
         for p in self.procs.values():
-            try:
-                pids = [p.pid] + [c.pid for c in psutil.Process(p.pid).children(recursive=True)]
-            except psutil.NoSuchProcess:
-                continue
+            if self.method == "random" and self.shape != "cpu":
+                pids = [p.pid]                  # the hog is one process: no child scan per tick
+            else:
+                try:
+                    pids = [p.pid] + [c.pid for c in psutil.Process(p.pid).children(recursive=True)]
+                except psutil.NoSuchProcess:
+                    continue
             total += sum(osmem.proc_rusage(pid).get("phys_footprint", 0) for pid in pids)
         return total
 
@@ -140,12 +154,19 @@ def run_window(runner: PressureRunner, schedule: list, window_s: float, on_tick,
     start = time.monotonic()
     pending = list(schedule)
     k = 0
+    reason = None
     try:
         while True:
             t = time.monotonic() - start
+            due_stops = []
             while pending and pending[0][0] <= t:
                 _, action, i = pending.pop(0)
-                runner.start(i) if action == "start" else runner.stop(i)
+                if action == "start":
+                    runner.start(i)
+                else:
+                    due_stops.append(i)
+            if due_stops:
+                runner.stop_many(due_stops)           # a burst ends for all instances at once
             reason = on_tick(t)
             if reason:
                 return reason
@@ -154,4 +175,4 @@ def run_window(runner: PressureRunner, schedule: list, window_s: float, on_tick,
             k += 1
             time.sleep(max(0.0, start + k * tick_s - time.monotonic()))
     finally:
-        runner.stop_all()
+        runner.stop_all(kill=reason is not None)      # safety stop: SIGKILL, memory back at once
