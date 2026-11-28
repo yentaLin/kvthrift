@@ -96,6 +96,18 @@
 
 注意：根目錄的 `.gitignore` 會忽略所有 `results/` 資料夾，所以執行結果預設不會進 git；要保存時用 `git add -f`。
 
+## 確認輪（2026-11-28 起）
+
+設計見 [confirm.md](confirm.md)。第一批只能算探索結果：它的合格門檻被批次程式放寬成 4 GiB，而且選訊號和評估用的是同一批資料。所以公式和規則先凍結在 `frozen/candidates.json`，新資料只套用、不重新擬合。
+
+```
+python -m pressure_score.freeze --check
+python -m pressure_score.run_batch --plan stage0
+python -m pressure_score.stage0
+python -m pressure_score.run_batch --plan confirm --sudden-frac F --gradual-frac G
+python -m pressure_score.confirm
+```
+
 ## 執行紀錄
 
 | 日期 | 執行 | commit | 結果 | 備註 |
