@@ -43,22 +43,32 @@ RULES = {
 }
 
 HYPOTHESES = {
-    "H1a": "S1 catches more primary events than the OS level (B_level) and than random alarms at "
-           "S1's own false-alarm rate: the lower 95% bound of recall(S1) - recall(B_level) and of "
+    "H1a": "S1 (avail + free) catches more primary events than the OS level (B_level) and than random "
+           "alarms at S1's own false-alarm rate: the lower 95% bound of recall(S1) - recall(B_level) and of "
            "recall(S1) - FA(S1) both > 0",
-    "H1b": "S1 (avail now and its 1 s / 3 s changes, fitted) against one tuned avail level "
-           "(B_avail_thr): report recall(S1) - recall(B_avail_thr) with its 95% interval.  Above 0: the fitted score adds something.  "
-           "Interval holding 0: no evidence it does, use the simple threshold.  Below 0: use the threshold.",
+    "H1b": "S1 (avail + free) against avail alone, fitted the same way (B_avail): report "
+           "recall(S1) - recall(B_avail) with its 95% interval.  Above 0: free adds something.  Interval "
+           "holding 0: no evidence it does, use avail alone.  Below 0: use avail alone.  S1 - B_avail_thr "
+           "(one tuned avail level) is reported beside it, not used for the verdict",
     "H2": "the frozen S1 threshold holds: pooled primary false-alarm row rate <= 0.075 (1.5 x the "
           "5% target), reported with its 95% interval and per shape",
     "H3": "share of all events (each shape) that are warnable at all, i.e. the ceiling of any score",
     "H4": "H1a/H1b recomputed on the first run after each reboot, and split by swap at start (median)",
-    "H5 (secondary)": "S2 - S1 and S3 - S2, intervals only; S3 adds swap_used and swapout together",
+    "H5 (secondary)": "S2 - S1 (avail + compressor) and S3 - S1 (avail + free + compressor), intervals and "
+                      "false-alarm rates only, not used for a decision",
     "references": "R_old_cal, R_old_op: the old score, listed, not used for a decision",
     "insufficient": "if an interval of H1a/H1b holds 0 and spans more than 0.4, the result is 'not enough data'",
+    "changed": "2026-11-28, before any stage-0 or confirmation run: S1 was avail alone (now B_avail), "
+               "S2 avail + free (now S1), S3 avail + free + swap_used + swapout (dropped).  Reason: under "
+               "labels cut at the safety stop, avail + free flagged 11/28 at 8.3% held-out false alarms "
+               "against 9/28 at 10.7% for avail alone, swap_used added nothing, compressor lowered false "
+               "alarms (results/20261128T172502Z_1a_avail_plus_x, 20261128T173236Z_1a_deck_recheck)",
 }
 
-LOGISTIC = {"S1": ["avail"], "S2": ["avail", "free"], "S3": ["avail", "free", "swap_used", "swapout"]}
+LOGISTIC = {"S1": ["avail", "free"], "S2": ["avail", "compressor"], "S3": ["avail", "free", "compressor"],
+            "B_avail": ["avail"]}
+ROLES = {"S1": "primary candidate", "S2": "secondary candidate", "S3": "secondary candidate",
+         "B_avail": "baseline: avail alone, fitted like the candidates"}
 
 
 def training_runs() -> list:
@@ -77,8 +87,7 @@ def build(runs: list) -> dict:
     far = ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), RULES["far_s"])
     cands = {}
     for name, groups in LOGISTIC.items():
-        cands[name] = {"kind": "logistic", "role": "candidate" if name != "S3" else "exploratory",
-                       "formula": analyze.fit_formula(study, groups)}
+        cands[name] = {"kind": "logistic", "role": ROLES[name], "formula": analyze.fit_formula(study, groups)}
     cands["B_level"] = {"kind": "fixed", "role": "baseline: the OS's own judgment", "column": "level__now",
                         "threshold": 2.0, "note": "alarm at warn (2) or critical (4); not tuned"}
     cands["B_avail10"] = {"kind": "fixed", "role": "baseline: common practice, not tuned", "column": "avail__now",

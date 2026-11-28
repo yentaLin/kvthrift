@@ -146,8 +146,9 @@ def comparisons(calm, ev_tab, scores, rules, mask_events, mask_rows, label):
     boot = Boot(calm["cluster"].to_numpy(), ev_tab["cluster"].to_numpy(), b["reps"], b["seed"])
     far = mask_rows & ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), rules["far_s"])
     hits = {n: ev_tab[n].to_numpy(bool) for n in scores}
-    pairs = [("H1a", "S1", "B_level"), ("H1b", "S1", "B_avail_thr"), ("H1b (untuned)", "S1", "B_avail10"),
-             ("H5", "S2", "S1"), ("H5", "S3", "S2"), ("reference", "S1", "R_old_cal"), ("reference", "S1", "R_old_op")]
+    pairs = [("H1a", "S1", "B_level"), ("H1b", "S1", "B_avail"), ("H1b (one level)", "S1", "B_avail_thr"),
+             ("H1b (untuned)", "S1", "B_avail10"), ("H5", "S2", "S1"), ("H5", "S3", "S1"),
+             ("reference", "S1", "R_old_cal"), ("reference", "S1", "R_old_op")]
     out = []
     for h, a, c in pairs:
         if a not in hits or c not in hits:
@@ -177,10 +178,10 @@ def comparisons(calm, ev_tab, scores, rules, mask_events, mask_rows, label):
 
 
 def verdicts(tests: pd.DataFrame) -> dict:
-    t = tests[tests["subset"] == "primary"].set_index(["hypothesis", "b"])
+    t = tests[tests["subset"] == "primary"].set_index(["hypothesis", "a", "b"])
 
-    def row(h, b):
-        return t.loc[(h, b)] if (h, b) in t.index else None
+    def row(h, b, a="S1"):
+        return t.loc[(h, a, b)] if (h, a, b) in t.index else None
 
     def interval(r):
         return None if r is None else (r["ci_low"], r["ci_high"])
@@ -195,15 +196,15 @@ def verdicts(tests: pd.DataFrame) -> dict:
         out["H1a"] = "not enough data"
     else:
         out["H1a"] = "not supported"
-    r = row("H1b", "B_avail_thr")
+    r = row("H1b", "B_avail")
     if r is None or not np.isfinite(r["ci_low"]):
         out["H1b"] = "no data"
     elif r["ci_low"] > 0:
-        out["H1b"] = "fitted score adds to one avail level"
+        out["H1b"] = "free adds to avail"
     elif r["ci_high"] < 0:
-        out["H1b"] = "one avail level is better"
+        out["H1b"] = "avail alone is better"
     else:
-        out["H1b"] = "not enough data" if r["ci_high"] - r["ci_low"] > 0.4 else "no evidence the fitted score adds: use one level"
+        out["H1b"] = "not enough data" if r["ci_high"] - r["ci_low"] > 0.4 else "no evidence free adds: use avail alone"
     h2 = row("H2", "false-alarm rows")
     out["H2"] = "no data" if h2 is None or not np.isfinite(h2["recall_a"]) else \
         ("holds" if h2["recall_a"] <= 0.075 else "does not hold")
@@ -222,7 +223,7 @@ def lead_curve(rows, calm, scores, info, rules, populations):
     return pd.DataFrame(out)
 
 
-def calibration(calm, scores, rules, names=("S1", "S2", "S3"), bins=10):
+def calibration(calm, scores, rules, names=("S1", "S2", "S3", "B_avail"), bins=10):
     y = calm[rules["label"]].to_numpy()
     out = []
     for name in names:
