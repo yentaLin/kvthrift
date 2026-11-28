@@ -120,6 +120,48 @@ class BatchPlanTest(unittest.TestCase):
             self.assertEqual(sum(1 for _, n in st if n is None), 33)
 
 
+class ConfirmPlanTest(unittest.TestCase):
+    def test_blocks(self):
+        from pressure_score.run_batch import build_confirm_plan
+        plan = build_confirm_plan(0.85)
+        self.assertEqual(len(plan), 70)
+        self.assertEqual(plan, build_confirm_plan(0.85))                 # fixed shuffle
+        for b in range(1, 11):
+            blk = [r for r in plan if r["block"] == b]
+            self.assertEqual(sorted(r["position"] for r in blk), list(range(1, 8)))
+            self.assertEqual(sorted(r["shape"] for r in blk).count("ramp"), 2)
+            self.assertEqual(sum(r["shape"] == "saw" for r in blk), 2)
+            self.assertEqual({r["victim_data"] for r in blk if r["shape"] == "ramp"}, {"mixed", "random"})
+            self.assertTrue(all(r["target_frac"] == 0.85 for r in blk if r["shape"] in ("step", "burst")))
+            self.assertTrue(all(r["rep"] == b for r in blk))
+        self.assertEqual(sum(r["shape"] == "none" for r in plan), 5)
+        self.assertEqual(sum(r["shape"] == "cpu" for r in plan), 5)
+        first = [r["shape"] for r in plan if r["position"] == 1]
+        self.assertGreater(len(set(first)), 2)                            # the first slot is not always one shape
+
+    def test_block_is_matched(self):
+        from pressure_score.run_batch import build_confirm_plan, status, blocks_in_boot
+        plan = build_confirm_plan(0.85)
+        r = plan[0]
+        with tempfile.TemporaryDirectory() as d:
+            for name, block in (("a_1a_control_x", r["block"]), ("b_1a_control_x", r["block"] + 1)):
+                os.makedirs(os.path.join(d, name))
+                settings = {k: r[k] for k in ("shape", "method", "target_frac", "victim_mib", "victim_data", "rep")}
+                with open(os.path.join(d, name, "meta.json"), "w") as f:
+                    json.dump({"name": name, "valid": True, "complete": True, "boot": "B1",
+                               "settings": {**settings, "block": block}}, f)
+            st = status(plan, d)
+            self.assertEqual([n for _, n in st if n], ["a_1a_control_x"])   # the other block does not count
+            self.assertEqual(blocks_in_boot(d, "B1"), {r["block"], r["block"] + 1})
+            self.assertEqual(blocks_in_boot(d, "B2"), set())
+
+    def test_stage0(self):
+        from pressure_score.run_batch import build_stage0_plan
+        plan = build_stage0_plan()
+        self.assertEqual(len(plan), 8)
+        self.assertEqual(sorted(r["target_frac"] for r in plan if r["shape"] == "step"), [0.7, 0.85, 1.0])
+
+
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
     t = np.arange(0.0, end, 1.0 / rate)
     keep = np.ones(len(t), bool)

@@ -137,6 +137,8 @@ def main():
     ap.add_argument("--victim-mib", type=int, default=1024)
     ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
     ap.add_argument("--rep", type=int, default=1)
+    ap.add_argument("--block", type=int, default=None, help="confirmation block (run_batch --plan confirm)")
+    ap.add_argument("--position", type=int, default=None, help="place in the block, 1 = first after the reboot")
     ap.add_argument("--baseline-s", type=float, default=20.0)
     ap.add_argument("--window-s", type=float, default=60.0)
     ap.add_argument("--recovery-s", type=float, default=20.0)
