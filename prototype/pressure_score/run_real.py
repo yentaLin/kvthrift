@@ -9,6 +9,12 @@ memory pressure, instead of the synthetic hog.
 Run from prototype/:
 
     python -m pressure_score.run_real --rep 1
+    python -m pressure_score.run_real --policy deficit --victim idle-return --seed 1 \
+        --out-root pressure_score/results/policy                      the paired test (real.md, 6)
+
+--policy deficit applies the MiB-deficit rule before every engine turn (llm_load.DeficitRule);
+--policy none only logs what it would have asked for.  --victim idle-return holds a small region
+that is touched all the time plus a --cold-mib region revisited every 10 s (victim.py).
 
 Output: pressure_score/results/real/<UTC time>_1a_real_llm_<model>_s<seed>_r<rep>/ with the same
 files as a control run (meta.json, signals.csv, victim.csv, touches.csv, pressure.csv,
@@ -45,8 +51,15 @@ def main():
     ap.add_argument("--seed", type=int, default=1, help="which WildChat conversations, and their order")
     ap.add_argument("--active", type=int, default=4)
     ap.add_argument("--max-conv-tokens", type=int, default=8192)
-    ap.add_argument("--victim-mib", type=int, default=1024)
+    ap.add_argument("--victim-mib", type=int, default=None,
+                    help="region touched all the time (default 1024 for --victim active, 64 for idle-return)")
     ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
+    ap.add_argument("--victim", choices=["active", "idle-return"], default="active")
+    ap.add_argument("--cold-mib", type=int, default=1024, help="idle region of the idle-return victim")
+    ap.add_argument("--policy", choices=["none", "deficit"], default="none")
+    ap.add_argument("--reserve-mib", type=float, default=1024.0)
+    ap.add_argument("--transient-mib", type=float, default=512.0)
+    ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--rep", type=int, default=1)
     ap.add_argument("--baseline-s", type=float, default=20.0)
     ap.add_argument("--window-s", type=float, default=480.0)
@@ -58,12 +71,17 @@ def main():
     ap.add_argument("--out-root", default=os.path.join(HERE, "results", "real"))
     ap.add_argument("--allow-battery", action="store_true")
     a = ap.parse_args()
+    if a.victim_mib is None:
+        a.victim_mib = 64 if a.victim == "idle-return" else 1024
+    if a.victim == "active":
+        a.cold_mib = 0
     if not a.allow_battery and not on_ac():
         raise SystemExit("not on AC power (use --allow-battery for a smoke test)")
 
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     tag = a.model.split("/")[-1].replace("-Instruct-4bit", "")
-    name = f"{ts}_1a_real_llm_{tag}_s{a.seed}_v{a.victim_mib}{a.victim_data}_r{a.rep}"
+    vtag = f"v{a.victim_mib}{a.victim_data}" + (f"_cold{a.cold_mib}" if a.cold_mib else "")
+    name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
     run = os.path.join(a.out_root, name)
     os.makedirs(run)
     start_state = machine_state()
@@ -94,13 +112,15 @@ def main():
         engine = subprocess.Popen([py, "-m", "pressure_score.llm_load", "--model", a.model, "--seed", str(a.seed),
                                    "--active", str(a.active), "--max-conv-tokens", str(a.max_conv_tokens),
                                    "--max-write-gb", str(a.max_write_gb), "--store-dir", store,
-                                   "--out", os.path.join(run, "llm.csv")],
+                                   "--policy", a.policy, "--signals", os.path.join(run, "signals.csv"),
+                                   "--reserve-mib", str(a.reserve_mib), "--transient-mib", str(a.transient_mib),
+                                   "--floor-frac", str(a.floor_frac), "--out", os.path.join(run, "llm.csv")],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
         meta.update(engine_pid=int(ready[1]), conversations=int(ready[2]), after_load_state=machine_state())
         victim = subprocess.Popen([py, "-m", "pressure_score.victim", "--mib", str(a.victim_mib),
-                                   "--data", a.victim_data, "--out-dir", run],
+                                   "--data", a.victim_data, "--cold-mib", str(a.cold_mib), "--out-dir", run],
                                   cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
         victim_pid = int(wait_ready(victim, "victim").split()[1])
         sampler = subprocess.Popen([py, "-m", "pressure_score.sampler", "--out", os.path.join(run, "signals.csv"),

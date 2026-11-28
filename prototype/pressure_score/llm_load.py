@@ -33,7 +33,61 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
     HERE, "..", "..", "data", "wildchat", "data", "train-00000-of-00014.parquet"))
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ctx_tokens",
-          "kv_resident_mib", "footprint_mib", "ttft_s", "total_s"]
+          "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
+          "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
+          "restore_read_mib", "stall_s", "recomputed_tokens"]
+
+
+class DeficitRule:
+    """The MiB-deficit release rule (real.md, section 6), checked before every turn.
+
+        need      = KV of the turn's new tokens + transient   (the engine knows the new tokens:
+                    the prompt minus the prefix the conversation already holds)
+        deficit   = need + reserve - (avail - floor)
+        release   = deficit, from idle conversations (not the one about to run), oldest first,
+                    written to the SSD (ThriftPolicy, admission "always"); it comes back by a
+                    restore when its conversation returns
+
+    avail is read from the last row the 1a sampler wrote (signals.csv), so the sampler stays the
+    only caller of host_statistics64.  With policy "none" the deficit is computed and logged and
+    nothing is released."""
+
+    def __init__(self, eng, signals: str, policy: str, reserve_mib: float, transient_mib: float, floor_frac: float):
+        from mzmac.thrift.policy import ThriftPolicy
+        from .run_control import SamplerTail
+        self.eng, self.policy_name = eng, policy
+        self.reserve, self.transient, self.floor_frac = reserve_mib, transient_mib, floor_frac
+        self.tail = SamplerTail(signals)
+        self.policy = None
+        if policy == "deficit":
+            self.policy = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru")
+            self.policy.attach(eng)               # charges SSD writes to the policy's write budget
+
+    def before(self, ctx_id: str, toks: list) -> dict:
+        row = self.tail.poll()
+        if row is None:
+            return {}
+        page = int(row["page_size"])
+        avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
+        total = int(row["total_pages"]) * page / 2**20
+        ctx = self.eng.kv.contexts.get(ctx_id)
+        held = 0
+        if ctx is not None:
+            for a, b in zip(ctx.tokens, toks):
+                if a != b:
+                    break
+                held += 1
+        need = (len(toks) - held) * self.eng.kv.token_bytes / 2**20 + self.transient
+        deficit = need + self.reserve - (avail - self.floor_frac * total)
+        out = {"avail_mib": avail, "need_mib": need, "deficit_mib": deficit, "freed_mib": 0.0,
+               "written_mib": 0.0, "release_s": 0.0}
+        if self.policy is not None and deficit > 0:
+            exclude = frozenset(id(c) for c in ctx.columns) if ctx is not None else frozenset()
+            t0 = time.perf_counter()
+            st = self.policy.release(self.eng, int(deficit * 2**20), time.time(), exclude=exclude)
+            out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
+                       release_s=time.perf_counter() - t0)
+        return out
 
 
 def pick_conversations(path: str, n: int, seed: int, min_turns: int, min_chars: int) -> list:
@@ -83,7 +137,14 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=16)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
     ap.add_argument("--store-dir", default=None, help="KV store (deleted on exit); default: a temporary directory")
+    ap.add_argument("--policy", choices=["none", "deficit"], default="none")
+    ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
+    ap.add_argument("--reserve-mib", type=float, default=1024.0)
+    ap.add_argument("--transient-mib", type=float, default=512.0)
+    ap.add_argument("--floor-frac", type=float, default=0.10)
     a = ap.parse_args()
+    if a.policy != "none" and not a.signals:
+        ap.error("--policy deficit needs --signals")
 
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
@@ -103,6 +164,7 @@ def main():
         print("ready", os.getpid(), len(queue), flush=True)
         if sys.stdin.readline().strip() != "go":
             return
+        rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac) if a.signals else None
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
@@ -115,8 +177,13 @@ def main():
                     break                          # every conversation replayed
                 c = active.pop(0)
                 toks = c["prompts"][c["turn"]]
+                t_start = time.monotonic()
+                pre = rule.before(f"c{c['i']}", toks) if rule else {}
                 r = eng.generate_from_prompt(f"c{c['i']}", toks, max_tokens=a.gen_tokens)
-                w.writerow({"t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
+                sw = r.swapin
+                w.writerow({**pre, "t_start": t_start, "restore_read_mib": sw.read_bytes / 2**20, "stall_s": sw.stall_s,
+                            "recomputed_tokens": sw.recomputed_tokens,
+                            "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
                             "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
                             "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
                             "kv_resident_mib": eng.kv.resident_bytes() / 2**20,

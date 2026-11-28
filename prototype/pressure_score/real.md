@@ -39,6 +39,37 @@ python -m pressure_score.confirm pressure_score/results/real --primary llm
 
 `confirm.py --primary llm` 讓真實組成為主要族群；確認輪的判定規則（H1a、H1b、H2）照用，但結果要另外報告，不和控制組的確認輪合併。建議先跑 3 次（seed 1、2、3，各自重開機），看是否出現傷害、警報在什麼時候出現，再決定要不要增加次數或改設定。
 
+## 6. 第二輪：MiB 缺口規則的配對實測（2026-11-28 定，執行前寫下）
+
+第一輪的結論：凍結的 Z4 在載入 8B 的機器上誤報 49%；一直在動的受害程式不會受傷；離線重播顯示 MiB 缺口規則能守住預留空間，釋放的 KV 存 SSD 時讀回只要 1–2 秒。這一輪把規則放進引擎實際執行，和不釋放的情況配對比較。
+
+**規則**（`llm_load.DeficitRule`，每一輪開始前，引擎沒有請求在執行時）：
+
+    need    = 新 token 數 × 每 token 的 KV bytes + T          T = 512 MiB（暫存緩衝區）
+    deficit = need + R − (avail − F)                           R = 1024 MiB，F = 0.10 × 總記憶體
+    release = deficit，從閒置的對話（不是這一輪要用的那段）最久沒用的先，寫到 SSD
+
+avail 讀 sampler 剛寫的那一列，sampler 仍是唯一呼叫 `host_statistics64` 的程式。`--policy none` 只記錄缺口，不釋放。釋放用既有的 `ThriftPolicy.release`（admission `always`、LRU），已有 SSD 副本的不重寫，回來時由引擎自動讀回。ttx 這一輪只在分析時計算，不參與動作。
+
+**受害程式**改成 `--victim idle-return`：64 MiB 一直存取，另外 1 GiB 平常不碰、每 10 秒回來隨機存取 2000 頁（`returns.csv`）。傷害規則不變（1 秒 p99 > 1 ms）。
+
+**配對與順序**：每次執行都會寫出約 1 GiB 的 swap，所以每次都要重開機。不同開機之間 GPU 速度可以差 16–18%，所以用 ABBA：
+
+| 開機 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| 執行 | none, seed 1 | deficit, seed 1 | deficit, seed 2 | none, seed 2 |
+
+其他設定都是預設：8B、施壓 480 秒、swap 寫入上限 1 GiB、SSD 寫入上限 5 GB。
+
+**判定（以兩段都還在跑的共同時間比較）**：
+1. **有效**：兩組配對裡，deficit 的「低於 F + R 的秒數」都比 none 少至少一半，而且受害程式回來時 p99 > 1 ms 的次數不比 none 多。
+2. **代價可接受**：LLM 首 token 延遲的中位數增加不超過 20%，每次執行的 SSD 寫入不超過 5 GB。
+3. 只有一組符合，或結果互相矛盾：資料不足，加跑 seed 3 的一組（none、deficit 各一次）。
+
+**分析**：`python -m pressure_score.compare_policy`（`results/policy/` 底下的所有執行；輸出每次執行與配對的指標、圖）。
+
+Plumbing（1B、施壓 30 秒、R 故意設成 20000 MiB 強迫每輪都釋放）：33 輪全部有釋放，共 1395 MiB；已有副本的不重寫，所以只寫 499 MiB；回來時讀回 952 MiB，沒有重算；受害程式記錄了 3 次回來；KV 存放目錄結束後已刪除。`compare_policy` 能正確配對並輸出所有指標。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。
