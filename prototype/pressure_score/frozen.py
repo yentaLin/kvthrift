@@ -7,6 +7,8 @@ Candidate kinds:
                stayed at or above the threshold over the last persist_s seconds of the run
                (the old score's PressureMonitor: 2 polls 1 s apart)
     random     every calm row alarms with probability `rate`, independently (seeded)
+    zmean      equal weights: the mean over `features` of sign * (x - mean) / std, missing
+               features skipped; alarm when >= threshold.  Signs are fixed by hand, not fitted
 """
 
 import json
@@ -35,6 +37,13 @@ def _trailing_min(calm: pd.DataFrame, x: np.ndarray, window_s: float) -> np.ndar
     return out
 
 
+def zmean_score(features: list, calm: pd.DataFrame) -> np.ndarray:
+    """Mean of sign * (x - mean) / std over `features`; NaN only where every feature is missing."""
+    z = np.column_stack([f["sign"] * (calm[f["name"]].to_numpy(float) - f["mean"]) / f["std"] for f in features])
+    n = np.isfinite(z).sum(axis=1)
+    return np.where(n > 0, np.nansum(z, axis=1) / np.maximum(n, 1), np.nan)
+
+
 def score(cand: dict, calm: pd.DataFrame) -> tuple:
     """(score per calm row, alarm per calm row).  calm must be sorted by run, t."""
     kind = cand["kind"]
@@ -45,6 +54,9 @@ def score(cand: dict, calm: pd.DataFrame) -> tuple:
         s = cand.get("sign", 1.0) * calm[cand["column"]].to_numpy(float)
         held = _trailing_min(calm, s, cand["persist_s"]) if cand.get("persist_s") else s
         return s, (held >= cand["threshold"]) & np.isfinite(held)
+    if kind == "zmean":
+        s = zmean_score(cand["features"], calm)
+        return s, (s >= cand["threshold"]) & np.isfinite(s)
     if kind == "random":
         rng = np.random.default_rng(cand["seed"])
         s = rng.random(len(calm))

@@ -193,6 +193,16 @@ class FrozenTest(unittest.TestCase):
         _, r2 = frozen.score({"kind": "random", "rate": 0.5, "seed": 1}, calm)
         self.assertTrue((r1 == r2).all())
 
+    def test_zmean_skips_missing_features(self):
+        from pressure_score import frozen
+        calm = pd.DataFrame({"a": [0.5, 0.2, np.nan, np.nan], "b": [1.0, 1.0, 3.0, np.nan]})
+        feats = [{"name": "a", "sign": -1.0, "mean": 0.5, "std": 0.1},     # less a -> higher score
+                 {"name": "b", "sign": 1.0, "mean": 1.0, "std": 1.0}]
+        s, alarm = frozen.score({"kind": "zmean", "features": feats, "threshold": 1.0}, calm)
+        np.testing.assert_allclose(s[:3], [0.0, 1.5, 2.0])                 # row 3 uses b alone
+        self.assertTrue(np.isnan(s[3]))                                     # every feature missing
+        self.assertEqual(list(alarm), [False, True, True, False])
+
 
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
     t = np.arange(0.0, end, 1.0 / rate)

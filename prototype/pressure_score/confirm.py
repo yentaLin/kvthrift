@@ -148,7 +148,7 @@ def comparisons(calm, ev_tab, scores, rules, mask_events, mask_rows, label):
     hits = {n: ev_tab[n].to_numpy(bool) for n in scores}
     pairs = [("H1a", "S1", "B_level"), ("H1b", "S1", "B_avail"), ("H1b (one level)", "S1", "B_avail_thr"),
              ("H1b (untuned)", "S1", "B_avail10"), ("H5", "S2", "S1"), ("H5", "S3", "S1"),
-             ("reference", "S1", "R_old_cal"), ("reference", "S1", "R_old_op")]
+             ("H5", "S4", "S1"), ("H5", "S5", "S1"), ("reference", "S1", "R_old_cal"), ("reference", "S1", "R_old_op")]
     out = []
     for h, a, c in pairs:
         if a not in hits or c not in hits:
@@ -200,11 +200,11 @@ def verdicts(tests: pd.DataFrame) -> dict:
     if r is None or not np.isfinite(r["ci_low"]):
         out["H1b"] = "no data"
     elif r["ci_low"] > 0:
-        out["H1b"] = "free adds to avail"
+        out["H1b"] = "S1 adds to avail alone"
     elif r["ci_high"] < 0:
         out["H1b"] = "avail alone is better"
     else:
-        out["H1b"] = "not enough data" if r["ci_high"] - r["ci_low"] > 0.4 else "no evidence free adds: use avail alone"
+        out["H1b"] = "not enough data" if r["ci_high"] - r["ci_low"] > 0.4 else "no evidence S1 adds to avail alone"
     h2 = row("H2", "false-alarm rows")
     out["H2"] = "no data" if h2 is None or not np.isfinite(h2["recall_a"]) else \
         ("holds" if h2["recall_a"] <= 0.075 else "does not hold")
@@ -223,7 +223,7 @@ def lead_curve(rows, calm, scores, info, rules, populations):
     return pd.DataFrame(out)
 
 
-def calibration(calm, scores, rules, names=("S1", "S2", "S3", "B_avail"), bins=10):
+def calibration(calm, scores, rules, names=("S1", "S2", "S3", "S4", "S5", "B_avail"), bins=10):
     y = calm[rules["label"]].to_numpy()
     out = []
     for name in names:

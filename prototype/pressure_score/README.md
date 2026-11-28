@@ -98,7 +98,7 @@
 
 ## 確認輪（2026-11-28 起）
 
-設計見 [confirm.md](confirm.md)。第一批只能算探索結果：它的合格門檻被批次程式放寬成 4 GiB，而且選訊號和評估用的是同一批資料。所以公式和規則先凍結在 `frozen/candidates.json`，新資料只套用、不重新擬合。主要候選是 avail + free（S1），次要是 avail + compressor（S2）與 avail + free + compressor（S3），只用 avail 的分數（B_avail）是 H1b 的比較基準（2026-11-28 改定，原因見 confirm.md 第 2 節）。
+設計見 [confirm.md](confirm.md)。第一批只能算探索結果：它的合格門檻被批次程式放寬成 4 GiB，而且選訊號和評估用的是同一批資料。所以公式和規則先凍結在 `frozen/candidates.json`，新資料只套用、不重新擬合。主要候選是等權重的 Z4（S1：avail、free、free 的 1 秒與 3 秒變化，各自的 z 分數取平均，不擬合權重），次要是 Z6 與三個 logistic 分數（S2–S5），只用 avail 的 logistic 分數（B_avail）是 H1b 的比較基準（2026-11-28 改定兩次，原因見 confirm.md 第 2 節）。
 
 ```
 python -m pressure_score.freeze --check
@@ -118,3 +118,4 @@ python -m pressure_score.confirm
 | 2026-11-28 | 批次 31 次（random × step／ramp／burst／saw × 受害 mixed／random × 3；none、cpu、random f0.8 各 3；lfsr32 step f1.2 兩次），連同先前共 41 次 | c53912e | 40 次合格。分析 `20261128T020049Z_1a_analysis`（傷害 = 1 秒 p99 > 1 ms，31 個事件）與 `20261128T020133Z_1a_analysis`（相對 5 倍，45 個事件）。**絕對門檻**：巢狀驗證提早預警率 29%（誤報 9%），舊分數 9.7%（誤報 5%）；依型態 ramp 44%、saw 67%、burst 17%、step 0%（step／burst 在施壓後約 2 秒就變慢，2 秒前的決策點還沒有壓力）。free 在 6 輪外層驗證都被選中，是唯一拿掉後預警率下降的訊號（-0.10）；avail 與 free 相關 0.90；level、swap-out 的 AUC 0.29（在傷害之後才出現）；壓縮與解壓的 AUC < 0.5，拿掉壓縮反而提高預警率。none、cpu 沒有任何事件、也沒有誤報。**相對門檻**：每輪選的訊號都不同、AUC 約 0.55。lfsr32 step（突然的可壓縮壓力）也在約 1 秒後造成短暫傷害。**SSD**：41 次共寫 57.9 GiB swap；step／burst 每次 3.5–5 GB，超過 1 GiB 上限（停止太慢，已在 4ec0591 修正；突然施壓時執行程式本身也會被卡住，檢查會延遲） | 舊公式的核心（流量）在預測上無效甚至有害；free 是唯一穩定的關鍵訊號，但預測力有限。swap_used、comp_ratio 可能受「前幾次留下的 swap」影響，需要排除後重做 |
 | 2026-11-28 | 重新分析（沒有新執行）：`20261128T172502Z_1a_avail_plus_x`、`20261128T173236Z_1a_deck_recheck` | 2942aa5 | 上面那筆的數字用的是 c629a30 之前的標籤。安全停止之後的資料不算以後：事件 31 → 28（被拿掉的 3 個都在安全停止之後，原本也都沒被抓到），只用 avail 9/28、留出誤報 10.7%（原本 4.8%）。avail + X：avail + free 11/28、誤報 8.3%；avail + compressor 9/28、誤報 4.6%；avail + swap_used 9/28、誤報 13.1%。拿掉測試裡已經沒有任何訊號拿掉後會變差（11 個全放只有 8/28，過度擬合）。舊標籤重算可完全重現組上簡報的數字 | 確認輪的候選改成 avail + free（主要）、avail + compressor、avail + free + compressor（次要），只用 avail 改當基準 |
 | 2026-11-28 | 第 0 階段 12 次（4 型態 × 0.7／0.8／0.9），分析 `20261128T181914Z_1a_stage0` | b4d5373 | 漸進組 0.8 合格（ramp 649 MiB、45 s 變慢；saw 0 MiB、2 次變慢）。突發組依規則沒有合格的壓力量：step 只在 0.8 合格，burst 0.8 寫出 1137 MiB 在 23.8 s 安全停止（2.2 s 已變慢），只在 0.9 合格。壓力量會隨施壓前的可用記憶體浮動（burst 0.9 只開了 25 個實例） | 突發組也用 0.8，偏離規則的理由記在 confirm.md 3.1 |
+| 2026-11-28 | 重新分析（沒有新執行）：等權重 z 分數 `20261128T194434Z_1a_simple_score` | 9f1e987 | 留出型態上：Z4（avail、free、free 的 1 秒與 3 秒變化）9/28、誤報 4.4%；Z6（6 個特徵）11/28、6.2%；logistic avail + free 11/28、8.3%；只看水位 1/28；只看速度 10/28、15.8%。Z4 在 ramp、saw 上誤報約 2–3%。free 用完之後 Z4 不會掉到 0 | 主要候選改成 Z4，logistic 版降為次要（S3） |

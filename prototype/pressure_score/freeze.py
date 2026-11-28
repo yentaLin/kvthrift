@@ -43,32 +43,56 @@ RULES = {
 }
 
 HYPOTHESES = {
-    "H1a": "S1 (avail + free) catches more primary events than the OS level (B_level) and than random "
-           "alarms at S1's own false-alarm rate: the lower 95% bound of recall(S1) - recall(B_level) and of "
-           "recall(S1) - FA(S1) both > 0",
-    "H1b": "S1 (avail + free) against avail alone, fitted the same way (B_avail): report "
-           "recall(S1) - recall(B_avail) with its 95% interval.  Above 0: free adds something.  Interval "
-           "holding 0: no evidence it does, use avail alone.  Below 0: use avail alone.  S1 - B_avail_thr "
-           "(one tuned avail level) is reported beside it, not used for the verdict",
+    "H1a": "S1 (Z4, equal-weight z score) catches more primary events than the OS level (B_level) and "
+           "than random alarms at S1's own false-alarm rate: the lower 95% bound of recall(S1) - "
+           "recall(B_level) and of recall(S1) - FA(S1) both > 0",
+    "H1b": "S1 against avail alone with its 1 s / 3 s changes, logistic (B_avail): report "
+           "recall(S1) - recall(B_avail) with its 95% interval.  Above 0: S1 adds something.  Interval "
+           "holding 0: no evidence it does.  Below 0: use avail alone.  S1 - B_avail_thr (one tuned avail "
+           "level) is reported beside it, not used for the verdict",
     "H2": "the frozen S1 threshold holds: pooled primary false-alarm row rate <= 0.075 (1.5 x the "
           "5% target), reported with its 95% interval and per shape",
     "H3": "share of all events (each shape) that are warnable at all, i.e. the ceiling of any score",
     "H4": "H1a/H1b recomputed on the first run after each reboot, and split by swap at start (median)",
-    "H5 (secondary)": "S2 - S1 (avail + compressor) and S3 - S1 (avail + free + compressor), intervals and "
-                      "false-alarm rates only, not used for a decision",
+    "H5 (secondary)": "S2 - S1 (Z6: equal weights over all six avail/free features), S3 - S1 (logistic "
+                      "avail + free: do fitted weights help?), S4 - S1 (logistic avail + compressor), "
+                      "S5 - S1 (logistic avail + free + compressor); intervals and false-alarm rates only, "
+                      "not used for a decision",
     "references": "R_old_cal, R_old_op: the old score, listed, not used for a decision",
     "insufficient": "if an interval of H1a/H1b holds 0 and spans more than 0.4, the result is 'not enough data'",
-    "changed": "2026-11-28, before any stage-0 or confirmation run: S1 was avail alone (now B_avail), "
-               "S2 avail + free (now S1), S3 avail + free + swap_used + swapout (dropped).  Reason: under "
-               "labels cut at the safety stop, avail + free flagged 11/28 at 8.3% held-out false alarms "
-               "against 9/28 at 10.7% for avail alone, swap_used added nothing, compressor lowered false "
-               "alarms (results/20261128T172502Z_1a_avail_plus_x, 20261128T173236Z_1a_deck_recheck)",
+    "changed": "2026-11-28, before any confirmation run (stage 0 only picks loads and scores nothing).  "
+               "First change: S1 was avail alone (now B_avail), S2 avail + free, S3 avail + free + "
+               "swap_used + swapout (dropped): avail + free flagged 11/28 at 8.3% held-out false alarms "
+               "against 9/28 at 10.7% for avail alone (results/20261128T172502Z_1a_avail_plus_x).  Second "
+               "change: S1 is the equal-weight Z4 instead of logistic avail + free (now S3): no fitted "
+               "weights, signs fixed by hand, so fewer numbers learned from one machine's synthetic runs; "
+               "it flagged 9/28 at 4.4% held-out false alarms, Z6 11/28 at 6.2%, logistic avail + free "
+               "11/28 at 8.3% (results/20261128T194434Z_1a_simple_score)",
 }
 
-LOGISTIC = {"S1": ["avail", "free"], "S2": ["avail", "compressor"], "S3": ["avail", "free", "compressor"],
+# Equal-weight z scores: sign -1 = less memory, or memory falling, raises the score
+ZMEAN = {"S1": ["avail__now", "free__now", "free__d1", "free__d3"],
+         "S2": ["avail__now", "avail__d1", "avail__d3", "free__now", "free__d1", "free__d3"]}
+LOGISTIC = {"S3": ["avail", "free"], "S4": ["avail", "compressor"], "S5": ["avail", "free", "compressor"],
             "B_avail": ["avail"]}
-ROLES = {"S1": "primary candidate", "S2": "secondary candidate", "S3": "secondary candidate",
-         "B_avail": "baseline: avail alone, fitted like the candidates"}
+ROLES = {"S1": "primary candidate: Z4, equal-weight z of avail, free, 1 s and 3 s change of free",
+         "S2": "secondary candidate: Z6, equal-weight z of the six avail/free features",
+         "S3": "secondary candidate: logistic avail + free", "S4": "secondary candidate: logistic avail + compressor",
+         "S5": "secondary candidate: logistic avail + free + compressor",
+         "B_avail": "baseline: avail alone, logistic"}
+
+
+def zmean_candidate(calm, far, cols) -> dict:
+    feats = [{"name": c, "sign": -1.0, "mean": float(np.nanmean(calm[c])), "std": float(np.nanstd(calm[c]))}
+             for c in cols]
+    s = frozen.zmean_score(feats, calm)
+    return {"features": feats, "threshold": ev.threshold(s, far, RULES["fa_target"]),
+            "recipe": ["z = sign * (x - mean) / std for each feature (features.py)",
+                       "score = mean of z over the features that are not missing",
+                       "alarm when score >= threshold"],
+            "fitted_on": {"calm_rows": int(len(calm)), "runs": int(calm["run"].nunique())},
+            "threshold_rule": f"lowest score at which <= {RULES['fa_target']:.0%} of far negatives "
+                              f"(no onset within {RULES['far_s']:g} s, observed) alarm"}
 
 
 def training_runs() -> list:
@@ -86,6 +110,8 @@ def build(runs: list) -> dict:
     calm = study.calm
     far = ev.far_negative(calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy(), RULES["far_s"])
     cands = {}
+    for name, cols in ZMEAN.items():
+        cands[name] = {"kind": "zmean", "role": ROLES[name], **zmean_candidate(calm, far, cols)}
     for name, groups in LOGISTIC.items():
         cands[name] = {"kind": "logistic", "role": ROLES[name], "formula": analyze.fit_formula(study, groups)}
     cands["B_level"] = {"kind": "fixed", "role": "baseline: the OS's own judgment", "column": "level__now",
