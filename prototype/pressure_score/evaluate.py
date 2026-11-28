@@ -171,3 +171,48 @@ def metrics(calm: pd.DataFrame, events: pd.DataFrame, score, thr, *, y="y_3", le
     out.update(events=len(ev), early_recall=detected / len(ev) if len(ev) else np.nan,
                median_lead_s=float(np.median(leads)) if leads else np.nan)
     return out
+
+
+def event_table(calm: pd.DataFrame, events: pd.DataFrame, alarm, *, lead_s=2.0, gap_s=0.5,
+                window_s=30.0) -> pd.DataFrame:
+    """One row per event, by the same rule as metrics(): decision_t (the decision row's time or
+    NaN when there was no calm row in the half second), hit (the alarm was on there) and lead_s
+    (length of the unbroken alarm run back from the decision row, for hits)."""
+    alarm = np.asarray(alarm, bool)
+    t_all, run_all = calm["t"].to_numpy(), calm["run"].to_numpy()
+    out = []
+    for run, te in zip(events["run"], events["t"]):
+        idx = np.flatnonzero((run_all == run) & (t_all <= te - lead_s) & (t_all >= te - lead_s - gap_s))
+        row = {"run": run, "t": te, "decision_t": np.nan, "hit": False, "lead_s": np.nan}
+        if len(idx):
+            j = idx[-1]
+            row["decision_t"] = t_all[j]
+            if alarm[j]:
+                k = j
+                while (k - 1 >= 0 and run_all[k - 1] == run and alarm[k - 1]
+                       and t_all[k] - t_all[k - 1] <= gap_s and te - t_all[k - 1] <= window_s):
+                    k -= 1
+                row.update(hit=True, lead_s=te - t_all[k])
+        out.append(row)
+    return pd.DataFrame(out, columns=["run", "t", "decision_t", "hit", "lead_s"])
+
+
+def alarm_episodes(calm: pd.DataFrame, alarm, *, gap_s=0.5, far_s=10.0) -> pd.DataFrame:
+    """Unbroken alarm runs over calm rows (a gap of more than gap_s between calm rows breaks
+    them).  An episode is false when no onset follows within far_s of its end and those far_s
+    seconds were observed; true when an onset does; unknown otherwise."""
+    alarm = np.asarray(alarm, bool)
+    t, run = calm["t"].to_numpy(), calm["run"].to_numpy()
+    to_onset, observed = calm["to_onset"].to_numpy(), calm["observed_s"].to_numpy()
+    out, i, n = [], 0, len(calm)
+    while i < n:
+        if not alarm[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and run[j + 1] == run[i] and alarm[j + 1] and t[j + 1] - t[j] <= gap_s:
+            j += 1
+        kind = "true" if to_onset[j] <= far_s else ("false" if observed[j] >= far_s else "unknown")
+        out.append({"run": run[i], "start": t[i], "end": t[j], "kind": kind})
+        i = j + 1
+    return pd.DataFrame(out, columns=["run", "start", "end", "kind"])

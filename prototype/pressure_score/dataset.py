@@ -83,7 +83,7 @@ def load_run(run_dir: str, *, k: float = 5.0, harm: str = "p99", abs_us: float =
             "stale_frac": float(rows["stale"].mean()), "base_p99_us": base, "onsets": len(onsets),
             "swap_at_start_mib": meta.get("start_state", {}).get("swap_used_mib"),
             "t_stop_run": None if t_stop is None else t_stop - ph["baseline"],
-            "block": s.get("block"), "position": s.get("position"),
+            "block": s.get("block"), "position": s.get("position"), "boot": meta.get("boot"),
             "invalid_reasons": "; ".join(meta.get("invalid_reasons", []))}
     return rows, info
 

@@ -1,0 +1,462 @@
+{
+  "rules": {
+    "harm": "abs",
+    "abs_us": 1000.0,
+    "p99_window_s": 1.0,
+    "min_touches": 100,
+    "calm_s": 3.0,
+    "label": "y_3",
+    "lead_s": 2.0,
+    "gap_s": 0.5,
+    "lead_window_s": 30.0,
+    "far_s": 10.0,
+    "fa_target": 0.05,
+    "truncate_at_safety_stop": true,
+    "eligible_run": "complete and swap in use at start <= 1024 MiB (meta start_state)",
+    "primary_shapes": [
+      "ramp",
+      "saw"
+    ],
+    "warnable_event": "decision time (onset - lead_s) at or after the start of the pressure phase",
+    "false_alarm_rows": "calm rows with no onset within far_s and far_s observed; share that alarm",
+    "false_alarm_episodes": "unbroken alarm runs (gap <= gap_s) with no onset within far_s of their end and far_s observed; reported per hour of calm, observed time",
+    "bootstrap": {
+      "cluster": "block (run when a run has no block)",
+      "reps": 2000,
+      "seed": 20261128,
+      "ci": 0.95
+    },
+    "lead_curve_s": [
+      1.0,
+      2.0,
+      3.0,
+      5.0
+    ]
+  },
+  "hypotheses": {
+    "H1a": "S1 catches more primary events than the OS level (B_level) and than random alarms at S1's own false-alarm rate: the lower 95% bound of recall(S1) - recall(B_level) and of recall(S1) - FA(S1) both > 0",
+    "H1b": "S1 (avail now and its 1 s / 3 s changes, fitted) against one tuned avail level (B_avail_thr): report recall(S1) - recall(B_avail_thr) with its 95% interval.  Above 0: the fitted score adds something.  Interval holding 0: no evidence it does, use the simple threshold.  Below 0: use the threshold.",
+    "H2": "the frozen S1 threshold holds: pooled primary false-alarm row rate <= 0.075 (1.5 x the 5% target), reported with its 95% interval and per shape",
+    "H3": "share of all events (each shape) that are warnable at all, i.e. the ceiling of any score",
+    "H4": "H1a/H1b recomputed on the first run after each reboot, and split by swap at start (median)",
+    "H5 (secondary)": "S2 - S1 and S3 - S2, intervals only; S3 adds swap_used and swapout together",
+    "references": "R_old_cal, R_old_op: the old score, listed, not used for a decision",
+    "insufficient": "if an interval of H1a/H1b holds 0 and spans more than 0.4, the result is 'not enough data'"
+  },
+  "candidates": {
+    "S1": {
+      "kind": "logistic",
+      "role": "candidate",
+      "formula": {
+        "signals": [
+          "avail"
+        ],
+        "features": [
+          {
+            "name": "avail__now",
+            "log1p": false,
+            "fill_if_missing": 0.6075277328491211,
+            "mean": 0.5538977499684348,
+            "std": 0.1594297887424365,
+            "coef": -0.46767393864741386
+          },
+          {
+            "name": "avail__d1",
+            "log1p": false,
+            "fill_if_missing": -5.340576171875e-05,
+            "mean": -0.002748844088392326,
+            "std": 0.03007110792276757,
+            "coef": -0.21412316924741395
+          },
+          {
+            "name": "avail__d3",
+            "log1p": false,
+            "fill_if_missing": -0.0001583099365234375,
+            "mean": -0.005058258284274148,
+            "std": 0.04969426531553602,
+            "coef": -0.08652363477911344
+          }
+        ],
+        "intercept": -0.2360616019310024,
+        "threshold": 0.6257094551916903,
+        "recipe": [
+          "x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+          "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+          "z = (x - mean) / std",
+          "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+          "alarm when score >= threshold"
+        ],
+        "fitted_on": {
+          "calm_rows": 9351,
+          "runs": 41,
+          "label": "y_3",
+          "class_weight": "balanced",
+          "C": 1.0
+        },
+        "threshold_rule": "lowest score at which <= 5% of far negatives (no onset within 10 s, observed) alarm",
+        "sklearn": "1.9.1",
+        "reproduction_max_abs_diff": 2.220446049250313e-16
+      }
+    },
+    "S2": {
+      "kind": "logistic",
+      "role": "candidate",
+      "formula": {
+        "signals": [
+          "avail",
+          "free"
+        ],
+        "features": [
+          {
+            "name": "avail__now",
+            "log1p": false,
+            "fill_if_missing": 0.6075277328491211,
+            "mean": 0.5538977499684348,
+            "std": 0.1594297887424365,
+            "coef": -0.9425268842832012
+          },
+          {
+            "name": "avail__d1",
+            "log1p": false,
+            "fill_if_missing": -5.340576171875e-05,
+            "mean": -0.002748844088392326,
+            "std": 0.03007110792276757,
+            "coef": -0.5365809632388225
+          },
+          {
+            "name": "avail__d3",
+            "log1p": false,
+            "fill_if_missing": -0.0001583099365234375,
+            "mean": -0.005058258284274148,
+            "std": 0.04969426531553602,
+            "coef": 1.7116653216630415
+          },
+          {
+            "name": "free__now",
+            "log1p": false,
+            "fill_if_missing": 0.3546638488769531,
+            "mean": 0.3043190118093922,
+            "std": 0.23141170114243115,
+            "coef": 0.7019437397512955
+          },
+          {
+            "name": "free__d1",
+            "log1p": false,
+            "fill_if_missing": -9.918212890625e-05,
+            "mean": -0.004966938690684872,
+            "std": 0.041233091231127686,
+            "coef": -0.5107611192440892
+          },
+          {
+            "name": "free__d3",
+            "log1p": false,
+            "fill_if_missing": -0.000308990478515625,
+            "mean": -0.0093258130666394,
+            "std": 0.06601083606899633,
+            "coef": -2.0675128494850608
+          }
+        ],
+        "intercept": -0.6125569736710049,
+        "threshold": 0.6167077194741462,
+        "recipe": [
+          "x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+          "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+          "z = (x - mean) / std",
+          "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+          "alarm when score >= threshold"
+        ],
+        "fitted_on": {
+          "calm_rows": 9351,
+          "runs": 41,
+          "label": "y_3",
+          "class_weight": "balanced",
+          "C": 1.0
+        },
+        "threshold_rule": "lowest score at which <= 5% of far negatives (no onset within 10 s, observed) alarm",
+        "sklearn": "1.9.1",
+        "reproduction_max_abs_diff": 4.440892098500626e-16
+      }
+    },
+    "S3": {
+      "kind": "logistic",
+      "role": "exploratory",
+      "formula": {
+        "signals": [
+          "avail",
+          "free",
+          "swap_used",
+          "swapout"
+        ],
+        "features": [
+          {
+            "name": "avail__now",
+            "log1p": false,
+            "fill_if_missing": 0.6075277328491211,
+            "mean": 0.5538977499684348,
+            "std": 0.1594297887424365,
+            "coef": 0.31955894973738963
+          },
+          {
+            "name": "avail__d1",
+            "log1p": false,
+            "fill_if_missing": -5.340576171875e-05,
+            "mean": -0.002748844088392326,
+            "std": 0.03007110792276757,
+            "coef": -0.7611646019283054
+          },
+          {
+            "name": "avail__d3",
+            "log1p": false,
+            "fill_if_missing": -0.0001583099365234375,
+            "mean": -0.005058258284274148,
+            "std": 0.04969426531553602,
+            "coef": 1.4570128699149705
+          },
+          {
+            "name": "free__now",
+            "log1p": false,
+            "fill_if_missing": 0.3546638488769531,
+            "mean": 0.3043190118093922,
+            "std": 0.23141170114243115,
+            "coef": -0.962099706568788
+          },
+          {
+            "name": "free__d1",
+            "log1p": false,
+            "fill_if_missing": -9.918212890625e-05,
+            "mean": -0.004966938690684872,
+            "std": 0.041233091231127686,
+            "coef": -0.2427102106945429
+          },
+          {
+            "name": "free__d3",
+            "log1p": false,
+            "fill_if_missing": -0.000308990478515625,
+            "mean": -0.0093258130666394,
+            "std": 0.06601083606899633,
+            "coef": -1.5554685409704945
+          },
+          {
+            "name": "swap_used__now",
+            "log1p": false,
+            "fill_if_missing": 0.55218505859375,
+            "mean": 0.6468164947578301,
+            "std": 0.6239382140383682,
+            "coef": 1.0967768662251374
+          },
+          {
+            "name": "swap_used__d1",
+            "log1p": false,
+            "fill_if_missing": 0.0,
+            "mean": -7.378916066797669e-05,
+            "std": 0.013678123523933907,
+            "coef": -0.07988833853974907
+          },
+          {
+            "name": "swap_used__d3",
+            "log1p": false,
+            "fill_if_missing": 0.0,
+            "mean": -0.0007848151162810127,
+            "std": 0.023675055340862318,
+            "coef": 0.19240978380102872
+          },
+          {
+            "name": "swapout__rate",
+            "log1p": true,
+            "fill_if_missing": 0.0,
+            "mean": 0.014231163618607528,
+            "std": 0.37052158674842667,
+            "coef": -0.03702377571231759
+          },
+          {
+            "name": "swapout__ma1",
+            "log1p": true,
+            "fill_if_missing": 0.0,
+            "mean": 0.035095686810686054,
+            "std": 0.540124947154607,
+            "coef": 0.20779408897924664
+          },
+          {
+            "name": "swapout__ma3",
+            "log1p": true,
+            "fill_if_missing": 0.0,
+            "mean": 0.05104240357174855,
+            "std": 0.6212912689484216,
+            "coef": -0.03303791314805651
+          }
+        ],
+        "intercept": -0.9104616816462677,
+        "threshold": 0.6651811908173402,
+        "recipe": [
+          "x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+          "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+          "z = (x - mean) / std",
+          "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+          "alarm when score >= threshold"
+        ],
+        "fitted_on": {
+          "calm_rows": 9351,
+          "runs": 41,
+          "label": "y_3",
+          "class_weight": "balanced",
+          "C": 1.0
+        },
+        "threshold_rule": "lowest score at which <= 5% of far negatives (no onset within 10 s, observed) alarm",
+        "sklearn": "1.9.1",
+        "reproduction_max_abs_diff": 5.551115123125783e-16
+      }
+    },
+    "B_level": {
+      "kind": "fixed",
+      "role": "baseline: the OS's own judgment",
+      "column": "level__now",
+      "threshold": 2.0,
+      "note": "alarm at warn (2) or critical (4); not tuned"
+    },
+    "B_avail10": {
+      "kind": "fixed",
+      "role": "baseline: common practice, not tuned",
+      "column": "avail__now",
+      "sign": -1.0,
+      "threshold": -0.1,
+      "note": "alarm when (free + inactive) / total <= 10%, after earlyoom's default memory limit (earlyoom also requires swap <= 10% free, which has no macOS counterpart)"
+    },
+    "B_avail_thr": {
+      "kind": "fixed",
+      "role": "baseline: one tuned number",
+      "column": "avail__now",
+      "sign": -1.0,
+      "threshold": -0.301767349243164,
+      "note": "alarm when avail is at or below one level, set on the training rows at 5%. B_avail10 never fires on this machine (avail never fell below 11.7% in the first batch: macOS keeps many inactive pages), so H1b compares with this"
+    },
+    "B_random": {
+      "kind": "random",
+      "role": "baseline: no information",
+      "rate": 0.05,
+      "seed": 7
+    },
+    "R_old_cal": {
+      "kind": "fixed",
+      "role": "reference",
+      "column": "old_score_fixed",
+      "threshold": 0.5000000000000001,
+      "note": "old score (avail fixed), threshold set on the training rows at 5%"
+    },
+    "R_old_op": {
+      "kind": "fixed",
+      "role": "reference",
+      "column": "old_score_fixed",
+      "threshold": 0.6,
+      "persist_s": 1.0,
+      "note": "old score as PressureMonitor uses it: >= 0.6 for 2 polls 1 s apart"
+    }
+  },
+  "training": {
+    "runs": [
+      "20261127T224734Z_1a_control_ramp_zero-one_f1_v1024mixed_r1",
+      "20261127T225102Z_1a_control_ramp_zero-one_f1_v1024mixed_r1",
+      "20261127T225410Z_1a_control_none_zero-one_f1_v1024mixed_r1",
+      "20261127T225805Z_1a_control_cpu_zero-one_f1_v1024mixed_r1",
+      "20261127T231115Z_1a_control_ramp_lfsr32_f0.8_v1024mixed_r1",
+      "20261127T231428Z_1a_control_ramp_lfsr32_f1_v1024mixed_r1",
+      "20261127T231709Z_1a_control_ramp_lfsr32_f1.2_v1024mixed_r1",
+      "20261127T232614Z_1a_control_ramp_random_f0.8_v1024mixed_r1",
+      "20261127T232809Z_1a_control_ramp_random_f1_v1024mixed_r1",
+      "20261127T233203Z_1a_control_ramp_random_f1.2_v1024mixed_r1",
+      "20261127T235308Z_1a_control_none_random_f1_v1024mixed_r2",
+      "20261127T235504Z_1a_control_step_random_f1_v1024random_r1",
+      "20261127T235706Z_1a_control_ramp_random_f0.8_v1024mixed_r3",
+      "20261127T235906Z_1a_control_saw_random_f1_v1024mixed_r3",
+      "20261128T000027Z_1a_control_ramp_random_f1_v1024random_r3",
+      "20261128T000212Z_1a_control_saw_random_f1_v1024random_r3",
+      "20261128T000334Z_1a_control_saw_random_f1_v1024random_r1",
+      "20261128T000456Z_1a_control_burst_random_f1_v1024mixed_r2",
+      "20261128T000604Z_1a_control_step_lfsr32_f1.2_v1024mixed_r1",
+      "20261128T000801Z_1a_control_cpu_random_f1_v1024mixed_r2",
+      "20261128T012634Z_1a_control_ramp_random_f1_v1024random_r2",
+      "20261128T012836Z_1a_control_cpu_random_f1_v1024mixed_r3",
+      "20261128T013032Z_1a_control_none_random_f1_v1024mixed_r3",
+      "20261128T013229Z_1a_control_burst_random_f1_v1024random_r3",
+      "20261128T013336Z_1a_control_step_random_f1_v1024mixed_r1",
+      "20261128T013445Z_1a_control_step_random_f1_v1024random_r2",
+      "20261128T013555Z_1a_control_burst_random_f1_v1024random_r1",
+      "20261128T013704Z_1a_control_saw_random_f1_v1024mixed_r1",
+      "20261128T013827Z_1a_control_saw_random_f1_v1024random_r2",
+      "20261128T013949Z_1a_control_step_random_f1_v1024mixed_r2",
+      "20261128T014058Z_1a_control_burst_random_f1_v1024mixed_r3",
+      "20261128T014206Z_1a_control_step_lfsr32_f1.2_v1024mixed_r2",
+      "20261128T014404Z_1a_control_ramp_random_f1_v1024mixed_r3",
+      "20261128T014548Z_1a_control_ramp_random_f1_v1024mixed_r2",
+      "20261128T014734Z_1a_control_burst_random_f1_v1024mixed_r1",
+      "20261128T014841Z_1a_control_ramp_random_f0.8_v1024mixed_r2",
+      "20261128T015045Z_1a_control_step_random_f1_v1024random_r3",
+      "20261128T015154Z_1a_control_ramp_random_f1_v1024random_r1",
+      "20261128T015341Z_1a_control_saw_random_f1_v1024mixed_r2",
+      "20261128T015504Z_1a_control_burst_random_f1_v1024random_r2",
+      "20261128T015614Z_1a_control_step_random_f1_v1024mixed_r3"
+    ],
+    "used": 41,
+    "events": 29,
+    "calm_rows": 9572,
+    "in_sample_metrics": {
+      "S1": {
+        "false_alarm": 0.05,
+        "events": 29,
+        "early_recall": 0.2759,
+        "median_lead_s": 3.7499
+      },
+      "S2": {
+        "false_alarm": 0.05,
+        "events": 29,
+        "early_recall": 0.4483,
+        "median_lead_s": 5.0
+      },
+      "S3": {
+        "false_alarm": 0.05,
+        "events": 29,
+        "early_recall": 0.4828,
+        "median_lead_s": 5.7463
+      },
+      "B_level": {
+        "false_alarm": 0.046,
+        "events": 29,
+        "early_recall": 0.0345,
+        "median_lead_s": 10.0
+      },
+      "B_avail10": {
+        "false_alarm": 0.0,
+        "events": 29,
+        "early_recall": 0.0,
+        "median_lead_s": NaN
+      },
+      "B_avail_thr": {
+        "false_alarm": 0.05,
+        "events": 29,
+        "early_recall": 0.0345,
+        "median_lead_s": 10.0
+      },
+      "B_random": {
+        "false_alarm": 0.0486,
+        "events": 29,
+        "early_recall": 0.0345,
+        "median_lead_s": 2.2471
+      },
+      "R_old_cal": {
+        "false_alarm": 0.0451,
+        "events": 29,
+        "early_recall": 0.069,
+        "median_lead_s": 3.125
+      },
+      "R_old_op": {
+        "false_alarm": 0.0079,
+        "events": 29,
+        "early_recall": 0.0345,
+        "median_lead_s": 2.75
+      }
+    },
+    "note": "in-sample: these numbers are optimistic and are not the result"
+  },
+  "commit": "fd1f1a05d48c6d8a6607337f8af83e8487a90cfd",
+  "dirty": true,
+  "candidates_sha": "1ab2b9512c100240"
+}

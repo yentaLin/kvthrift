@@ -178,6 +178,22 @@ class Stage0Test(unittest.TestCase):
         self.assertAlmostEqual(block_growth(t, best), 4 * 80.0 + 2 * 90.0)
 
 
+class FrozenTest(unittest.TestCase):
+    def test_fixed_persist_and_random(self):
+        from pressure_score import frozen
+        t = np.arange(0.0, 5.0, 0.25)
+        calm = pd.DataFrame({"run": "r", "t": t, "x": np.where((t >= 1) & (t < 1.5) | (t >= 3), 0.7, 0.1)})
+        _, now = frozen.score({"kind": "fixed", "column": "x", "threshold": 0.6}, calm)
+        _, held = frozen.score({"kind": "fixed", "column": "x", "threshold": 0.6, "persist_s": 1.0}, calm)
+        self.assertEqual(int(now.sum()), 2 + 8)
+        self.assertEqual(list(t[held]), [3.75, 4.0, 4.25, 4.5, 4.75])     # needs (t - 1, t] all above
+        _, inv = frozen.score({"kind": "fixed", "column": "x", "sign": -1.0, "threshold": -0.2}, calm)
+        self.assertEqual(int(inv.sum()), 10)                                # x <= 0.2
+        _, r1 = frozen.score({"kind": "random", "rate": 0.5, "seed": 1}, calm)
+        _, r2 = frozen.score({"kind": "random", "rate": 0.5, "seed": 1}, calm)
+        self.assertTrue((r1 == r2).all())
+
+
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
     t = np.arange(0.0, end, 1.0 / rate)
     keep = np.ones(len(t), bool)
@@ -375,6 +391,26 @@ class EvaluateTest(unittest.TestCase):
         events = pd.DataFrame({"run": ["r"], "t": [20.0]})
         m = metrics(calm, events, np.ones(len(t)), np.full(len(t), 0.5), lead_s=2.0)
         self.assertEqual(m["early_recall"], 0.0)
+
+    def test_event_table_agrees_with_metrics(self):
+        from pressure_score import evaluate as ev
+        calm = ev.calm_rows(self.rows)
+        events = ev.onset_events(self.rows)
+        score, thr = ev.oof_scores(calm, cols=ev.columns(["decompress"]))
+        m = ev.metrics(calm, events, score, thr)
+        tab = ev.event_table(calm, events, (score >= thr) & np.isfinite(score))
+        self.assertAlmostEqual(tab["hit"].mean(), m["early_recall"])
+        self.assertAlmostEqual(tab.loc[tab["hit"], "lead_s"].median(), m["median_lead_s"])
+
+    def test_alarm_episodes(self):
+        from pressure_score.evaluate import alarm_episodes
+        t = np.arange(0.0, 40.0, 0.25)
+        calm = pd.DataFrame({"run": "r", "t": t, "to_onset": np.where(t < 30, 30.0 - t, np.inf),
+                             "observed_s": 39.75 - t})
+        alarm = ((t >= 5) & (t < 7)) | ((t >= 25) & (t < 26)) | (t >= 38)
+        ep = alarm_episodes(calm, alarm)
+        self.assertEqual(list(ep["kind"]), ["false", "true", "unknown"])   # 7 s: onset 23 s away; 26 s: 4 s away
+        self.assertAlmostEqual(ep.loc[0, "end"], 6.75)
 
     def test_threshold_respects_ties(self):
         from pressure_score.evaluate import threshold
