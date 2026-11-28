@@ -311,7 +311,7 @@ class FeatureTest(unittest.TestCase):
             self.assertIn(col, f.columns)
 
 
-def write_synthetic_run(root, name, shape, slow_starts, seed, lead=4.0, length=100.0):
+def write_synthetic_run(root, name, shape, slow_starts, seed, lead=4.0, length=100.0, slow_us=500.0):
     """A run directory in the layout run_control writes: decompressions rise `lead` s before each
     slow span (3 s long); compressions are noise only."""
     rng = np.random.default_rng(seed)
@@ -327,14 +327,15 @@ def write_synthetic_run(root, name, shape, slow_starts, seed, lead=4.0, length=1
     sig["decompressions"] = np.cumsum(dec_rate * 0.25)
     sig["compressions"] = np.cumsum(comp_rate * 0.25)
     sig.to_csv(os.path.join(d, "signals.csv"), index=False)
-    tt, lat = synthetic_touches(slow_spans=[(s0, s0 + 3) for s0 in slow_starts], end=length)
+    tt, lat = synthetic_touches(slow_spans=[(s0, s0 + 3) for s0 in slow_starts], end=length, slow_us=slow_us)
     pd.DataFrame({"t_mono": tt, "lat_us": lat}).to_csv(os.path.join(d, "touches.csv"), index=False)
     pd.DataFrame({"t_mono": [0.0, 20.0, 80.0, 100.0],
                   "phase": ["baseline", "pressure", "recovery", "end"]}).to_csv(os.path.join(d, "phases.csv"), index=False)
     settings = {"shape": shape, "method": "zero-one", "target_frac": 1.0, "victim_mib": 1024,
                 "victim_data": "mixed", "rep": seed}
     with open(os.path.join(d, "meta.json"), "w") as f:
-        json.dump({"settings": settings, "valid": True, "complete": True, "invalid_reasons": []}, f)
+        json.dump({"settings": settings, "valid": True, "complete": True, "invalid_reasons": [],
+                   "start_state": {"swap_used_mib": 100.0 * seed}, "boot": f"boot{seed // 2}"}, f)
     return d
 
 
@@ -411,6 +412,21 @@ class EvaluateTest(unittest.TestCase):
         ep = alarm_episodes(calm, alarm)
         self.assertEqual(list(ep["kind"]), ["false", "true", "unknown"])   # 7 s: onset 23 s away; 26 s: 4 s away
         self.assertAlmostEqual(ep.loc[0, "end"], 6.75)
+
+    def test_confirm_applies_the_frozen_file(self):
+        from pressure_score import confirm
+        with tempfile.TemporaryDirectory() as d:          # the frozen harm rule is absolute: > 1 ms
+            for i, (shape, starts) in enumerate([("step", [30, 60]), ("ramp", [40, 70]),
+                                                 ("step", [35, 65]), ("ramp", [45, 72])]):
+                write_synthetic_run(d, f"run{i}", shape, starts, seed=i, slow_us=2000.0)
+            r = confirm.analyse([d])
+        self.assertEqual(int(r["info"]["eligible"].sum()), 4)
+        self.assertEqual(int(r["info"]["first_in_boot"].sum()), 2)            # runs 0, 2 open boots 0, 1
+        self.assertEqual(len(r["tab"]), 8)
+        self.assertEqual(set(r["verdicts"]), {"H1a", "H1b", "H2"})
+        prim = r["tests"][r["tests"]["subset"] == "primary"]
+        self.assertEqual(int(prim.loc[prim["b"] == "B_level", "events"].iloc[0]), 4)   # the ramp events
+        self.assertTrue(r["tab"]["warnable"].all())                             # all after the 20 s pressure start
 
     def test_threshold_respects_ties(self):
         from pressure_score.evaluate import threshold
