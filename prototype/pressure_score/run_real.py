@@ -1,0 +1,179 @@
+"""One real-workload run of experiment 1a (real.md): our MLX engine serving WildChat is the
+memory pressure, instead of the synthetic hog.
+
+    setup      the engine loads the model and the conversations (not timed, not labelled)
+    0-20 s     baseline: victim + sampler, engine idle with its weights loaded
+    20 s-      pressure: the engine replays WildChat (llm_load.py) for --window-s
+    then 20 s  recovery: the engine process exits and hands its memory back
+
+Run from prototype/:
+
+    python -m pressure_score.run_real --rep 1
+
+Output: pressure_score/results/real/<UTC time>_1a_real_llm_<model>_s<seed>_r<rep>/ with the same
+files as a control run (meta.json, signals.csv, victim.csv, touches.csv, pressure.csv,
+phases.csv), so dataset.load_run, freeze and confirm read it unchanged (shape "llm"), plus
+llm.csv (one row per engine turn) and llm_stderr.log.
+
+Safety is the control runs': the window stops when the level reaches critical, when more than
+--max-swapout-mib has been swapped out since the sampler's first row, or when the sampler has
+been silent for 2 s; the engine is then sent SIGTERM (SIGKILL after 5 s), and labels stop there.
+Runs that start with more than --valid-swap-gib of swap in use are kept but marked valid: false.
+This run takes longer than 2 minutes: you launch it.
+"""
+
+import argparse
+import csv
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from mzmac import osmem
+
+from .run_control import MiB, SamplerTail, git, machine_state, on_ac, stop_child, wait_ready
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROTOTYPE = os.path.dirname(HERE)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", default="mlx-community/Llama-3.1-8B-Instruct-4bit")
+    ap.add_argument("--seed", type=int, default=1, help="which WildChat conversations, and their order")
+    ap.add_argument("--active", type=int, default=4)
+    ap.add_argument("--max-conv-tokens", type=int, default=8192)
+    ap.add_argument("--victim-mib", type=int, default=1024)
+    ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
+    ap.add_argument("--rep", type=int, default=1)
+    ap.add_argument("--baseline-s", type=float, default=20.0)
+    ap.add_argument("--window-s", type=float, default=480.0)
+    ap.add_argument("--recovery-s", type=float, default=20.0)
+    ap.add_argument("--max-swapout-mib", type=float, default=1024.0)
+    ap.add_argument("--max-write-gb", type=float, default=5.0)
+    ap.add_argument("--valid-swap-gib", type=float, default=1.0)
+    ap.add_argument("--load-timeout-s", type=float, default=300.0)
+    ap.add_argument("--out-root", default=os.path.join(HERE, "results", "real"))
+    ap.add_argument("--allow-battery", action="store_true")
+    a = ap.parse_args()
+    if not a.allow_battery and not on_ac():
+        raise SystemExit("not on AC power (use --allow-battery for a smoke test)")
+
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    tag = a.model.split("/")[-1].replace("-Instruct-4bit", "")
+    name = f"{ts}_1a_real_llm_{tag}_s{a.seed}_v{a.victim_mib}{a.victim_data}_r{a.rep}"
+    run = os.path.join(a.out_root, name)
+    os.makedirs(run)
+    start_state = machine_state()
+    ok = start_state["swap_used_mib"] <= a.valid_swap_gib * 1024
+    settings = {**vars(a), "shape": "llm", "method": "wildchat", "target_frac": None}
+    meta = {"name": name, "experiment": "1a_real", "settings": settings,
+            "commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
+            "boot": subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True).stdout.strip(),
+            "machine": {"total_mib": osmem.total_memory() / MiB, "page_size": osmem.PAGE},
+            "start_state": start_state, "valid": ok,
+            "invalid_reasons": [] if ok else [f"swap in use at start {start_state['swap_used_mib']:.0f} MiB > {a.valid_swap_gib} GiB"],
+            "dataset": "allenai/WildChat (public), non-toxic conversations with >= 3 turns and >= 8000 characters"}
+    print(f"run: {run}")
+    if not ok:
+        print("warning:", meta["invalid_reasons"][0], "- the run is kept but marked valid: false")
+
+    env = {**os.environ, "PYTHONPATH": PROTOTYPE}
+    py = sys.executable
+    victim = sampler = engine = None
+    phases, rows = [], []
+
+    def phase(label):
+        phases.append({"t_mono": time.monotonic(), "phase": label})
+        print(f"  {label}", flush=True)
+
+    store = os.path.join(run, "kv_store")
+    try:
+        engine = subprocess.Popen([py, "-m", "pressure_score.llm_load", "--model", a.model, "--seed", str(a.seed),
+                                   "--active", str(a.active), "--max-conv-tokens", str(a.max_conv_tokens),
+                                   "--max-write-gb", str(a.max_write_gb), "--store-dir", store,
+                                   "--out", os.path.join(run, "llm.csv")],
+                                  cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
+        ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
+        meta.update(engine_pid=int(ready[1]), conversations=int(ready[2]), after_load_state=machine_state())
+        victim = subprocess.Popen([py, "-m", "pressure_score.victim", "--mib", str(a.victim_mib),
+                                   "--data", a.victim_data, "--out-dir", run],
+                                  cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
+        victim_pid = int(wait_ready(victim, "victim").split()[1])
+        sampler = subprocess.Popen([py, "-m", "pressure_score.sampler", "--out", os.path.join(run, "signals.csv"),
+                                    "--victim-pid", str(victim_pid)],
+                                   cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
+        wait_ready(sampler, "sampler")
+        meta["victim_pid"] = victim_pid
+
+        phase("baseline")
+        time.sleep(a.baseline_s)
+        meta["window_state"] = machine_state()
+        tail = SamplerTail(os.path.join(run, "signals.csv"))
+        tail.poll()
+        swap0 = start_state["swap_used_mib"]
+
+        phase("pressure")
+        engine.stdin.write("go\n")
+        engine.stdin.flush()
+        reason, t_end = None, time.monotonic() + a.window_s
+        while time.monotonic() < t_end:
+            time.sleep(0.25)
+            level = osmem.pressure_level()
+            tail.poll()
+            swapped = tail.swapped_out_mib()
+            running = engine.poll() is None
+            fp = osmem.proc_rusage(meta["engine_pid"]).get("phys_footprint", 0) / MiB if running else 0.0
+            rows.append({"t_mono": time.monotonic(), "t_window": time.monotonic() - (t_end - a.window_s),
+                         "running": int(running), "footprint_mib": fp, "level": level, "swapped_out_mib": swapped,
+                         "swap_growth_mib": osmem.swap_used(default=-1) / MiB - swap0})
+            if level >= 4:
+                reason = "critical pressure level"
+            elif swapped > a.max_swapout_mib:
+                reason = f"swapped out {swapped:.0f} MiB > {a.max_swapout_mib:.0f} MiB since the run started"
+            elif tail.silent_s() > 2.0:
+                reason = f"sampler wrote no row for {tail.silent_s():.1f} s: swap-out cannot be checked"
+            elif not running:
+                meta["engine_exit"] = f"engine exited with code {engine.returncode} (conversations used up?)"
+                break
+            if reason:
+                break
+        meta["abort_reason"] = reason
+        meta["abort_t_mono"] = rows[-1]["t_mono"] if reason and rows else None   # labels stop here
+        if reason:
+            print(f"  safety stop: {reason}")
+            meta["invalid_reasons"].append(f"pressure window stopped early: {reason}")
+            engine.kill()                                # at once, like the control runs' SIGKILL
+            engine.wait()
+        stop_child(engine, timeout_s=5.0)                # the engine's memory goes back to the system
+        phase("recovery")
+        time.sleep(a.recovery_s)
+        phase("end")
+    finally:
+        stop_child(engine, timeout_s=5.0)
+        stop_child(sampler)
+        stop_child(victim)
+        if os.path.isdir(store):
+            meta["kv_store_bytes"] = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(store) for f in fs)
+            shutil.rmtree(store, ignore_errors=True)
+        with open(os.path.join(run, "pressure.csv"), "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["t_mono", "t_window", "running", "footprint_mib", "level",
+                                              "swapped_out_mib", "swap_growth_mib"])
+            w.writeheader()
+            w.writerows(rows)
+        with open(os.path.join(run, "phases.csv"), "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["t_mono", "phase"])
+            w.writeheader()
+            w.writerows(phases)
+        meta["end_state"] = machine_state()
+        meta["complete"] = bool(phases) and phases[-1]["phase"] == "end"
+        with open(os.path.join(run, "meta.json"), "w") as f:
+            json.dump(meta, f, indent=2)
+    print(f"done: {run}")
+
+
+if __name__ == "__main__":
+    main()

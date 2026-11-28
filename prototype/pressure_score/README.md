@@ -55,6 +55,7 @@
 
 - **1a**：每個訊號對「未來 T 秒內的傷害」的預測能力與領先時間；在控制組（stress-ng＋計時程式）擬合機率模型，
   在真實組（WildChat 重播、編譯開源專案＋Speedometer 3）驗證。詳見 [1a_design.md](1a_design.md)。
+  真實組第一版（MLX 8B 引擎服務公開的 WildChat 對話）見 [real.md](real.md)。
 - **1b**：用 1a 的機率決定開始／解除門檻、需要連續幾次、取樣頻率；同時選 T。
 - **1c**：其他程式的 page-in 什麼時候看得到（受害程式的記憶體被壓縮 vs 被 swap）。
 

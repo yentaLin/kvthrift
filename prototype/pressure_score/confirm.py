@@ -1,6 +1,7 @@
 """Confirmation analysis for 1a (confirm.md): apply the frozen candidates to new runs.
 
     python -m pressure_score.confirm [pressure_score/results/confirm]
+    python -m pressure_score.confirm pressure_score/results/real --primary llm     real-workload runs (real.md)
 
 Reads pressure_score/frozen/candidates.json and fits nothing: labels, decision points, false-alarm
 definitions, thresholds and hypotheses all come from that file.  Runs count when complete and
@@ -300,7 +301,7 @@ def figures(out, ev_tab, summ, curve, cal, cands, rules):
         plt.close(fig)
 
 
-def analyse(paths, frozen_path=frozen.FROZEN):
+def analyse(paths, frozen_path=frozen.FROZEN, primary=None):
     spec = frozen.load(frozen_path)
     rules, cands = spec["rules"], spec["candidates"]
     rows, info = load(paths, rules)
@@ -310,7 +311,7 @@ def analyse(paths, frozen_path=frozen.FROZEN):
     calm["cluster"] = calm["run"].map(info.set_index("run")["cluster"])
     scores = score_all(cands, calm)
     tab = events_frame(rows, calm, scores, info, rules)
-    primary = rules["primary_shapes"]
+    primary = primary or rules["primary_shapes"]
     shapes = sorted(rows["shape"].unique())
     populations = {"primary": primary, "all": shapes, **{s: [s] for s in shapes}}
     summ = summary(calm, tab, scores, rules, populations, cands)
@@ -337,9 +338,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=[os.path.join(HERE, "results", "confirm")])
     ap.add_argument("--frozen", default=frozen.FROZEN)
+    ap.add_argument("--primary", nargs="+", default=None,
+                    help="shapes scored as the primary population (default: the frozen rules' ramp, saw)")
     ap.add_argument("--out-root", default=os.path.join(HERE, "results"))
     a = ap.parse_args()
-    r = analyse(a.paths, a.frozen)
+    r = analyse(a.paths, a.frozen, a.primary)
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1a_confirm")
     os.makedirs(out)
     r["info"].to_csv(os.path.join(out, "runs.csv"), index=False)
