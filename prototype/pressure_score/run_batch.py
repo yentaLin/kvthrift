@@ -1,8 +1,9 @@
 """Run a fixed plan of 1a control runs one after another.
 
     python -m pressure_score.run_batch --plan explore              the first batch (done 2026-11-28)
-    python -m pressure_score.run_batch --plan stage0               load calibration for step / burst
-    python -m pressure_score.run_batch --plan confirm --sudden-frac F    the confirmation round
+    python -m pressure_score.run_batch --plan stage0               load calibration
+    python -m pressure_score.run_batch --plan confirm --sudden-frac F --gradual-frac G
+                                                                   the confirmation round
     ... --dry-run                                                  show the plan and what is done
 
 Each plan writes to its own folder (results/, results/stage0/, results/confirm/), so runs of one
@@ -11,8 +12,10 @@ run counts as done when a complete, valid run with the same settings exists in t
 the command can be repeated after a reboot or an interruption and picks up where it stopped.
 
     explore   the 35-run batch of 2026-11-27/28, shuffled once (seed 20261127)
-    stage0    step and burst at target-frac 0.7, 0.85, 1.0, plus one ramp and one saw at 1.0:
-              how much each writes to swap and how much swap it leaves behind (design: confirm.md)
+    stage0    step, burst, ramp and saw at target-frac 0.7, 0.8, 0.9: how much each writes to
+              swap, whether it trips the safety stop, whether it still harms the victim.  At 1.0
+              the first batch says enough: every saw stopped in its first cycle (about 20 s in)
+              and most ramps at 40-45 s (design: confirm.md, 3)
     confirm   blocks of 7 runs: ramp x2, saw x2 (victim mixed and random), step, burst, and
               none or cpu (alternating).  Order shuffled within each block (seed 20261128 + block).
               A block starts on a fresh boot: after it, or when another block already ran in the
@@ -50,7 +53,7 @@ GiB = 2**30
 SEED = 20261127
 CONFIRM_SEED = 20261128
 CONFIRM_BLOCKS = 10
-STAGE0_FRACS = (0.7, 0.85, 1.0)
+STAGE0_FRACS = (0.7, 0.8, 0.9)
 PLANS = ("explore", "stage0", "confirm")
 
 
@@ -73,12 +76,13 @@ def build_plan() -> list:
 
 
 def build_stage0_plan() -> list:
-    plan = [_run(s, frac=f, why="stage 0: swap written and left behind") for s in ("step", "burst") for f in STAGE0_FRACS]
-    plan += [_run(s, frac=1.0, why="stage 0: swap left behind by a gradual shape") for s in ("ramp", "saw")]
+    plan = [_run(s, frac=f, why="stage 0: swap written, safety stop, harm")
+            for s in ("step", "burst", "ramp", "saw") for f in STAGE0_FRACS]
+    random.Random(CONFIRM_SEED).shuffle(plan)
     return plan
 
 
-def build_confirm_plan(sudden_frac: float, gradual_frac: float = 1.0, blocks: int = CONFIRM_BLOCKS) -> list:
+def build_confirm_plan(sudden_frac: float, gradual_frac: float, blocks: int = CONFIRM_BLOCKS) -> list:
     plan = []
     for b in range(1, blocks + 1):
         other = "random" if b % 2 else "mixed"           # step and burst alternate the victim's data
@@ -179,8 +183,8 @@ def plan_for(a) -> tuple:
         return build_plan(), a.results or os.path.join(HERE, "results")
     if a.plan == "stage0":
         return build_stage0_plan(), a.results or os.path.join(HERE, "results", "stage0")
-    if a.sudden_frac is None:
-        raise SystemExit("--plan confirm needs --sudden-frac (the step / burst load chosen from stage 0)")
+    if a.sudden_frac is None or a.gradual_frac is None:
+        raise SystemExit("--plan confirm needs --sudden-frac and --gradual-frac (the loads chosen in stage 0)")
     return (build_confirm_plan(a.sudden_frac, a.gradual_frac, a.blocks),
             a.results or os.path.join(HERE, "results", "confirm"))
 
@@ -190,7 +194,7 @@ def main():
     ap.add_argument("--plan", choices=PLANS, required=True)
     ap.add_argument("--results", default=None, help="default: the plan's own folder")
     ap.add_argument("--sudden-frac", type=float, default=None, help="confirm: target-frac of step and burst")
-    ap.add_argument("--gradual-frac", type=float, default=1.0, help="confirm: target-frac of ramp and saw")
+    ap.add_argument("--gradual-frac", type=float, default=None, help="confirm: target-frac of ramp and saw")
     ap.add_argument("--blocks", type=int, default=CONFIRM_BLOCKS)
     ap.add_argument("--valid-swap-gib", type=float, default=1.0)
     ap.add_argument("--cooldown-s", type=float, default=15.0)

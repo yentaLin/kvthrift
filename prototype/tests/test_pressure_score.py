@@ -123,9 +123,9 @@ class BatchPlanTest(unittest.TestCase):
 class ConfirmPlanTest(unittest.TestCase):
     def test_blocks(self):
         from pressure_score.run_batch import build_confirm_plan
-        plan = build_confirm_plan(0.85)
+        plan = build_confirm_plan(0.85, 0.8)
         self.assertEqual(len(plan), 70)
-        self.assertEqual(plan, build_confirm_plan(0.85))                 # fixed shuffle
+        self.assertEqual(plan, build_confirm_plan(0.85, 0.8))                 # fixed shuffle
         for b in range(1, 11):
             blk = [r for r in plan if r["block"] == b]
             self.assertEqual(sorted(r["position"] for r in blk), list(range(1, 8)))
@@ -141,7 +141,7 @@ class ConfirmPlanTest(unittest.TestCase):
 
     def test_block_is_matched(self):
         from pressure_score.run_batch import build_confirm_plan, status, blocks_in_boot
-        plan = build_confirm_plan(0.85)
+        plan = build_confirm_plan(0.85, 0.8)
         r = plan[0]
         with tempfile.TemporaryDirectory() as d:
             for name, block in (("a_1a_control_x", r["block"]), ("b_1a_control_x", r["block"] + 1)):
@@ -158,8 +158,24 @@ class ConfirmPlanTest(unittest.TestCase):
     def test_stage0(self):
         from pressure_score.run_batch import build_stage0_plan
         plan = build_stage0_plan()
-        self.assertEqual(len(plan), 8)
-        self.assertEqual(sorted(r["target_frac"] for r in plan if r["shape"] == "step"), [0.7, 0.85, 1.0])
+        self.assertEqual(len(plan), 12)
+        self.assertEqual(sorted(r["target_frac"] for r in plan if r["shape"] == "saw"), [0.7, 0.8, 0.9])
+
+
+class Stage0Test(unittest.TestCase):
+    def test_largest_load_that_harms_without_a_stop(self):
+        from pressure_score.stage0 import block_growth, recommend
+        rows = []
+        for shape in ("step", "burst", "ramp", "saw"):
+            for f in (0.7, 0.8, 0.9):
+                stop = "swapped out" if (shape == "saw" and f == 0.9) else ""
+                onsets = 0 if (shape == "burst" and f == 0.7) else 1
+                rows.append({"shape": shape, "target_frac": f, "safety_stop": stop, "onsets": onsets,
+                             "complete": True, "swap_start_mib": 0.0, "swap_end_mib": 100.0 * f})
+        best, t = recommend(pd.DataFrame(rows))
+        self.assertEqual(best, {"sudden": 0.9, "gradual": 0.8})
+        # 2 ramp + 2 saw at 0.8, step + burst at 0.9
+        self.assertAlmostEqual(block_growth(t, best), 4 * 80.0 + 2 * 90.0)
 
 
 def synthetic_touches(slow_spans=(), stall_spans=(), end=100.0, rate=400, base_us=10.0, slow_us=500.0):
