@@ -365,7 +365,7 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - **每個事件的計算區間改為 app 開啟到關閉後 3 秒**，不包含之後的讀回。
 - 判定標準不變。1B plumbing：讀回在 app 關閉 2 秒後才發生，4 個事件都完整。
 
-**第二次機制測試**（`results/20261129T211123Z_1b_mech_Llama-3.1-8B`，起始 swap 0，app 2.5 GiB）：事件 2 進行到一半時 swap 寫出超過 1 GiB，安全機制停止；事件 3（第二個 watermark）沒有跑到。
+**第二次機制測試**（`results/20261129T211123Z_1b_mech_Llama-3.1-8B`，起始 swap 0，app 2.5 GiB；**執行前沒有重開機**，開始時 compressor 已有 1.6 GB、avail 7.7 GB）：事件 2 進行到一半時 swap 寫出超過 1 GiB，安全機制停止；事件 3（第二個 watermark）沒有跑到。
 
 | 事件 | 規則 | 低於 F + R（秒） | 最低 avail（MiB） | swap 寫出（MiB） | 量得到 r 的檢查 | 放出 / 實際多放（MiB） |
 |---|---|---|---|---|---|---|
