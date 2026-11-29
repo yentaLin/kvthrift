@@ -409,6 +409,23 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 2. **方向對**：tiers 事件的 swap 寫出平均比 dynamic 少至少 50%，而且 KV 寫入 SSD 不比 dynamic 多。
 3. **代價**：記錄讀回時重新載入權重的時間與等待時間；等待碰到 20 秒上限的次數要列出。
 
+**三級機制測試**（`results/20261129T214218Z_1b_mech_Llama-3.1-8B`，commit a353b61；起始 swap 974 MiB，在 1 GiB 門檻內但沒有重開機）：
+
+| 事件 | 規則 | 低於 F + R | swap 寫出（MiB） | 最高等級 | 放出 KV / 寫入 SSD（MiB） | 卸載權重（MiB） |
+|---|---|---|---|---|---|---|
+| 0 | dynamic | 0 | 56 | 0 | 576 / 576 | 0 |
+| 1 | tiers | 0 | **0** | 3 | 961 / 961 | **819** |
+| 2 | tiers | 0 | 151 | 2 | 1282 / 1 | 0 |
+| 3 | dynamic | 0 | 244 | 0 | 386 / 0 | 0 |
+
+讀回時重新載入 7 層權重，整個讀回 2.69 秒，等待 0 秒。
+
+**判定 1 不符合**：只有事件 1 進入第 3 級（r = 1123 MiB/s，需要 1703 MiB > 可放的 961 MiB），事件 2 最高只到第 2 級，所以依事先寫的規則無法判斷方向。唯一進入第 3 級的事件 swap 是 0，與「swap 主要來自權重」一致，但只有一個事件。
+
+**更重要的發現：avail 高估了可用空間約 2.7 GB**。這次 5 次 swap 寫出，全都發生在 free 只剩 30–120 MiB、compressor 約 8 GB 的時候；當時 inactive 一直停在約 2.7 GB 沒有被回收，所以 avail（free + inactive）仍有 2.8 GB，看起來在水位以上。也就是說，macOS 寧可壓縮、換出匿名記憶體，也沒有先回收這 2.7 GB 的 inactive。施壓期間 20% 的時間 free < 150 MiB。
+
+這讓問題 2（水位的定義）成為目前的瓶頸：controller 的缺口和等級都是用 avail 算的，avail 說還有空間，三級規則就不會啟動。在改規則之前，先用已有的資料（第三次校準、正式輪、三次機制測試）離線比較「swap 寫出前，free < 某個值」和「avail < F + R」哪一個比較早、比較準地出現，不需要新的執行。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
