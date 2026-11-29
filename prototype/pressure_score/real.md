@@ -284,6 +284,33 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - 讓 LLM 在 app 開啟前高於水位（例如 `--active 4`），TTX 才有 M > 0 的時間可以作用。
 - 防止反覆釋放：最近用過的對話先不放（`ThriftPolicy` 已有 `protect_s`）；「已經沒有可以放的 KV」也要當成跟不上，進入升級。
 
+### 7.10 動態預留第一版與快速篩選（2026-11-29，執行前寫下）
+
+**流程改變**：之後的新想法先跑**快速篩選**（`screen.py`：短執行、不重開機、ABBA、標為探索性），通過事先寫好的篩選標準才做正式的深度測試。
+
+**動態預留**（`batch_rule.py` 的 `dynamic`）：
+
+    額外預留 = min(Q, r × H)          最多多一批；r = 0 時與 watermark 完全相同
+    要放的量 = −M + 額外預留           > 0 時放 ceil(要放的量 ÷ Q) 批
+
+在水位以下也有作用（ttx 只在 M > 0 時作用）。`extra_batches` 記錄趨勢讓這次多放了幾批。
+
+**速度估計的修正**：保留歷史（不再每次釋放就清掉）；r = 最近 3 個安全點斜率的中位數；只排除「以我們真的放出 KV 開始」的那一個區間（什麼都沒放出時不排除）。1B plumbing（強迫一直在水位以下）：80 次檢查中 22 次量得到 r，趨勢多放了 14 批；修正前是 0 次。
+
+**其他**：
+- `--protect-s`：最近用過的對話不放，兩種策略用同一個值。
+- 每次檢查記錄 `shortfall_mib`：預計要補的量 max(0, r × H − M)，減去下一個安全點前真的能放的 KV（扣掉執行中和受保護的部分，且不超過 u × H）。> 0 代表放光也守不住；這一版只記錄。
+- 每一輪記錄 `since_release_s`；`compare_policy` 算「放掉後 30 秒內又讀回」的量（反覆釋放的指標）。
+- 另一個 app 可以在一次執行裡開關多次（`--app-episodes`），`compare_policy` 會逐事件配對（`episode_pairs.csv`、`episode_summary.csv`）。
+
+**第一次篩選的設定**：8B、`--active 4`、WildChat 思考時間；app 以 100 MiB/s 長到 2 GiB（明顯高於 r 的門檻 50 MiB/s）、維持 20 秒、關 40 秒，從第 60 秒開始共 4 次；受害程式 idle-return（不可壓縮、每 20 秒）；`--protect-s 15`；施壓 400 秒；swap 上限 2 GiB。watermark vs dynamic × seed 1、2，共 4 次，約 35 分鐘。
+
+**篩選標準**：
+1. **機制有動作**：dynamic 在 app 開啟期間至少 20% 的檢查量得到 r，而且至少一半的事件有 `extra_batches` > 0。不符合就先修，不做深度測試。
+2. **有壓力**：watermark 至少一半的事件會低於 F + R。不符合代表負載太輕，加大 app 再篩一次。
+3. **值得深度測試**：在完整配對的事件中（最多 8 個），dynamic 低於 F + R 的秒數至少 6 個比較少、中位數差 < 0，而且每個事件的 SSD 寫入中位數不超過 watermark 的 120%。
+4. 其他情況：記錄結果，不做深度測試。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

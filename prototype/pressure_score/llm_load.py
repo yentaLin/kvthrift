@@ -46,7 +46,7 @@ WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ctx_tokens",
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
-          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s"]
+          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s"]
 GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
 
 
@@ -103,23 +103,30 @@ class DeficitRule:
 
 
 class BatchController:
-    """batch_rule.BatchRule in the engine: policy "watermark" (release at the line) or "ttx" (also
-    start one batch early when TTX <= L).  Checked at safe points only: before every turn and, with
-    --think-s, every --check-s while the engine waits.  Releases use the same ThriftPolicy path as
-    DeficitRule (admission "always", least recently used conversation first).  Every check is
-    logged to --checks (one row per check)."""
+    """batch_rule.BatchRule in the engine: policy "watermark" (release at the line), "ttx" (also
+    start one batch early when TTX <= L) or "dynamic" (extra reserve of min(Q, r * H)).  Checked at
+    safe points only: before every turn and, while every conversation thinks, every --check-s.
+    Releases use the same ThriftPolicy path as DeficitRule (admission "always", least recently used
+    conversation first).  With --protect-s, conversations used in the last protect_s seconds are
+    not released (ThriftPolicy.protected), for every batch policy alike.  Every check is logged to
+    --checks; each turn logs how long ago its conversation was last released (since_release_s), so
+    the analysis can count KV read back soon after it was released."""
 
-    FIELDS = ["t_mono", "kind", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "ttx_s", "L_s",
-              "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s"]
+    FIELDS = ["t_mono", "kind", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
+              "L_s", "extra_mib", "extra_batches", "projected_need_mib", "releasable_mib", "protected_mib",
+              "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
+              "released_ctxs"]
 
-    def __init__(self, eng, signals: str, policy: str, checks_path: str, **kw):
+    def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0, **kw):
         from mzmac.thrift.policy import ThriftPolicy
         from .run_control import SamplerTail
         self.eng, self.tail = eng, SamplerTail(signals)
         self.rule = None                          # built at the first check (needs total RAM from the sampler)
         self.kw, self.policy_name = kw, policy
-        self.policy = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru")
+        self.policy = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru",
+                                   protect_s=protect_s if protect_s > 0 else None)
         self.policy.attach(eng)
+        self.last_release = {}                    # ctx_id -> time.monotonic() of the last release that hit it
         self.log = open(checks_path, "w", newline="")
         self.w = csv.DictWriter(self.log, fieldnames=self.FIELDS)
         self.w.writeheader()
@@ -138,18 +145,28 @@ class BatchController:
         if self.rule is None:
             self.rule = BatchRule(self.policy_name, int(row["total_pages"]) * page / 2**20, **self.kw)
         avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
-        own = self.eng.kv.resident_bytes() / 2**20
+        kv = self.eng.kv
+        own = kv.resident_bytes() / 2**20
         now = time.monotonic()
-        out = self.rule.check(now, avail, own, new_tokens * self.eng.kv.token_bytes / 2**20, dt_next_s)
-        out.update(t_mono=now, kind=kind, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0)
+        ctx = kv.contexts.get(ctx_id) if ctx_id else None
+        protected = self.policy.protected_columns(self.eng, time.time(), allow=False)   # engine clock: time.time
+        exclude = set(protected) | ({id(c) for c in ctx.columns} if ctx is not None else set())
+        releasable = sum(kv.col_resident_bytes(c) for c in kv.columns.values() if id(c) not in exclude) / 2**20
+        out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable)
+        out.update(t_mono=now, kind=kind, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0,
+                   protected_mib=sum(kv.col_resident_bytes(c) for c in protected.values()) / 2**20)
         if out["release_mib"] > 0:
-            ctx = self.eng.kv.contexts.get(ctx_id) if ctx_id else None
-            exclude = frozenset(id(c) for c in ctx.columns) if ctx is not None else frozenset()
+            before = {cid: kv.resident_bytes(c) for cid, c in kv.contexts.items()}
             t0 = time.perf_counter()
-            st = self.policy.release(self.eng, int(out["release_mib"] * 2**20), time.time(), exclude=exclude)
+            st = self.policy.release(self.eng, int(out["release_mib"] * 2**20), time.time(), exclude=frozenset(exclude))
             out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
                        release_s=time.perf_counter() - t0)
-            self.rule.released()
+            hit = [cid for cid, c in kv.contexts.items() if kv.resident_bytes(c) < before.get(cid, 0)]
+            for cid in hit:
+                self.last_release[cid] = now
+            out["released_ctxs"] = len(hit)
+            if st.freed_bytes > 0:                # nothing freed: our KV did not change, the interval stays usable
+                self.rule.released()
         self.w.writerow({k: out.get(k) for k in self.FIELDS})
         self.log.flush()
         return out
@@ -163,10 +180,12 @@ class BatchController:
                     break
                 held += 1
         n_new = len(toks) - held
+        since = time.monotonic() - self.last_release[ctx_id] if ctx_id in self.last_release else None
         out = self.check("turn", ctx_id, n_new, self.turn_s(n_new))
         return {"avail_mib": out.get("avail_mib"), "need_mib": out.get("need_mib"),
                 "deficit_mib": -out["M_mib"] if out else None, "freed_mib": out.get("freed_mib", 0.0),
-                "written_mib": out.get("written_mib", 0.0), "release_s": out.get("release_s", 0.0)}
+                "written_mib": out.get("written_mib", 0.0), "release_s": out.get("release_s", 0.0),
+                "since_release_s": since}
 
     def after(self, r):
         self.decode_s = max(0.0, r.total_s - r.ttft_s)
@@ -241,8 +260,10 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=16)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
     ap.add_argument("--store-dir", default=None, help="KV store (deleted on exit); default: a temporary directory")
-    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none",
-                    help="deficit: DeficitRule (real.md 6); watermark / ttx: BatchController (batch_rule.py)")
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic"], default="none",
+                    help="deficit: DeficitRule (real.md 6); watermark / ttx / dynamic: BatchController (batch_rule.py)")
+    ap.add_argument("--protect-s", type=float, default=0.0, help="batch policies: do not release conversations used this recently")
+    ap.add_argument("--r-slopes", type=int, default=3, help="batch policies: median of this many safe-point slopes")
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
@@ -281,10 +302,11 @@ def main():
         print("ready", os.getpid(), len(queue), flush=True)
         if sys.stdin.readline().strip() != "go":
             return
-        if a.policy in ("watermark", "ttx"):
+        if a.policy in ("watermark", "ttx", "dynamic"):
             rule = BatchController(eng, a.signals, a.policy, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
                                    floor_frac=a.floor_frac, reserve_mib=a.reserve_mib, transient_mib=a.transient_mib,
-                                   batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps)
+                                   batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
+                                   protect_s=a.protect_s, slopes=a.r_slopes)
         elif a.signals:
             rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac)
         else:

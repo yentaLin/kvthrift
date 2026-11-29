@@ -8,6 +8,7 @@ TOTAL = 16384.0            # F = 1638.4, R = 1024, T = 512: line at 3174.4 MiB +
 
 def rule(mode="ttx", **kw):
     kw.setdefault("reclaim_mibps", 180.0)       # the numbers below were worked out with u = 180
+    kw.setdefault("slopes", 1)                  # one slope: the arithmetic stays readable
     return BatchRule(mode, TOTAL, **kw)
 
 
@@ -48,18 +49,56 @@ class BatchRuleTest(unittest.TestCase):
         self.assertEqual(out["r_mibps"], 0.0)
         self.assertEqual(out["reason"], "hold")
 
-    def test_release_clears_rate_history(self):
+    def test_interval_after_release_is_skipped_but_history_kept(self):
         r = rule()
         r.check(0.0, 5000.0, 1000.0, 0.0, 1.0)
+        r.check(2.0, 4800.0, 1000.0, 0.0, 1.0)                  # 100 MiB/s
         r.released()                                             # own drops now, avail may rise later
-        out = r.check(2.0, 5000.0, 808.0, 0.0, 1.0)
-        self.assertEqual(out["r_mibps"], 0.0)
+        out = r.check(4.0, 4800.0, 808.0, 0.0, 1.0)              # would read as +96 MiB/s: skipped
+        self.assertEqual(out["r_mibps"], 100.0)                  # the slope before the release survives
+        out = r.check(6.0, 4600.0, 808.0, 0.0, 1.0)
+        self.assertEqual(out["r_mibps"], 100.0)
 
     def test_rate_needs_min_gap(self):
         r = rule()
         r.check(0.0, 5000.0, 500.0, 0.0, 1.0)
         out = r.check(0.5, 4000.0, 500.0, 0.0, 1.0)
         self.assertEqual(out["r_mibps"], 0.0)
+
+    def test_rate_is_median_of_recent_slopes(self):
+        r = rule(slopes=3)
+        for t, a in ((0, 6000), (1, 5900), (2, 5300), (3, 5200)):   # 100, 600 (one jump), 100 MiB/s
+            out = r.check(float(t), float(a), 500.0, 0.0, 1.0)
+        self.assertEqual(out["r_mibps"], 100.0)
+
+    def test_dynamic_equals_watermark_without_trend(self):
+        for avail in (5000.0, 3300.0, 3000.0):
+            w = rule("watermark").check(0.0, avail, 500.0, 0.0, 1.0)
+            d = rule("dynamic").check(0.0, avail, 500.0, 0.0, 1.0)
+            self.assertEqual(w["release_mib"], d["release_mib"])
+
+    def test_dynamic_adds_at_most_one_batch_and_acts_below_the_line(self):
+        r = rule("dynamic")
+        r.check(0.0, 3500.0, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 2900.0, 500.0, 0.0, 1.0)              # 300 MiB/s, M = -274.4, H = 2.07 s
+        self.assertEqual(out["reason"], "below")
+        self.assertEqual(out["extra_mib"], 192.0)                # r * H = 620 MiB, capped at one batch
+        self.assertEqual(out["extra_batches"], 1)
+        self.assertEqual(out["release_mib"], 3 * 192.0)          # watermark would ask for 2
+
+    def test_dynamic_starts_above_the_line_when_trend_eats_the_room(self):
+        r = rule("dynamic")
+        r.check(0.0, 3400.0, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 3274.4, 500.0, 0.0, 1.0)              # 62.8 MiB/s, M = 100, r * H = 130
+        self.assertEqual(out["reason"], "dynamic")
+        self.assertEqual(out["release_mib"], 192.0)
+
+    def test_shortfall_compares_mib(self):
+        r = rule("dynamic")
+        r.check(0.0, 3174.4, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 2974.4, 500.0, 0.0, 1.0, releasable_mib=50.0)   # M = -200, r = 100, H = 2.07
+        self.assertAlmostEqual(out["projected_need_mib"], 100 * (1 + 192 / 180) + 200, places=3)
+        self.assertAlmostEqual(out["shortfall_mib"], out["projected_need_mib"] - 50.0, places=3)
 
 
 if __name__ == "__main__":

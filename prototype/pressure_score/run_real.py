@@ -67,7 +67,12 @@ def main():
     ap.add_argument("--app-mib", type=int, default=2048)
     ap.add_argument("--app-rate-mibps", type=float, default=50.0)
     ap.add_argument("--app-start-s", type=float, default=180.0, help="seconds into the pressure window")
-    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none")
+    ap.add_argument("--app-episodes", type=int, default=1, help="open/close cycles of the other app")
+    ap.add_argument("--app-hold-s", type=float, default=20.0)
+    ap.add_argument("--app-off-s", type=float, default=30.0)
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic"], default="none")
+    ap.add_argument("--protect-s", type=float, default=0.0)
+    ap.add_argument("--r-slopes", type=int, default=3)
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=600.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
@@ -105,6 +110,7 @@ def main():
     vtag = f"v{a.victim_mib}{a.victim_data}" + (f"_cold{a.cold_mib}" if a.cold_mib else "")
     if a.app != "none":
         vtag += f"_app{a.app}{a.app_mib}" + (f"at{a.app_rate_mibps:g}" if a.app == "ramp" else "")
+        vtag += f"x{a.app_episodes}" if a.app_episodes > 1 else ""
     if a.think != "none":
         vtag += f"_think{a.think}"
     name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
@@ -146,7 +152,8 @@ def main():
                                    "--clear-cache" if a.clear_cache else "--no-clear-cache",
                                    "--think-scale", str(a.think_scale), "--think-min-s", str(a.think_min_s),
                                    "--think-max-s", str(a.think_max_s),
-                                   "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv")],
+                                   "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
+                                   "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes)],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
@@ -178,6 +185,8 @@ def main():
             if t_app is not None and app is None and time.monotonic() >= t_app:
                 app = subprocess.Popen([py, "-m", "pressure_score.app_load", "--shape", a.app, "--mib", str(a.app_mib),
                                         "--rate-mibps", str(a.app_rate_mibps), "--timeout", str(a.window_s + 60),
+                                        "--episodes", str(a.app_episodes), "--hold-s", str(a.app_hold_s),
+                                        "--off-s", str(a.app_off_s),
                                         "--out", os.path.join(run, "app.csv")],
                                        cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
                 meta["app_pid"] = int(wait_ready(app, "app").split()[1])

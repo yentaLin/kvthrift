@@ -35,10 +35,11 @@ import pandas as pd
 from . import dataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39"}
+COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39", "dynamic": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
         "slow_returns_after_app", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
         "llm_turns", "ttft_median_s", "ttft_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
+        "extra_batches", "checks_with_rate", "checks_with_shortfall", "reread_within_30s_mib",
         "kv_released_mib", "ssd_written_mib", "release_s", "restore_stall_s", "recomputed_tokens"]
 
 
@@ -69,7 +70,14 @@ def setting(s):
     app = s.get("app", "none")
     tag = "app " + (f"{app} {s.get('app_mib')} MiB" + (f" at {s.get('app_rate_mibps'):g} MiB/s" if app == "ramp" else "")
                     if app != "none" else "none")
-    return tag + f", think {s.get('think', 'none')}"
+    tag += f", think {s.get('think', 'none')}"
+    if s.get("app_episodes", 1) > 1:
+        tag += f", {s['app_episodes']} episodes"
+    if s.get("protect_s"):
+        tag += f", protect {s['protect_s']:g} s"
+    if s.get("active", 4) != 6:
+        tag += f", active {s.get('active', 4)}"
+    return tag
 
 
 def metrics(d, upto_s=None):
@@ -128,11 +136,63 @@ def metrics(d, upto_s=None):
         rr = ret[(ret["t_mono"] >= meta["t_recovery"]) & (ret["t_mono"] <= meta["t_end"])]
         out.update(recovery_returns=len(rr), recovery_returns_p99_over_1ms=int((rr["p99_us"] > 1000).sum()),
                    recovery_return_slow_touches=int(rr["n_slow"].sum()) if "n_slow" in rr else 0)
+    if "since_release_s" in l:            # KV read back soon after we released it: the thrash the protection targets
+        soon = l["since_release_s"].notna() & (l["since_release_s"] <= 30)
+        out.update(reread_within_30s_mib=round(float(l.loc[soon, "restore_read_mib"].sum()), 0),
+                   turns_reread_within_30s=int((soon & (l["restore_read_mib"] > 0)).sum()))
+    if os.path.exists(cp):
+        out.update(extra_batches=int(ck["extra_batches"].sum()) if "extra_batches" in ck else 0,
+                   checks_with_shortfall=int((ck["shortfall_mib"] > 0).sum()) if "shortfall_mib" in ck else 0,
+                   checks_with_rate=int((ck["r_mibps"] > 0).sum()))
     if meta.get("t_app") is not None:
         ta = meta["t_app"]
         out.update(slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
                    s_below_reserve_after_app=round(float((w.loc[w["t_mono"] >= ta, "avail_mib"] < floor + reserve).sum() * dt), 1))
     return out
+
+
+def episodes(d):
+    """One row per episode of a repeated app (app_events.csv): from its start until the next start
+    (or the end of the window), the same measures as the whole-run metrics."""
+    ep = os.path.join(d, "app_events.csv")
+    if not os.path.exists(ep) or os.path.getsize(ep) == 0:
+        return []
+    meta, s, sig, llm, ret, onsets, t0, t1, total = run_frames(d)
+    ev = pd.read_csv(ep)
+    starts = ev[ev["event"] == "start"].sort_values("t_mono")
+    if len(starts) < 2:
+        return []
+    floor = s.get("floor_frac", 0.10) * total
+    reserve = s.get("reserve_mib", 1024.0)
+    dt = float(np.median(np.diff(sig["t_mono"])))
+    ck = pd.read_csv(os.path.join(d, "checks.csv")) if os.path.exists(os.path.join(d, "checks.csv")) else None
+    ap_ = os.path.join(d, "app.csv")
+    app = pd.read_csv(ap_) if os.path.exists(ap_) and os.path.getsize(ap_) > 0 else None
+    rows = []
+    bounds = list(starts["t_mono"]) + [t1]
+    for k, (a, b) in enumerate(zip(bounds[:-1], bounds[1:])):
+        b = min(b, t1)
+        if a >= t1:
+            break
+        w = sig[(sig["t_mono"] >= a) & (sig["t_mono"] < b)]
+        r = ret[(ret["t_mono"] >= a) & (ret["t_mono"] < b)]
+        row = {"run": os.path.basename(d), "policy": s.get("policy", "none"), "seed": s.get("seed"), "rep": s.get("rep"),
+               "setting": setting(s), "episode": k, "complete": bool(b - a >= 0.95 * (bounds[k + 1] - a)),
+               "s_below_reserve": round(float((w["avail_mib"] < floor + reserve).sum() * dt), 2),
+               "min_avail_mib": round(float(w["avail_mib"].min()), 0) if len(w) else np.nan,
+               "swap_written_mib": round(float(w["swapout_mib"].max() - w["swapout_mib"].min()), 0) if len(w) else np.nan,
+               "return_slow_touches": int(r["n_slow"].sum()) if "n_slow" in r else 0}
+        if ck is not None:
+            c = ck[(ck["t_mono"] >= a) & (ck["t_mono"] < b)]
+            row.update(extra_batches=int(c["extra_batches"].sum()) if "extra_batches" in c else 0,
+                       kv_released_mib=round(float(c["freed_mib"].sum()), 0),
+                       ssd_written_mib=round(float(c["written_mib"].sum()), 0))
+        if app is not None:
+            x = app[(app["t_mono"] >= a) & (app["t_mono"] < b)]
+            row.update(app_p99_max_us=round(float(x["p99_us"].max()), 1) if len(x) else np.nan,
+                       app_slow_touches=int(x["n_slow"].sum()))
+        rows.append(row)
+    return rows
 
 
 def figure(out, groups):
@@ -216,11 +276,39 @@ def main():
                "groups": [[str(x) for x in k] + [sorted(v)] for k, v in groups]},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
     figure(out, groups)
+    eps = pd.DataFrame([r for d in dirs for r in episodes(d)])
+    if len(eps):
+        eps.to_csv(os.path.join(out, "episodes.csv"), index=False)
+        # per-episode pairs: same seed, rep, setting and episode number, dynamic or ttx against watermark
+        ep_pairs = []
+        for (seed, rep, sett), runs in groups:
+            for pa in ("dynamic", "ttx"):
+                if pa in runs and "watermark" in runs:
+                    A = eps[eps["run"] == os.path.basename(runs[pa])].set_index("episode")
+                    B = eps[eps["run"] == os.path.basename(runs["watermark"])].set_index("episode")
+                    for k in sorted(set(A.index) & set(B.index)):
+                        if not (A.at[k, "complete"] and B.at[k, "complete"]):
+                            continue
+                        for m in ("s_below_reserve", "swap_written_mib", "return_slow_touches", "app_slow_touches",
+                                  "extra_batches", "kv_released_mib", "ssd_written_mib"):
+                            if m in A and m in B:
+                                ep_pairs.append({"seed": seed, "rep": rep, "setting": sett, "a": pa, "b": "watermark",
+                                                 "episode": k, "metric": m, "a_value": A.at[k, m], "b_value": B.at[k, m],
+                                                 "a_minus_b": A.at[k, m] - B.at[k, m]})
+        if ep_pairs:
+            ep = pd.DataFrame(ep_pairs)
+            ep.to_csv(os.path.join(out, "episode_pairs.csv"), index=False)
+            summ = ep.groupby(["setting", "a", "b", "metric"])["a_minus_b"].agg(
+                episodes="size", mean="mean", median="median", a_lower=lambda x: int((x < 0).sum()),
+                a_higher=lambda x: int((x > 0).sum())).reset_index()
+            summ.to_csv(os.path.join(out, "episode_summary.csv"), index=False)
     with pd.option_context("display.width", 250, "display.max_columns", 60):
         print(whole.drop(columns=["run"]).to_string(index=False))
         if paired:
             p = pd.DataFrame(paired)
             print(p[p["metric"].isin(SHOW)].drop(columns=["common_window_s"]).to_string(index=False))
+        if os.path.exists(os.path.join(out, "episode_summary.csv")):
+            print(pd.read_csv(os.path.join(out, "episode_summary.csv")).to_string(index=False))
     print(f"written: {out}")
 
 
