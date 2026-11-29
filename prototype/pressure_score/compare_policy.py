@@ -37,10 +37,11 @@ from . import dataset
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39", "dynamic": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
-        "slow_returns_after_app", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
+        "slow_returns_after_app", "s_below_reserve_after_app", "swap_written_after_app_mib", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
         "llm_turns", "ttft_median_s", "ttft_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
         "extra_batches_asked", "extra_released_mib", "checks_with_rate", "checks_with_shortfall", "reread_within_30s_mib",
-        "kv_released_mib", "ssd_written_mib", "release_s", "restore_stall_s", "recomputed_tokens"]
+        "kv_released_mib", "ssd_written_mib", "release_s", "release_s_turn", "restore_stall_s", "recomputed_tokens",
+        "max_pressure_level", "mz_events", "mz_first_event_s"]
 
 
 def run_frames(d):
@@ -108,6 +109,7 @@ def metrics(d, upto_s=None):
         "llm_turns": len(l), "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
         "ttft_p95_s": round(float(l["ttft_s"].quantile(0.95)), 2) if len(l) else np.nan,
         "llm_wait_s": round(float(l["wait_s"].sum()), 1) if "wait_s" in l else 0.0,
+        "max_pressure_level": int(w["level"].max()) if len(w) else 0,
         "kv_released_mib": round(float(get("freed_mib")), 0), "ssd_written_mib": round(float(get("written_mib")), 0),
         "release_s": round(float(get("release_s")), 2), "kv_read_back_mib": round(float(get("restore_read_mib")), 0),
         "restore_stall_s": round(float(get("stall_s")), 2), "recomputed_tokens": int(get("recomputed_tokens") or 0),
@@ -123,7 +125,16 @@ def metrics(d, upto_s=None):
                    cannot_keep_up_checks=int(ck["cannot_keep_up"].astype(str).eq("True").sum()),
                    kv_released_mib=round(float(ck["freed_mib"].sum()), 0),
                    ssd_written_mib=round(float(ck["written_mib"].sum()), 0),
-                   release_s=round(float(ck["release_s"].sum()), 2))
+                   release_s=round(float(ck["release_s"].sum()), 2),
+                   # synchronous release time is not inside ttft_s: at turn checks (watermark: before the turn,
+                   # mzcache: after it) it delays the LLM, at idle checks it does not
+                   release_s_turn=round(float(ck.loc[ck["kind"].isin(["turn", "turn_end"]), "release_s"].sum()), 2),
+                   release_s_idle=round(float(ck.loc[ck["kind"].isin(["idle", "hold"]), "release_s"].sum()), 2))
+        if "mz_event" in ck:
+            ev = ck[pd.to_numeric(ck["mz_event"], errors="coerce").fillna(0) > 0]
+            out.update(mz_events=len(ev), mz_levels=",".join(str(int(x)) for x in ev["pressure_level"]),
+                       mz_first_event_s=round(float(ev["t_mono"].iloc[0] - t0), 1) if len(ev) else np.nan,
+                       mz_last_event_s=round(float(ev["t_mono"].iloc[-1] - t0), 1) if len(ev) else np.nan)
     ap_ = os.path.join(d, "app.csv")
     if os.path.exists(ap_) and os.path.getsize(ap_) > 0:      # an app opened just before a stop wrote nothing
         app = pd.read_csv(ap_)
@@ -148,7 +159,10 @@ def metrics(d, upto_s=None):
                    checks_with_rate=int((ck["r_mibps"] > 0).sum()))
     if meta.get("t_app") is not None:
         ta = meta["t_app"]
-        out.update(slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
+        out.update(swap_written_after_app_mib=round(float(w.loc[w["t_mono"] >= ta, "swapout_mib"].max()
+                                                           - w.loc[w["t_mono"] >= ta, "swapout_mib"].min()), 0)
+                   if (w["t_mono"] >= ta).any() else 0.0,
+                   slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
                    s_below_reserve_after_app=round(float((w.loc[w["t_mono"] >= ta, "avail_mib"] < floor + reserve).sum() * dt), 1))
     return out
 
@@ -294,8 +308,9 @@ def main():
     paired = []
     for (seed, rep, sett), runs in groups:
         comps = [(p, "none") for p in sorted(runs) if p != "none" and "none" in runs]
-        if {"ttx", "watermark"} <= set(runs):
-            comps.append(("ttx", "watermark"))
+        # every other policy also against the watermark rule: ttx and dynamic (does the trend help?),
+        # mzcache (real.md 7.13: the mzCache-style baseline against our rule, same seed, common window)
+        comps += [(p, "watermark") for p in sorted(runs) if p not in ("none", "watermark") and "watermark" in runs]
         for pa, pb in comps:
             common = min(metrics(runs[p])["window_s"] for p in (pa, pb))
             ma, mb = metrics(runs[pa], upto_s=common), metrics(runs[pb], upto_s=common)

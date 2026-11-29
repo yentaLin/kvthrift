@@ -489,6 +489,12 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 2. 其他指標（另一個 app 與受害程式的延遲、恢復期的慢存取、SSD 寫入、首 token 延遲、mzcache 觸發的次數與時間點）只描述，不判定。
 3. 預期（依 1a：系統壓力等級提前預警 0/28）：mzcache 反應比較晚，低於水位的時間和 swap 比較多。
 
+**審查後補充（執行前）**：
+- **報表**：`compare_policy` 原本只建立「各策略 vs none」與「ttx vs watermark」，不會產生 mzcache vs watermark。改成**每個策略都和 watermark 比**（同 seed、共同時間），並新增 app 開啟後的 swap 寫出（`swap_written_after_app_mib`）。判定 1 用 `s_below_reserve_after_app` 與 `swap_written_after_app_mib`。
+- **critical 的 25% 可能不會發生**：run_real 每 0.25 秒檢查，看到 critical 就安全停止；mzcache 要等一輪結束或閒置檢查才會動作。正式輪 6 場 3 GiB 慢 ramp 都只出現等級 1 和 2（已重算確認），所以這一輪預期只有 warning 的 15% 釋放。安全停止照原設定；報表記錄 mzcache 每次觸發的等級與時間（`mz_events`、`mz_levels`、`mz_first_event_s`）與窗口內最高壓力等級（`max_pressure_level`）。
+- **檢查時機不同**：watermark 在每一輪開始前與閒置時檢查，mzcache 在每一輪結束後與閒置時檢查（引擎本身做 maintenance 的時間點）。所以這一輪比較的是**兩套 controller 的整體行為**（看到訊號的時機加上每次放多少），報告不把差異全部歸給 avail 或固定比例。
+- **釋放的時間成本**：`ttft_s` 是引擎內的首 token 計時，不包含同步釋放的時間。新增 `release_s_turn`（一輪前／後的檢查花在釋放的秒數，會延遲 LLM）與 `release_s_idle`（閒置時，不延遲）。整次執行另列停止原因與完成的輪數。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
