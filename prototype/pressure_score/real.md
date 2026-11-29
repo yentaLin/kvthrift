@@ -215,6 +215,39 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 
 **依 7.3 事先寫下的條件調整**：none 在出現傷害之前就碰到 swap 上限，所以 **swap 寫入上限改為 2 GiB**（`--max-swapout-mib 2048`）。同時**受害程式改用不可壓縮的資料**（`--victim-data random`），冷區被擠出時會進 swap，回來才會真的變慢。兩項都在第三次校準確認；正式輪所有策略都用同樣設定。
 
+**第三次校準**（`results/calib/20261129T142445Z_…_v64random_…`，swap 上限 2 GiB、受害程式不可壓縮）：
+
+- app 開啟前：低於 F + R 9.5 / 180 秒，第 140 秒起有少量 swap（到第 180 秒共 138 MiB）。
+- app 開啟後：0.2 秒內就低於 F + R（LLM 本來就貼近水位），app 長到約 770 MiB 時 swap 開始加速，第 233 秒 swap 寫出 2.17 GiB 而停止；低於 F + R 37.5 / 52 秒。
+- **出現傷害**：第 201 秒的回來 p99 1074 µs（最慢一次 31 ms，49 次 > 1 ms）；app 自己有 2 / 51 輪 p99 > 1 ms。
+- **恢復期的代價更明顯**：LLM 結束後，受害程式回來時有 1560 次 > 1 ms 的存取（窗口內只有 111 次），也就是被換出去的頁要讀回來。
+
+**校準結束**。傷害雖然只有一次回來超過 1 ms，但已符合「none 會受傷」的條件；正式輪不再調整負載。
+
+### 7.8 正式輪前的最後調整（執行前寫下）
+
+1. **平台的大小改為 512 MiB**。7.4 的規則（慢 ramp 大小減去 none 碰到水位所需的量再少 1 GiB）在這個負載下無法使用：none 在 app 開啟前就貼近水位，app 一開就低於 F + R。改用「none 開始加速 swap 時 app 的大小（約 770 MiB）以下」的 512 MiB（50 MiB/s，約 10 秒長完）。平台要回答的問題不變：ramp 停住時，ttx 比 watermark 多放多少。
+2. **新增兩個次要指標**（只描述，不改 7.5 的判定）：
+   - `return_slow_touches`：窗口內受害程式回來時 > 1 ms 的存取次數，比「p99 > 1 ms 的回來次數」更敏感；
+   - `recovery_return_slow_touches`、`recovery_returns_p99_over_1ms`：LLM 結束後的恢復期，受害程式還要付出多少（被換出的頁讀回）。
+3. 7.5 判定 1 的「受害程式回來時 p99 > 1 ms 的次數」照用；因為校準中只有一次，這項多半只能確認「不變差」。
+
+**正式輪**（每次重開機、接上電源、只開 Terminal；共 10 次）：
+
+| 順序 | seed 1 | seed 2 |
+|---|---|---|
+| 1 | 慢 ramp、none | 平台、ttx |
+| 2 | 慢 ramp、watermark | 平台、watermark |
+| 3 | 慢 ramp、ttx | 慢 ramp、ttx |
+| 4 | 平台、watermark | 慢 ramp、watermark |
+| 5 | 平台、ttx | 慢 ramp、none |
+
+共同參數：`--victim idle-return --victim-data random --cold-every-s 20 --think wildchat --window-s 600 --recovery-s 30 --app-start-s 180 --active 6 --max-swapout-mib 2048 --out-root pressure_score/results/policy_1b`
+- 慢 ramp：`--app ramp --app-mib 3072 --app-rate-mibps 50`
+- 平台：`--app ramp --app-mib 512 --app-rate-mibps 50`
+
+分析：`python -m pressure_score.compare_policy pressure_score/results/policy_1b`
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

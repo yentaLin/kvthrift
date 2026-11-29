@@ -37,7 +37,7 @@ from . import dataset
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
-        "slow_returns_after_app", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
+        "slow_returns_after_app", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
         "llm_turns", "ttft_median_s", "ttft_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
         "kv_released_mib", "ssd_written_mib", "release_s", "restore_stall_s", "recomputed_tokens"]
 
@@ -53,6 +53,7 @@ def run_frames(d):
     t0 = ph["pressure"]
     t1 = meta.get("abort_t_mono") or ph.get("recovery")
     meta["t_app"] = ph.get("app")
+    meta["t_recovery"], meta["t_end"] = ph.get("recovery"), ph.get("end")
     llm = pd.read_csv(os.path.join(d, "llm.csv"))
     rp = os.path.join(d, "returns.csv")
     ret = pd.read_csv(rp) if os.path.exists(rp) else pd.DataFrame(columns=["t_mono", "p99_us", "max_us", "duration_s"])
@@ -92,6 +93,7 @@ def metrics(d, upto_s=None):
         "returns": len(r), "return_p99_median_us": round(float(r["p99_us"].median()), 1) if len(r) else np.nan,
         "return_max_us": round(float(r["max_us"].max()), 1) if len(r) else np.nan,
         "slow_returns_p99_over_1ms": int((r["p99_us"] > 1000).sum()),
+        "return_slow_touches": int(r["n_slow"].sum()) if "n_slow" in r else 0,
         "harm_onsets": int(((onsets >= t0) & (onsets <= end)).sum()),
         "llm_turns": len(l), "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
         "ttft_p95_s": round(float(l["ttft_s"].quantile(0.95)), 2) if len(l) else np.nan,
@@ -113,13 +115,18 @@ def metrics(d, upto_s=None):
                    ssd_written_mib=round(float(ck["written_mib"].sum()), 0),
                    release_s=round(float(ck["release_s"].sum()), 2))
     ap_ = os.path.join(d, "app.csv")
-    if os.path.exists(ap_):
+    if os.path.exists(ap_) and os.path.getsize(ap_) > 0:      # an app opened just before a stop wrote nothing
         app = pd.read_csv(ap_)
         app = app[(app["t_mono"] >= t0) & (app["t_mono"] <= end)]
         out.update(app_rounds=len(app), app_p99_max_us=round(float(app["p99_us"].max()), 1) if len(app) else np.nan,
                    app_rounds_p99_over_1ms=int((app["p99_us"] > 1000).sum()),
                    app_slow_touches=int(app["n_slow"].sum()),
                    app_held_mib=int(app["held_mib"].max()) if len(app) else 0)
+    if upto_s is None and meta.get("t_recovery") is not None and meta.get("t_end") is not None:
+        # after the engine has exited: does the victim still pay for pages it lost during the window?
+        rr = ret[(ret["t_mono"] >= meta["t_recovery"]) & (ret["t_mono"] <= meta["t_end"])]
+        out.update(recovery_returns=len(rr), recovery_returns_p99_over_1ms=int((rr["p99_us"] > 1000).sum()),
+                   recovery_return_slow_touches=int(rr["n_slow"].sum()) if "n_slow" in rr else 0)
     if meta.get("t_app") is not None:
         ta = meta["t_app"]
         out.update(slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
@@ -146,7 +153,7 @@ def figure(out, groups):
             r = ret[(ret["t_mono"] >= t0) & (ret["t_mono"] <= t1)]
             a1.semilogy(r["t_mono"] - t0, r["p99_us"] / 1000, "o-", color=c, ms=3, lw=0.8, label=f"policy {pol}")
             ap_ = os.path.join(d, "app.csv")
-            if os.path.exists(ap_):
+            if os.path.exists(ap_) and os.path.getsize(ap_) > 0:      # an app opened just before a stop wrote nothing
                 app = pd.read_csv(ap_)
                 app = app[app["t_mono"] <= t1]
                 a2.semilogy(app["t_mono"] - t0, app["p99_us"] / 1000, "-", color=c, lw=0.8, label=f"policy {pol}")
