@@ -1,5 +1,7 @@
-"""Mechanism test: does the dynamic reserve keep avail above the line better than the watermark rule,
-in ONE short run?  (real.md 7.11; a direction check before any formal round)
+"""Mechanism test: compare two release rules in ONE short run (real.md 7.11-7.12; a direction check
+before any formal round).  --compare picks the pair:
+    tiers               dynamic  vs  dynamic + levels 2-3 with weight unloading (default; 7.12)
+    watermark-dynamic   watermark  vs  dynamic (7.11)
 
     python -m pressure_score.mech_test                     8B, about 6 minutes: you launch it
 
@@ -9,15 +11,16 @@ No WildChat replay and no think time: those add noise but are not what the quest
        hold --hold-s, close, stay closed --off-s
     3. the engine stays idle and the batch controller checks every --check-s (llm_load.BatchController,
        the same code as the real runs).  The rule switches per episode in ABBA order:
-       watermark, dynamic, dynamic, watermark (repeated for more episodes)
+       A, B, B, A (repeated for more episodes)
     4. while the app is closed (--restore-delay-s after it freed its memory), every conversation is
-       used once (1 token), which brings released KV back from the SSD: each episode starts with the
-       same KV in memory
+       used once (1 token), which brings released KV back from the SSD and unloaded weight layers
+       back from the checkpoint: each episode starts with the same KV and weights in memory.  If
+       weights are out, the restore first waits (up to --resume-wait-s) for room to load them.
 
 Per episode (episodes.csv): seconds below F + R while the app is open and in the 3 s after it
 closes (the restore, which comes later, is not part of the episode), lowest avail, swap written, checks with a measured rate, KV released and the part the trend
-added (extra_released_mib), SSD written, restore time.  summary.csv: dynamic minus watermark per
-ABBA block.  Safety: stops when more than --max-swapout-mib was swapped out since the start, at
+added (extra_released_mib), SSD written, highest level, weights unloaded.  summary.csv: B minus
+A per ABBA block.  Safety: stops when more than --max-swapout-mib was swapped out since the start, at
 critical pressure, or when the sampler is silent for 2 s.  --max-write-gb caps SSD writes; the KV
 store is in the run folder and deleted at the end.
 
@@ -38,7 +41,14 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROTOTYPE = os.path.dirname(HERE)
 MiB = 2**20
-ABBA = ("watermark", "dynamic", "dynamic", "watermark")
+ARMS = {"watermark": ("watermark", False, False), "dynamic": ("dynamic", False, False),
+        "tiers": ("dynamic", True, True)}           # name -> (rule mode, levels 2-3, weight unloading)
+PAIRS = {"tiers": ("dynamic", "tiers"), "watermark-dynamic": ("watermark", "dynamic")}
+
+
+def abba(pair: tuple) -> tuple:
+    a, b = pair
+    return (a, b, b, a)
 
 
 def episode_of(path: str) -> tuple:
@@ -56,6 +66,7 @@ def episode_of(path: str) -> tuple:
 
 
 def analyse(run: str, s: dict) -> tuple:
+    order = abba(PAIRS[s.get("compare", "watermark-dynamic")])
     import numpy as np
     import pandas as pd
     sig = pd.read_csv(os.path.join(run, "signals.csv"))
@@ -79,7 +90,7 @@ def analyse(run: str, s: dict) -> tuple:
         complete = full is not None and free is not None and t_stop is not None and t_stop >= b
         w = sig[(sig["t_mono"] >= a) & (sig["t_mono"] < b)]
         c = ck[(ck["t_mono"] >= a) & (ck["t_mono"] < b)]
-        rows.append({"episode": int(k), "mode": ABBA[int(k) % 4], "complete": bool(complete),
+        rows.append({"episode": int(k), "arm": order[int(k) % 4], "complete": bool(complete),
                      "s_below_line": round(float((w["A"] < line).sum() * dt), 2),
                      "min_avail_mib": round(float(w["A"].min()), 0) if len(w) else np.nan,
                      "swap_written_mib": round(float(w["so"].max() - w["so"].min()), 0) if len(w) else np.nan,
@@ -88,6 +99,11 @@ def analyse(run: str, s: dict) -> tuple:
                      "extra_asked_batches": int(c["extra_batches"].sum()),
                      "extra_released_mib": round(float(c["extra_released_mib"].sum()), 0),
                      "ssd_written_mib": round(float(c["written_mib"].sum()), 0),
+                     "max_level": int(c["level"].max()) if "level" in c and len(c) else 0,
+                     "checks_level3": int((c["level"] == 3).sum()) if "level" in c else 0,
+                     "weights_unloaded_mib": round(float(c["weights_unloaded_mib"].sum()), 0) if "weights_unloaded_mib" in c else 0.0,
+                     # weights may have been unloaded just before the episode (the rule switches after the restore)
+                     "weights_out_max_mib": round(float(c["weights_out_mib"].max()), 0) if "weights_out_mib" in c and len(c) else 0.0,
                      "first_release_after_s": round(float(c.loc[c["freed_mib"] > 0, "t_mono"].min() - a), 2)
                      if (c["freed_mib"] > 0).any() else np.nan,
                      "first_below_after_s": round(float(w.loc[w["A"] < line, "t_mono"].min() - a), 2)
@@ -99,11 +115,12 @@ def analyse(run: str, s: dict) -> tuple:
         x = ep[(ep["episode"] >= 4 * blk) & (ep["episode"] < 4 * blk + 4) & ep["complete"]]
         if len(x) < 4:
             continue
-        dyn, wm = x[x["mode"] == "dynamic"], x[x["mode"] == "watermark"]
+        A, B = order[0], order[1]
+        xa, xb = x[x["arm"] == A], x[x["arm"] == B]
         for m in ("s_below_line", "min_avail_mib", "swap_written_mib", "kv_released_mib", "extra_released_mib",
-                  "ssd_written_mib"):
-            summ.append({"block": blk, "metric": m, "dynamic_mean": dyn[m].mean(), "watermark_mean": wm[m].mean(),
-                         "dynamic_minus_watermark": dyn[m].mean() - wm[m].mean()})
+                  "ssd_written_mib", "weights_unloaded_mib", "weights_out_max_mib"):
+            summ.append({"block": blk, "metric": m, "A": A, "B": B, "A_mean": xa[m].mean(), "B_mean": xb[m].mean(),
+                         "B_minus_A": xb[m].mean() - xa[m].mean()})
     sm = pd.DataFrame(summ)
     sm.to_csv(os.path.join(run, "summary.csv"), index=False)
     return ep, sm
@@ -112,6 +129,8 @@ def analyse(run: str, s: dict) -> tuple:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="mlx-community/Llama-3.1-8B-Instruct-4bit")
+    ap.add_argument("--compare", choices=sorted(PAIRS), default="tiers")
+    ap.add_argument("--resume-wait-s", type=float, default=20.0)
     ap.add_argument("--contexts", type=int, default=6)
     ap.add_argument("--kv-mib", type=float, default=1536.0, help="KV to build before the app opens")
     ap.add_argument("--app-mib", type=int, default=2560,
@@ -146,7 +165,9 @@ def main():
     run = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"_1b_mech_{tag}")
     os.makedirs(run)
     store = os.path.join(run, "kv_store")
-    meta = {"experiment": "1b_mech", "settings": vars(a), "abba": ABBA, "commit": git("rev-parse", "HEAD"),
+    order = abba(PAIRS[a.compare])
+    weights = any(ARMS[x][2] for x in order)
+    meta = {"experiment": "1b_mech", "settings": vars(a), "abba": order, "commit": git("rev-parse", "HEAD"),
             "dirty": bool(git("status", "--porcelain")), "start_state": machine_state(),
             "machine": {"total_mib": osmem.total_memory() / MiB, "page_size": osmem.PAGE}}
     meta["valid"] = meta["start_state"]["swap_used_mib"] <= 1024
@@ -164,7 +185,8 @@ def main():
         from mzmac.engine import MzEngine
         from mzmac.profile import load_profile
         prof = load_profile(os.path.join(PROTOTYPE, "results", f"device_profile_{a.model.split('/')[-1]}.json"))
-        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None)
+        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
+                       manage_weights=weights)        # weight layers can be unloaded (and come back on use)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
         rng = random.Random(a.seed)
         per_ctx = int(a.kv_mib * MiB / eng.kv.token_bytes / a.contexts)
@@ -186,6 +208,17 @@ def main():
         t_end = t_app + a.episodes * (grow + a.hold_s + a.off_s) + 5.0
         restored_for = -1
         reason = None
+
+        def set_rule(k, restored_for):
+            # once episode k's conversations are back, the controller already runs the NEXT episode's rule:
+            # otherwise a rule that unloads weights could unload them again after the restore and hand the
+            # next episode (another rule) a model without its weights
+            nxt = k + 1 if k >= 0 and restored_for >= k else max(k, 0)
+            mode, tiers, allow_w = ARMS[order[nxt % 4]]
+            ctrl.policy_name = mode
+            ctrl.kw.update(tiers=tiers, allow_weights=allow_w)
+            if ctrl.rule is not None:
+                ctrl.rule.mode, ctrl.rule.tiers, ctrl.rule.allow_weights = mode, tiers, allow_w
         while time.monotonic() < t_end:
             if app is None and time.monotonic() >= t_app:
                 app = subprocess.Popen([sys.executable, "-m", "pressure_score.app_load", "--shape", "ramp",
@@ -195,23 +228,26 @@ def main():
                                        cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
                 wait_ready(app, "app")
             k, is_open, t_ev = episode_of(events)
-            mode = ABBA[max(k, 0) % 4]
-            if ctrl.rule is not None:
-                ctrl.rule.mode = mode
-            ctrl.policy_name = mode
+            set_rule(k, restored_for)
             if k >= 0 and not is_open and restored_for < k and time.monotonic() - t_ev >= a.restore_delay_s:
                 # the app is closed: every conversation comes back once, so the next episode starts with
                 # the same KV in memory (released KV is read back from the SSD)
+                held = ctrl.hold_for_weights(a.resume_wait_s, a.check_s, {"now": False})
+                w_out = ctrl.weights_mib()[1]
                 t0 = time.monotonic()
                 read = stall = 0.0
+                layers = 0
                 for cid, c in list(eng.kv.contexts.items()):
                     r = eng.generate_from_prompt(cid, list(c.tokens) + [rng.randrange(1000, 30000)], max_tokens=1)
                     read += r.swapin.read_bytes / MiB
                     stall += r.swapin.stall_s
+                    layers += r.swapin.reloaded_layers
                 eng.core.clear_cache()
-                restores.append({"after_episode": k, "t_mono": t0, "restore_s": time.monotonic() - t0,
-                                 "read_mib": read, "stall_s": stall, "kv_mib": eng.kv.resident_bytes() / MiB})
+                restores.append({"after_episode": k, "t_mono": t0, "held_s": held, "weights_out_mib": w_out,
+                                 "restore_s": time.monotonic() - t0, "read_mib": read, "stall_s": stall,
+                                 "reloaded_layers": layers, "kv_mib": eng.kv.resident_bytes() / MiB})
                 restored_for = k
+            set_rule(k, restored_for)                    # again: the restore above may have just finished episode k
             ctrl.check("idle", None, 0, a.check_s)
             tail.poll()
             if osmem.pressure_level() >= 4:
@@ -233,7 +269,8 @@ def main():
             meta["kv_store_bytes"] = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(store) for f in fs)
             shutil.rmtree(store, ignore_errors=True)
         with open(os.path.join(run, "restores.csv"), "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["after_episode", "t_mono", "restore_s", "read_mib", "stall_s", "kv_mib"])
+            w = csv.DictWriter(f, fieldnames=["after_episode", "t_mono", "held_s", "weights_out_mib", "restore_s",
+                                              "read_mib", "stall_s", "reloaded_layers", "kv_mib"])
             w.writeheader()
             w.writerows(restores)
         meta["end_state"] = machine_state()

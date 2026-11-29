@@ -121,6 +121,41 @@ class BatchRuleTest(unittest.TestCase):
         self.assertEqual(out["base_release_mib"], 2 * 192.0)
         self.assertEqual(out["release_mib"] - out["base_release_mib"], 192.0)
 
+    def test_levels(self):
+        # M = 3174.4 - 3174.4 - need of the turn; r from two readings 2 s apart
+        def run(avail_now, releasable, protected=0.0, weights=4500.0, allow=True, drop=0.0):
+            r = rule("dynamic", tiers=True, allow_weights=allow)
+            r.check(0.0, avail_now + drop, 500.0, 0.0, 1.0)
+            return r.check(2.0, avail_now, 500.0, 0.0, 1.0, releasable, protected, weights)
+        self.assertEqual(run(4000.0, 1000.0)["level"], 0)                     # room, no trend
+        out = run(3074.4, 1000.0)                                              # need 100 <= Q
+        self.assertEqual((out["level"], out["release_mib"]), (1, 192.0))
+        out = run(2674.4, 1000.0)                                              # need 500: Q < need <= KV
+        self.assertEqual(out["level"], 2)
+        self.assertTrue(out["whole_conversations"])
+        self.assertAlmostEqual(out["release_mib"], 576.0)                     # the batch rule asked for more
+        out = run(2174.4, 600.0, protected=100.0)                              # need 1000 > KV 600
+        self.assertEqual(out["level"], 3)
+        self.assertTrue(out["include_protected"])
+        self.assertAlmostEqual(out["release_mib"], 1152.0)                    # >= releasable + protected
+        self.assertAlmostEqual(out["weights_mib"], 1000.0 - 600.0 - 100.0)
+        self.assertEqual(run(2174.4, 600.0, allow=False)["weights_mib"], 0.0)
+        out = run(2174.4, 0.0, weights=100.0)                                  # never more than is loaded
+        self.assertEqual(out["weights_mib"], 100.0)
+
+    def test_trend_counts_in_need(self):
+        r = rule("dynamic", tiers=True)
+        r.check(0.0, 3974.4, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 3574.4, 500.0, 0.0, 1.0, 5000.0)                  # M = 400, r = 200, H = 2.07
+        self.assertAlmostEqual(out["need_full_mib"], 200 * (1 + 192 / 180) - 400, places=3)
+        self.assertEqual(out["level"], 1)
+
+    def test_resume_needs_room_for_the_weights(self):
+        r = rule("dynamic", tiers=True, allow_weights=True)
+        line = 0.10 * TOTAL + 1024.0
+        self.assertFalse(r.resume_ok(line + 1000.0, 1500.0))
+        self.assertTrue(r.resume_ok(line + 1500.0 + 512.0 + 0.1, 1500.0))
+
 
 if __name__ == "__main__":
     unittest.main()

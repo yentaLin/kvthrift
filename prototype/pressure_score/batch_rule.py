@@ -29,6 +29,23 @@ is below r_floor.  An interval that starts with one of our releases is skipped (
 drops at once, avail may rise later; 7.10), but the history is kept: in the formal 1b runs
 clearing it after every release left 1-7 usable checks per run (7.9).
 
+Levels (tiers=True, on top of any mode; real.md 7.12).  need = max(0, -M + r * H), the room
+missing now plus what the other program is expected to take before the next chance to act
+(uncapped), against releasable = idle, unprotected resident KV:
+
+    level 0  nothing to do (the mode's own rule may still hold)
+    level 1  need <= Q                    the mode's own rule, batch by batch
+    level 2  Q < need <= releasable       release `need`, rounded to whole conversations by the
+                                          controller (a conversation is finished when what would be
+                                          left of it is at most one batch)
+    level 3  need > releasable            release every KV not in use, protected or not; with
+                                          allow_weights, unload weight layers for what is still
+                                          missing (weights_mib), at most what is loaded
+
+Unloading weights writes nothing (they are reloaded from the checkpoint, ~3.1 GB/s), unlike KV.
+After level 3 the controller holds new turns until avail is back above the line by the unloaded
+weights + T (resume_ok), so a returning conversation does not set off the same squeeze again.
+
 Shortfall.  Every check also logs what the KV can still cover: the projected need max(0, r * H - M)
 (uncapped) against the KV that can be released before the next safe point,
 min(releasable, u * H), where releasable is our resident KV outside the running and protected
@@ -55,6 +72,8 @@ class BatchRule:
     min_gap_s: float = 1.0
     slopes: int = 3
     max_age_s: float = 10.0         # a slope older than this no longer describes what the other program does
+    tiers: bool = False             # levels 2 and 3 (see the module docstring)
+    allow_weights: bool = False     # level 3 may unload weight layers
     history: list = field(default_factory=list)     # [t, avail_mib, own_mib, released_after]
 
     def __post_init__(self):
@@ -83,7 +102,7 @@ class BatchRule:
         return (r if r >= self.r_floor_mibps else 0.0), len(s)
 
     def check(self, t: float, avail: float, own: float, new_kv_mib: float, dt_next_s: float,
-              releasable_mib: float = math.inf) -> dict:
+              releasable_mib: float = math.inf, protected_mib: float = 0.0, weights_loaded_mib: float = 0.0) -> dict:
         floor = self.floor_frac * self.total_mib
         need = new_kv_mib + self.transient_mib
         M = avail - floor - self.reserve_mib - need
@@ -97,7 +116,9 @@ class BatchRule:
         out = {"avail_mib": avail, "own_mib": own, "need_mib": need, "M_mib": M, "r_mibps": r, "r_slopes": n,
                "ttx_s": ttx, "L_s": H, "extra_mib": 0.0, "extra_batches": 0, "base_release_mib": 0.0, "projected_need_mib": projected,
                "releasable_mib": releasable_mib, "shortfall_mib": max(0.0, projected - coverable),
-               "cannot_keep_up": r > self.reclaim_mibps, "reason": "hold", "release_mib": 0.0}
+               "cannot_keep_up": r > self.reclaim_mibps, "reason": "hold", "release_mib": 0.0,
+               "level": 0, "need_full_mib": max(0.0, -M + r * H), "whole_conversations": False,
+               "include_protected": False, "weights_mib": 0.0}
         if self.mode == "dynamic":
             extra = min(self.batch_mib, r * H)
             base = math.ceil(max(0.0, -M) / self.batch_mib)
@@ -111,7 +132,29 @@ class BatchRule:
             out["base_release_mib"] = out["release_mib"]
         elif self.mode == "ttx" and ttx <= H:
             out.update(reason="early", release_mib=self.batch_mib)
+        if self.tiers:
+            self._levels(out, releasable_mib, protected_mib, weights_loaded_mib)
         return out
+
+    def _levels(self, out: dict, releasable: float, protected: float, weights_loaded: float):
+        need = out["need_full_mib"]
+        if need <= 0:
+            return
+        if need <= self.batch_mib:
+            out["level"] = 1
+            return                                              # the mode's own rule stands
+        if need <= releasable:
+            out.update(level=2, reason="level2", whole_conversations=True,
+                       release_mib=max(out["release_mib"], need))
+            return
+        out.update(level=3, reason="level3", include_protected=True,
+                   release_mib=max(out["release_mib"], releasable + protected))
+        if self.allow_weights:
+            out["weights_mib"] = min(weights_loaded, need - releasable - protected)
+
+    def resume_ok(self, avail: float, weights_out_mib: float) -> bool:
+        """After weights were unloaded: is there room to bring them back, plus T, above the line?"""
+        return avail - self.floor_frac * self.total_mib - self.reserve_mib >= weights_out_mib + self.transient_mib
 
     def released(self):
         """Our release happened right after the newest reading: skip the interval it starts."""

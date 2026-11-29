@@ -30,6 +30,7 @@ was killed.  MLX runs only in this process's main thread.
 
 import argparse
 import csv
+import math
 import os
 import random
 import shutil
@@ -115,7 +116,8 @@ class BatchController:
     FIELDS = ["t_mono", "kind", "mode", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
               "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
-              "released_ctxs"]
+              "released_ctxs", "level", "need_full_mib", "weights_loaded_mib", "weights_unloaded_mib",
+              "weights_out_mib", "unload_s"]
 
     def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0, **kw):
         from mzmac.thrift.policy import ThriftPolicy
@@ -146,16 +148,26 @@ class BatchController:
             self.rule = BatchRule(self.policy_name, int(row["total_pages"]) * page / 2**20, **self.kw)
         avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
         kv = self.eng.kv
-        own = kv.resident_bytes() / 2**20
+        w_loaded, w_out = self.weights_mib()
+        own = kv.resident_bytes() / 2**20 + w_loaded      # our own memory: KV and the weight layers we manage
         now = time.monotonic()
         ctx = kv.contexts.get(ctx_id) if ctx_id else None
+        running = {id(c) for c in ctx.columns} if ctx is not None else set()
         protected = self.policy.protected_columns(self.eng, time.time(), allow=False)   # engine clock: time.time
-        exclude = set(protected) | ({id(c) for c in ctx.columns} if ctx is not None else set())
+        exclude = set(protected) | running
         releasable = sum(kv.col_resident_bytes(c) for c in kv.columns.values() if id(c) not in exclude) / 2**20
-        out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable)
-        out.update(t_mono=now, kind=kind, mode=self.rule.mode, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0,
-                   extra_released_mib=0.0,
-                   protected_mib=sum(kv.col_resident_bytes(c) for c in protected.values()) / 2**20)
+        protected_mib = sum(kv.col_resident_bytes(c) for c in protected.values() if id(c) not in running) / 2**20
+        out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable,
+                              protected_mib, w_loaded)
+        out.update(t_mono=now, kind=kind, mode=self.rule.mode + ("+tiers" if self.rule.tiers else ""), ctx=ctx_id,
+                   freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0, extra_released_mib=0.0,
+                   protected_mib=protected_mib, weights_loaded_mib=w_loaded, weights_unloaded_mib=0.0,
+                   weights_out_mib=w_out, unload_s=0.0)
+        if out.get("include_protected"):          # level 3: only the running conversation is kept
+            exclude = running
+        if out.get("whole_conversations"):        # level 2: round up to whole conversations
+            out["release_mib"] = self.round_to_conversations(out["release_mib"], exclude)
+        changed = False
         if out["release_mib"] > 0:
             before = {cid: kv.resident_bytes(c) for cid, c in kv.contexts.items()}
             t0 = time.perf_counter()
@@ -168,11 +180,62 @@ class BatchController:
             for cid in hit:
                 self.last_release[cid] = now
             out["released_ctxs"] = len(hit)
-            if st.freed_bytes > 0:                # nothing freed: our KV did not change, the interval stays usable
-                self.rule.released()
+            changed = st.freed_bytes > 0          # nothing freed: our memory did not change, the interval stays usable
+        if out.get("weights_mib", 0) > 0 and self.eng.weights is not None and self.eng.weights.supported:
+            wm = self.eng.weights
+            layer_mib = max(wm.layer_bytes) / 2**20
+            t0 = time.perf_counter()
+            freed = wm.unload_layers(math.ceil(out["weights_mib"] / layer_mib))   # rear layers first, writes nothing
+            self.eng.core.clear_cache()
+            out.update(weights_unloaded_mib=freed / 2**20, unload_s=time.perf_counter() - t0,
+                       weights_out_mib=self.weights_mib()[1])
+            changed = changed or freed > 0
+        if changed:
+            self.rule.released()
         self.w.writerow({k: out.get(k) for k in self.FIELDS})
         self.log.flush()
         return out
+
+    def weights_mib(self) -> tuple:
+        """(loaded, unloaded) MiB of the weight layers the engine manages (0, 0 without a WeightManager)."""
+        wm = self.eng.weights
+        if wm is None or not wm.supported:
+            return 0.0, 0.0
+        out = sum(b for b, u in zip(wm.layer_bytes, wm.unloaded) if u) / 2**20
+        return sum(wm.layer_bytes) / 2**20 - out, out
+
+    def round_to_conversations(self, need_mib: float, exclude: set) -> float:
+        """Level 2: take whole idle conversations, oldest first, until need is covered; the last
+        one is taken whole only when what would be left of it is at most one batch."""
+        kv, got = self.eng.kv, 0.0
+        for c in sorted(kv.contexts.values(), key=lambda c: c.last_used):
+            if c.running or any(id(col) in exclude for col in c.columns):
+                continue
+            res = sum(kv.col_resident_bytes(col) for col in c.columns if len(col.refs) == 1) / 2**20
+            if res <= 0:
+                continue
+            if got + res <= need_mib or res - (need_mib - got) <= self.rule.batch_mib:
+                got += res
+            else:
+                got = need_mib
+            if got >= need_mib:
+                break
+        return max(got, need_mib)
+
+    def hold_for_weights(self, max_s: float, check_s: float, stop: dict) -> float:
+        """After weights were unloaded, wait (checking) until there is room to bring them back."""
+        t0 = time.monotonic()
+        while not stop["now"] and self.rule is not None and time.monotonic() - t0 < max_s:
+            row = self.tail.poll()
+            _, w_out = self.weights_mib()
+            if row is None or w_out <= 0:
+                break
+            page = int(row["page_size"])
+            if self.rule.resume_ok((int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20, w_out):
+                break
+            time.sleep(check_s)
+            self.check("hold", None, 0, check_s)
+        return time.monotonic() - t0
 
     def before(self, ctx_id: str, toks: list) -> dict:
         ctx = self.eng.kv.contexts.get(ctx_id)
@@ -267,6 +330,9 @@ def main():
                     help="deficit: DeficitRule (real.md 6); watermark / ttx / dynamic: BatchController (batch_rule.py)")
     ap.add_argument("--protect-s", type=float, default=0.0, help="batch policies: do not release conversations used this recently")
     ap.add_argument("--r-slopes", type=int, default=3, help="batch policies: median of this many safe-point slopes")
+    ap.add_argument("--tiers", action="store_true", help="batch policies: levels 2 and 3 (batch_rule.py)")
+    ap.add_argument("--allow-weights", action="store_true", help="level 3 may unload weight layers (needs --tiers)")
+    ap.add_argument("--resume-wait-s", type=float, default=30.0, help="after unloading weights, wait at most this long for room")
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
@@ -297,7 +363,8 @@ def main():
     os.makedirs(store, exist_ok=True)
     try:
         prof = load_profile(os.path.join(HERE, "..", "results", f"device_profile_{a.model.split('/')[-1]}.json"))
-        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None)
+        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
+                       manage_weights=a.allow_weights)    # weight layers can be unloaded (and reloaded per turn)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
         convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
         queue = [(h, turn_prompts(eng.tokenizer, msgs, a.max_conv_tokens)) for h, msgs in convs]
@@ -309,7 +376,8 @@ def main():
             rule = BatchController(eng, a.signals, a.policy, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
                                    floor_frac=a.floor_frac, reserve_mib=a.reserve_mib, transient_mib=a.transient_mib,
                                    batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
-                                   protect_s=a.protect_s, slopes=a.r_slopes)
+                                   protect_s=a.protect_s, slopes=a.r_slopes, tiers=a.tiers,
+                                   allow_weights=a.allow_weights)
         elif a.signals:
             rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac)
         else:
@@ -337,6 +405,8 @@ def main():
                             time.sleep(min(0.1, c["ready"] - time.monotonic()))
                     if stop["now"]:
                         break
+                if isinstance(rule, BatchController) and a.allow_weights:
+                    rule.hold_for_weights(a.resume_wait_s, a.check_s, stop)   # room for the weights first
                 wait_s = time.monotonic() - t_wait
                 toks = c["prompts"][c["turn"]]
                 t_start = time.monotonic()

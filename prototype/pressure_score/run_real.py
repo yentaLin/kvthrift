@@ -73,6 +73,9 @@ def main():
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic"], default="none")
     ap.add_argument("--protect-s", type=float, default=0.0)
     ap.add_argument("--r-slopes", type=int, default=3)
+    ap.add_argument("--tiers", action="store_true")
+    ap.add_argument("--allow-weights", action="store_true")
+    ap.add_argument("--resume-wait-s", type=float, default=30.0)
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=600.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
@@ -153,7 +156,9 @@ def main():
                                    "--think-scale", str(a.think_scale), "--think-min-s", str(a.think_min_s),
                                    "--think-max-s", str(a.think_max_s),
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
-                                   "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes)],
+                                   "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes),
+                                   "--resume-wait-s", str(a.resume_wait_s)]
+                                  + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else []),
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
