@@ -94,6 +94,93 @@ Plumbing（1B、施壓 30 秒、R 故意設成 20000 MiB 強迫每輪都釋放�
 - 規則只在每一輪開始時檢查，一輪之內的暫存緩衝區仍會讓 avail 短暫跌到 F + R 以下（seed 1 最低 1923 MiB）。
 - 只有兩組配對。
 
+## 7. 第三輪（1b）：提早一批 vs 碰到水位才放（2026-11-29 定，執行前寫下）
+
+第二輪證明了缺口規則能守住空間，但受害程式在兩種情況下都沒有受傷，而且只有 LLM 自己在吃記憶體。這一輪加入「另一個 app」，回答 1b 的問題：**知道還剩幾秒（TTX），能不能讓我們在對的時間釋放同一批 KV？**
+
+### 7.1 離線檢查帶來的修正（`results/20261129T034949Z_1a_ttx_check`）
+
+- 一輪請求進行中，avail 會隨 GPU 的 wired memory 上下擺動 1–1.5 GB；用任意 3 秒視窗算趨勢，預測 1 秒後的 avail 比「假設不變」還差（誤差中位數 441 vs 140 MiB）。扣掉引擎 footprint 也消不掉。
+- 只在安全點讀 avail 就穩定：相鄰安全點的變化標準差約 150 MiB；用已知的自己 KV 成長預測下一個安全點，比假設不變好（76 vs 94 MiB）。
+- 既有的 7 次執行沒有其他程式，外部下降速度中位數 4 MiB/s、p90 43 MiB/s，所以 TTX 的效果只能用另一個 app 測。
+- 一輪之內 avail 會比開始時再往下掉：prompt > 3000 token 時中位數 641 MiB、p90 891 MiB，大於 T = 512 MiB。這一輪 T 不改，列為已知限制。
+
+### 7.2 Controller（`batch_rule.py`，`llm_load.BatchController`）
+
+只在安全點檢查：每一輪開始前，以及思考時間裡每 `--check-s` 秒（預設 1 秒）。
+
+    M   = avail − F − R − (這一輪新 KV + T)
+    r   = 兩個安全點之間 avail 的下降，扣掉自己 KV 的成長，除以間隔；< 50 MiB/s 視為 0
+    TTX = M ÷ r
+    L   = 到下一個安全點的時間 + Q ÷ u
+    M ≤ 0              → 放 ceil(−M ÷ Q) 批（watermark 與 ttx 都有）
+    ttx 且 TTX ≤ L     → 現在放一批 Q，下個安全點重測
+
+Q = 192 MiB、u = 180 MiB/s（第二輪實測；`release_timing` 跑完後依實測修正，執行前寫進這裡）。兩種策略用同一個 Q、同一個 LRU 順序、同一條 SSD 路徑（admission always）。r > u 時記錄 `cannot_keep_up`，升級動作這一輪不做。每次檢查寫一列到 `checks.csv`。
+
+### 7.3 設定
+
+| | 設定 |
+|---|---|
+| 策略 | `none`、`watermark`、`ttx` |
+| 工作負載 | WildChat，每段對話每輪後思考：WildChat 回覆間隔 × 0.1，限制在 2–60 秒（中位數約 10 秒）；`--active` 由校準決定 |
+| 另一個 app | 施壓第 180 秒開啟，佔用不可壓縮記憶體並維持到結束（`app_load.py`，記錄自己的存取延遲） |
+| 受害程式 | idle-return：64 MiB 一直存取，1 GiB 每 20 秒回來一次 |
+| 時間 | 基準 20 s → 施壓 600 s → 恢復 30 s；每次重開機 |
+| 安全機制 | 與前兩輪相同；swap 寫入上限維持 1 GiB，除非校準顯示 none 在傷害出現前就碰到上限 |
+
+另一個 app 的四種型態：
+
+| 型態 | 參數（大小由校準決定） | 要看什麼 |
+|---|---|---|
+| 慢 ramp | 50 MiB/s，長到會碰到水位 | 提早開始能不能減少低於水位的時間 |
+| 平台 | 同樣 50 MiB/s，在碰到水位之前停住 | 提早開始多放了多少（誤報的代價） |
+| 快 ramp | 400 MiB/s（> u） | ttx 是否記錄到 `cannot_keep_up` |
+| step | 一次開啟 | TTX 預測不了，兩種策略應該差不多 |
+
+### 7.4 執行順序
+
+1. **釋放時間**（約 90 s）：`python -m pressure_score.release_timing`。用實測的釋放速度和「RAM 多久回來」更新 u，並確認 192 MiB 一批能在 1 秒的檢查間隔內完成。
+2. **校準**（none、慢 ramp，2–3 次）：調整 `--active` 和 `--app-mib`，直到 none 在 app 開啟後會碰到水位，受害程式回來時出現 p99 > 1 ms，但不會在 app 開啟前就碰到 swap 上限。平台的大小定為「慢 ramp 大小減去讓 none 碰到水位所需的量再少 1 GiB」。校準執行不列入結果。
+3. **正式**（每次重開機，兩個 seed 順序相反以抵消開機差異）：
+
+| | 主要（10 次） | 補充（4 次，只用 seed 1） |
+|---|---|---|
+| 慢 ramp | none、watermark、ttx × seed 1、2 | |
+| 平台 | watermark、ttx × seed 1、2 | |
+| 快 ramp | | watermark、ttx |
+| step | | watermark、ttx |
+
+seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
+
+### 7.5 事先寫下的判定
+
+以 `compare_policy` 的共同時間比較：
+
+1. **提早有用**（慢 ramp）：兩個 seed 中，ttx 在 app 開啟後低於 F + R 的秒數都比 watermark 少至少一半，且受害程式回來時 p99 > 1 ms 的次數不比 watermark 多。
+2. **提早的代價可接受**（平台）：兩個 seed 中，ttx 比 watermark 多釋放的量不超過 2 批（384 MiB），首 token 延遲中位數增加不超過 10%。
+3. **兩種規則都比不釋放好**（慢 ramp）：watermark 與 ttx 的 swap 寫出、受害程式慢回來的次數都比 none 少。
+4. **LLM 代價**：所有執行的首 token 延遲中位數比 none 增加不超過 20%，每次 SSD 寫入不超過 5 GB。
+5. 補充的快 ramp 與 step 只描述，不判定：預期快 ramp 中 ttx 有 `cannot_keep_up` 紀錄，step 中兩者差異在雜訊內。
+6. none 在校準時沒有出現傷害：不進正式輪，回到校準。只有一個 seed 符合：加跑 seed 3。
+
+### 7.6 指令
+
+    # 1. 釋放時間
+    python -m pressure_score.release_timing
+    # 2. 校準（例）
+    python -m pressure_score.run_real --policy none --seed 1 --victim idle-return --cold-every-s 20 \
+        --think wildchat --window-s 600 --recovery-s 30 --app ramp --app-mib 3072 --app-rate-mibps 50 \
+        --app-start-s 180 --active 6 --out-root pressure_score/results/calib
+    # 3. 正式（例：慢 ramp、ttx、seed 1）
+    python -m pressure_score.run_real --policy ttx --seed 1 --victim idle-return --cold-every-s 20 \
+        --think wildchat --window-s 600 --recovery-s 30 --app ramp --app-mib <校準值> --app-rate-mibps 50 \
+        --app-start-s 180 --active <校準值> --reclaim-mibps <實測值> --out-root pressure_score/results/policy_1b
+    # 分析
+    python -m pressure_score.compare_policy pressure_score/results/policy_1b
+
+**Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。
