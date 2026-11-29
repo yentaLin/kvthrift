@@ -69,7 +69,7 @@ def main():
     ap.add_argument("--app-start-s", type=float, default=180.0, help="seconds into the pressure window")
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none")
     ap.add_argument("--batch-mib", type=float, default=192.0)
-    ap.add_argument("--reclaim-mibps", type=float, default=180.0)
+    ap.add_argument("--reclaim-mibps", type=float, default=600.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
     ap.add_argument("--clear-cache", action=argparse.BooleanOptionalAction, default=True,
                     help="engine clears MLX's buffer cache after every turn (real.md 7.7)")

@@ -38,7 +38,7 @@ class BatchRule:
     reserve_mib: float = 1024.0
     transient_mib: float = 512.0
     batch_mib: float = 192.0
-    reclaim_mibps: float = 180.0    # u: real.md 6.1 (936 MiB in 5.1 s of release calls); release_timing.py measures it
+    reclaim_mibps: float = 600.0    # u: real.md 7.7 (release_timing, 8B: 627-881 MiB/s per 192 MiB batch)
     r_floor_mibps: float = 50.0
     min_gap_s: float = 1.0
     max_gap_s: float = 30.0

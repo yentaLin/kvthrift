@@ -7,6 +7,7 @@ TOTAL = 16384.0            # F = 1638.4, R = 1024, T = 512: line at 3174.4 MiB +
 
 
 def rule(mode="ttx", **kw):
+    kw.setdefault("reclaim_mibps", 180.0)       # the numbers below were worked out with u = 180
     return BatchRule(mode, TOTAL, **kw)
 
 

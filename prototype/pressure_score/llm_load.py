@@ -248,7 +248,7 @@ def main():
     ap.add_argument("--transient-mib", type=float, default=512.0)
     ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--batch-mib", type=float, default=192.0)
-    ap.add_argument("--reclaim-mibps", type=float, default=180.0)
+    ap.add_argument("--reclaim-mibps", type=float, default=600.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
     ap.add_argument("--clear-cache", action=argparse.BooleanOptionalAction, default=True,
                     help="clear MLX's buffer cache after every turn (all policies)")
