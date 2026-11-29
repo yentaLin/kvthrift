@@ -13,7 +13,10 @@ Run from prototype/:
         --out-root pressure_score/results/policy                      the paired test (real.md, 6)
 
 --policy deficit applies the MiB-deficit rule before every engine turn (llm_load.DeficitRule);
---policy none only logs what it would have asked for.  --victim idle-return holds a small region
+--policy none only logs what it would have asked for.  --policy watermark / ttx use the batch rule
+(batch_rule.py): release whole batches at the line, and with ttx also one batch early when TTX <= L;
+every check goes to checks.csv.  --think-s adds a wait after each turn, with idle checks every --check-s.
+--victim idle-return holds a small region
 that is touched all the time plus a --cold-mib region revisited every 10 s (victim.py).
 
 Output: pressure_score/results/real/<UTC time>_1a_real_llm_<model>_s<seed>_r<rep>/ with the same
@@ -56,7 +59,12 @@ def main():
     ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
     ap.add_argument("--victim", choices=["active", "idle-return"], default="active")
     ap.add_argument("--cold-mib", type=int, default=1024, help="idle region of the idle-return victim")
-    ap.add_argument("--policy", choices=["none", "deficit"], default="none")
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none")
+    ap.add_argument("--batch-mib", type=float, default=192.0)
+    ap.add_argument("--reclaim-mibps", type=float, default=180.0)
+    ap.add_argument("--r-floor-mibps", type=float, default=50.0)
+    ap.add_argument("--think-s", type=float, default=0.0)
+    ap.add_argument("--check-s", type=float, default=1.0)
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
     ap.add_argument("--floor-frac", type=float, default=0.10)
@@ -114,7 +122,10 @@ def main():
                                    "--max-write-gb", str(a.max_write_gb), "--store-dir", store,
                                    "--policy", a.policy, "--signals", os.path.join(run, "signals.csv"),
                                    "--reserve-mib", str(a.reserve_mib), "--transient-mib", str(a.transient_mib),
-                                   "--floor-frac", str(a.floor_frac), "--out", os.path.join(run, "llm.csv")],
+                                   "--floor-frac", str(a.floor_frac), "--out", os.path.join(run, "llm.csv"),
+                                   "--batch-mib", str(a.batch_mib), "--reclaim-mibps", str(a.reclaim_mibps),
+                                   "--r-floor-mibps", str(a.r_floor_mibps), "--think-s", str(a.think_s),
+                                   "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv")],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()

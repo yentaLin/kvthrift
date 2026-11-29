@@ -90,6 +90,86 @@ class DeficitRule:
         return out
 
 
+class BatchController:
+    """batch_rule.BatchRule in the engine: policy "watermark" (release at the line) or "ttx" (also
+    start one batch early when TTX <= L).  Checked at safe points only: before every turn and, with
+    --think-s, every --check-s while the engine waits.  Releases use the same ThriftPolicy path as
+    DeficitRule (admission "always", least recently used conversation first).  Every check is
+    logged to --checks (one row per check)."""
+
+    FIELDS = ["t_mono", "kind", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "ttx_s", "L_s",
+              "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s"]
+
+    def __init__(self, eng, signals: str, policy: str, checks_path: str, **kw):
+        from mzmac.thrift.policy import ThriftPolicy
+        from .run_control import SamplerTail
+        self.eng, self.tail = eng, SamplerTail(signals)
+        self.rule = None                          # built at the first check (needs total RAM from the sampler)
+        self.kw, self.policy_name = kw, policy
+        self.policy = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru")
+        self.policy.attach(eng)
+        self.log = open(checks_path, "w", newline="")
+        self.w = csv.DictWriter(self.log, fieldnames=self.FIELDS)
+        self.w.writeheader()
+        self.decode_s = 0.0                       # last turn's time after the first token
+
+    def turn_s(self, new_tokens: int) -> float:
+        """Expected time to the next safe point if a turn with new_tokens starts now."""
+        return self.eng.profile.alpha * new_tokens + self.decode_s
+
+    def check(self, kind: str, ctx_id: str = None, new_tokens: int = 0, dt_next_s: float = 1.0) -> dict:
+        from .batch_rule import BatchRule
+        row = self.tail.poll()
+        if row is None:
+            return {}
+        page = int(row["page_size"])
+        if self.rule is None:
+            self.rule = BatchRule(self.policy_name, int(row["total_pages"]) * page / 2**20, **self.kw)
+        avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
+        own = self.eng.kv.resident_bytes() / 2**20
+        now = time.monotonic()
+        out = self.rule.check(now, avail, own, new_tokens * self.eng.kv.token_bytes / 2**20, dt_next_s)
+        out.update(t_mono=now, kind=kind, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0)
+        if out["release_mib"] > 0:
+            ctx = self.eng.kv.contexts.get(ctx_id) if ctx_id else None
+            exclude = frozenset(id(c) for c in ctx.columns) if ctx is not None else frozenset()
+            t0 = time.perf_counter()
+            st = self.policy.release(self.eng, int(out["release_mib"] * 2**20), time.time(), exclude=exclude)
+            out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
+                       release_s=time.perf_counter() - t0)
+            self.rule.released()
+        self.w.writerow({k: out.get(k) for k in self.FIELDS})
+        self.log.flush()
+        return out
+
+    def before(self, ctx_id: str, toks: list) -> dict:
+        ctx = self.eng.kv.contexts.get(ctx_id)
+        held = 0
+        if ctx is not None:
+            for a, b in zip(ctx.tokens, toks):
+                if a != b:
+                    break
+                held += 1
+        n_new = len(toks) - held
+        out = self.check("turn", ctx_id, n_new, self.turn_s(n_new))
+        return {"avail_mib": out.get("avail_mib"), "need_mib": out.get("need_mib"),
+                "deficit_mib": -out["M_mib"] if out else None, "freed_mib": out.get("freed_mib", 0.0),
+                "written_mib": out.get("written_mib", 0.0), "release_s": out.get("release_s", 0.0)}
+
+    def after(self, r):
+        self.decode_s = max(0.0, r.total_s - r.ttft_s)
+
+    def wait(self, seconds: float, check_s: float, stop: dict):
+        """Think time: sleep, checking every check_s (the engine is idle: a safe point)."""
+        end = time.monotonic() + seconds
+        while not stop["now"]:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(check_s, left))
+            self.check("idle", None, 0, check_s)
+
+
 def pick_conversations(path: str, n: int, seed: int, min_turns: int, min_chars: int) -> list:
     """Up to n non-toxic WildChat conversations with at least min_turns turns and min_chars of
     text, in a seeded random order.  Returns [(conversation_hash, [message dicts])]."""
@@ -137,14 +217,21 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=16)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
     ap.add_argument("--store-dir", default=None, help="KV store (deleted on exit); default: a temporary directory")
-    ap.add_argument("--policy", choices=["none", "deficit"], default="none")
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none",
+                    help="deficit: DeficitRule (real.md 6); watermark / ttx: BatchController (batch_rule.py)")
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
     ap.add_argument("--floor-frac", type=float, default=0.10)
+    ap.add_argument("--batch-mib", type=float, default=192.0)
+    ap.add_argument("--reclaim-mibps", type=float, default=180.0)
+    ap.add_argument("--r-floor-mibps", type=float, default=50.0)
+    ap.add_argument("--think-s", type=float, default=0.0, help="fixed wait after every turn (idle checks inside)")
+    ap.add_argument("--check-s", type=float, default=1.0, help="idle check interval during --think-s")
+    ap.add_argument("--checks", default=None, help="watermark / ttx: one row per check (default: next to --out)")
     a = ap.parse_args()
     if a.policy != "none" and not a.signals:
-        ap.error("--policy deficit needs --signals")
+        ap.error(f"--policy {a.policy} needs --signals")
 
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
@@ -164,7 +251,14 @@ def main():
         print("ready", os.getpid(), len(queue), flush=True)
         if sys.stdin.readline().strip() != "go":
             return
-        rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac) if a.signals else None
+        if a.policy in ("watermark", "ttx"):
+            rule = BatchController(eng, a.signals, a.policy, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
+                                   floor_frac=a.floor_frac, reserve_mib=a.reserve_mib, transient_mib=a.transient_mib,
+                                   batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps)
+        elif a.signals:
+            rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac)
+        else:
+            rule = None
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
@@ -189,6 +283,12 @@ def main():
                             "kv_resident_mib": eng.kv.resident_bytes() / 2**20,
                             "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s})
                 f.flush()
+                if isinstance(rule, BatchController):
+                    rule.after(r)
+                    if a.think_s > 0:
+                        rule.wait(a.think_s, a.check_s, stop)
+                elif a.think_s > 0:
+                    time.sleep(a.think_s)
                 c["turn"] += 1
                 if c["turn"] < len(c["prompts"]):
                     active.append(c)
