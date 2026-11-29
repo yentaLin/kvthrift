@@ -117,7 +117,7 @@ class BatchController:
               "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
               "released_ctxs", "level", "need_full_mib", "weights_loaded_mib", "weights_unloaded_mib",
-              "weights_out_mib", "unload_s"]
+              "weights_out_mib", "unload_s", "weights_blocked", "weights_reloaded_mib", "resumed_without_room"]
 
     def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0, **kw):
         from mzmac.thrift.policy import ThriftPolicy
@@ -129,6 +129,8 @@ class BatchController:
                                    protect_s=protect_s if protect_s > 0 else None)
         self.policy.attach(eng)
         self.last_release = {}                    # ctx_id -> time.monotonic() of the last release that hit it
+        self.prev_w_out = 0.0                     # weights out at the previous check: a drop means they came back
+        self.resumed_without_room = 0             # turns that reloaded weights after --resume-wait-s ran out
         self.log = open(checks_path, "w", newline="")
         self.w = csv.DictWriter(self.log, fieldnames=self.FIELDS)
         self.w.writeheader()
@@ -149,6 +151,9 @@ class BatchController:
         avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
         kv = self.eng.kv
         w_loaded, w_out = self.weights_mib()
+        reloaded = max(0.0, self.prev_w_out - w_out)
+        if reloaded > 0:                          # a turn brought weight layers back: no new unload for a while
+            self.rule.weights_reloaded(time.monotonic())
         own = kv.resident_bytes() / 2**20 + w_loaded      # our own memory: KV and the weight layers we manage
         now = time.monotonic()
         ctx = kv.contexts.get(ctx_id) if ctx_id else None
@@ -162,7 +167,8 @@ class BatchController:
         out.update(t_mono=now, kind=kind, mode=self.rule.mode + ("+tiers" if self.rule.tiers else ""), ctx=ctx_id,
                    freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0, extra_released_mib=0.0,
                    protected_mib=protected_mib, weights_loaded_mib=w_loaded, weights_unloaded_mib=0.0,
-                   weights_out_mib=w_out, unload_s=0.0)
+                   weights_out_mib=w_out, unload_s=0.0, weights_reloaded_mib=reloaded,
+                   resumed_without_room=self.resumed_without_room)
         if out.get("include_protected"):          # level 3: only the running conversation is kept
             exclude = running
         if out.get("whole_conversations"):        # level 2: round up to whole conversations
@@ -192,6 +198,7 @@ class BatchController:
             changed = changed or freed > 0
         if changed:
             self.rule.released()
+        self.prev_w_out = self.weights_mib()[1]
         self.w.writerow({k: out.get(k) for k in self.FIELDS})
         self.log.flush()
         return out
@@ -232,9 +239,13 @@ class BatchController:
                 break
             page = int(row["page_size"])
             if self.rule.resume_ok((int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20, w_out):
-                break
+                return time.monotonic() - t0
             time.sleep(check_s)
             self.check("hold", None, 0, check_s)
+        if self.weights_mib()[1] > 0 and not stop["now"]:
+            # out of patience: the turn will bring the weights back without room; the cooldown after the
+            # reload keeps the controller from unloading them again right away
+            self.resumed_without_room += 1
         return time.monotonic() - t0
 
     def before(self, ctx_id: str, toks: list) -> dict:

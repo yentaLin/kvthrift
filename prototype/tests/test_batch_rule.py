@@ -137,7 +137,7 @@ class BatchRuleTest(unittest.TestCase):
         out = run(2174.4, 600.0, protected=100.0)                              # need 1000 > KV 600
         self.assertEqual(out["level"], 3)
         self.assertTrue(out["include_protected"])
-        self.assertAlmostEqual(out["release_mib"], 1152.0)                    # >= releasable + protected
+        self.assertAlmostEqual(out["release_mib"], 1152.0)                    # the batch rule's own share
         self.assertAlmostEqual(out["weights_mib"], 1000.0 - 600.0 - 100.0)
         self.assertEqual(run(2174.4, 600.0, allow=False)["weights_mib"], 0.0)
         out = run(2174.4, 0.0, weights=100.0)                                  # never more than is loaded
@@ -155,6 +155,25 @@ class BatchRuleTest(unittest.TestCase):
         line = 0.10 * TOTAL + 1024.0
         self.assertFalse(r.resume_ok(line + 1000.0, 1500.0))
         self.assertTrue(r.resume_ok(line + 1500.0 + 512.0 + 0.1, 1500.0))
+
+    def test_level3_moves_only_what_is_needed(self):
+        # the reviewer's case: 200 MiB missing, little unprotected KV, 1024 MiB protected
+        r = rule("watermark", tiers=True, allow_weights=True)
+        out = r.check(0.0, 2974.4, 500.0, 0.0, 1.0, 50.0, 1024.0, 4500.0)   # M = -200, no trend
+        self.assertEqual(out["level"], 3)
+        self.assertEqual(out["release_mib"], 384.0)                           # 2 batches (the watermark share), not 1074
+        self.assertEqual(out["weights_mib"], 0.0)                             # KV covers it: no weights
+
+    def test_weights_cooldown_after_reload(self):
+        r = rule("watermark", tiers=True, allow_weights=True, weights_cooldown_s=60.0)
+        out = r.check(0.0, 2174.4, 500.0, 0.0, 1.0, 100.0, 0.0, 4500.0)      # M = -1000, KV 100
+        self.assertGreater(out["weights_mib"], 0.0)
+        r.weights_reloaded(10.0)
+        out = r.check(30.0, 2174.4, 500.0, 0.0, 1.0, 100.0, 0.0, 4500.0)
+        self.assertTrue(out["weights_blocked"])
+        self.assertEqual(out["weights_mib"], 0.0)
+        out = r.check(71.0, 2174.4, 500.0, 0.0, 1.0, 100.0, 0.0, 4500.0)
+        self.assertGreater(out["weights_mib"], 0.0)
 
 
 if __name__ == "__main__":

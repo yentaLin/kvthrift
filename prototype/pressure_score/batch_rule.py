@@ -38,9 +38,11 @@ missing now plus what the other program is expected to take before the next chan
     level 2  Q < need <= releasable       release `need`, rounded to whole conversations by the
                                           controller (a conversation is finished when what would be
                                           left of it is at most one batch)
-    level 3  need > releasable            release every KV not in use, protected or not; with
-                                          allow_weights, unload weight layers for what is still
-                                          missing (weights_mib), at most what is loaded
+    level 3  need > releasable            release min(need, releasable + protected) of KV: the
+                                          protected (most recent) conversations only as far as needed;
+                                          with allow_weights, unload weight layers for what KV cannot
+                                          cover (weights_mib), at most what is loaded, and not within
+                                          weights_cooldown_s after the weights last came back
 
 Unloading weights writes nothing (they are reloaded from the checkpoint, ~3.1 GB/s), unlike KV.
 After level 3 the controller holds new turns until avail is back above the line by the unloaded
@@ -74,6 +76,8 @@ class BatchRule:
     max_age_s: float = 10.0         # a slope older than this no longer describes what the other program does
     tiers: bool = False             # levels 2 and 3 (see the module docstring)
     allow_weights: bool = False     # level 3 may unload weight layers
+    weights_cooldown_s: float = 60.0  # after weights came back, no new unload for this long (no unload/reload loop)
+    weights_blocked_until: float = -math.inf
     history: list = field(default_factory=list)     # [t, avail_mib, own_mib, released_after]
 
     def __post_init__(self):
@@ -118,7 +122,7 @@ class BatchRule:
                "releasable_mib": releasable_mib, "shortfall_mib": max(0.0, projected - coverable),
                "cannot_keep_up": r > self.reclaim_mibps, "reason": "hold", "release_mib": 0.0,
                "level": 0, "need_full_mib": max(0.0, -M + r * H), "whole_conversations": False,
-               "include_protected": False, "weights_mib": 0.0}
+               "include_protected": False, "weights_mib": 0.0, "weights_blocked": False}
         if self.mode == "dynamic":
             extra = min(self.batch_mib, r * H)
             base = math.ceil(max(0.0, -M) / self.batch_mib)
@@ -133,10 +137,10 @@ class BatchRule:
         elif self.mode == "ttx" and ttx <= H:
             out.update(reason="early", release_mib=self.batch_mib)
         if self.tiers:
-            self._levels(out, releasable_mib, protected_mib, weights_loaded_mib)
+            self._levels(out, t, releasable_mib, protected_mib, weights_loaded_mib)
         return out
 
-    def _levels(self, out: dict, releasable: float, protected: float, weights_loaded: float):
+    def _levels(self, out: dict, t: float, releasable: float, protected: float, weights_loaded: float):
         need = out["need_full_mib"]
         if need <= 0:
             return
@@ -147,10 +151,18 @@ class BatchRule:
             out.update(level=2, reason="level2", whole_conversations=True,
                        release_mib=max(out["release_mib"], need))
             return
+        # level 3: only as much KV as is needed (protected conversations go last: they are the most
+        # recently used, so the LRU release reaches them last), and weights only for what KV cannot cover
         out.update(level=3, reason="level3", include_protected=True,
-                   release_mib=max(out["release_mib"], releasable + protected))
-        if self.allow_weights:
-            out["weights_mib"] = min(weights_loaded, need - releasable - protected)
+                   release_mib=max(out["release_mib"], min(need, releasable + protected)))
+        missing = need - releasable - protected
+        out["weights_blocked"] = t < self.weights_blocked_until
+        if self.allow_weights and missing > 0 and not out["weights_blocked"]:
+            out["weights_mib"] = min(weights_loaded, missing)
+
+    def weights_reloaded(self, t: float):
+        """Weight layers came back (a turn needed them): hold off further unloads for a while."""
+        self.weights_blocked_until = t + self.weights_cooldown_s
 
     def resume_ok(self, avail: float, weights_out_mib: float) -> bool:
         """After weights were unloaded: is there room to bring them back, plus T, above the line?"""

@@ -210,11 +210,15 @@ def main():
         reason = None
 
         def set_rule(k, restored_for):
-            # once episode k's conversations are back, the controller already runs the NEXT episode's rule:
-            # otherwise a rule that unloads weights could unload them again after the restore and hand the
-            # next episode (another rule) a model without its weights
-            nxt = k + 1 if k >= 0 and restored_for >= k else max(k, 0)
+            # once episode k's conversations are back, the controller runs the NEXT episode's rule, without
+            # levels 2-3: otherwise a rule that unloads weights could unload them again between episodes and
+            # an episode would start without its weights
+            between = k >= 0 and restored_for >= k          # after the restore, before the next app opens
+            nxt = k + 1 if between else max(k, 0)
             mode, tiers, allow_w = ARMS[order[nxt % 4]]
+            if between:
+                # neither arm escalates between episodes: both start from the same KV and with their weights
+                tiers, allow_w = False, False
             ctrl.policy_name = mode
             ctrl.kw.update(tiers=tiers, allow_weights=allow_w)
             if ctrl.rule is not None:
@@ -247,6 +251,11 @@ def main():
                                  "restore_s": time.monotonic() - t0, "read_mib": read, "stall_s": stall,
                                  "reloaded_layers": layers, "kv_mib": eng.kv.resident_bytes() / MiB})
                 restored_for = k
+                # the restore is the test resetting the stage, not a turn that needed the weights: it must not
+                # start the reload cooldown that would keep the next episode from unloading
+                ctrl.prev_w_out = ctrl.weights_mib()[1]
+                if ctrl.rule is not None:
+                    ctrl.rule.weights_blocked_until = float("-inf")
             set_rule(k, restored_for)                    # again: the restore above may have just finished episode k
             ctrl.check("idle", None, 0, a.check_s)
             tail.poll()
