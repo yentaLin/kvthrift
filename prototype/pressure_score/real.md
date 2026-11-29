@@ -365,6 +365,22 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - **每個事件的計算區間改為 app 開啟到關閉後 3 秒**，不包含之後的讀回。
 - 判定標準不變。1B plumbing：讀回在 app 關閉 2 秒後才發生，4 個事件都完整。
 
+**第二次機制測試**（`results/20261129T211123Z_1b_mech_Llama-3.1-8B`，起始 swap 0，app 2.5 GiB）：事件 2 進行到一半時 swap 寫出超過 1 GiB，安全機制停止；事件 3（第二個 watermark）沒有跑到。
+
+| 事件 | 規則 | 低於 F + R（秒） | 最低 avail（MiB） | swap 寫出（MiB） | 量得到 r 的檢查 | 放出 / 實際多放（MiB） |
+|---|---|---|---|---|---|---|
+| 0 | watermark | 0 | 2746 | 172 | 17 / 42 | 1344 / 0 |
+| 1 | dynamic | 0 | 2702 | 474 | 7 / 42 | 769 / 193 |
+| 2（不完整） | dynamic | 0 | 2726 | 440 | 5 / 24 | 576 / 192 |
+
+**判定 1 仍不符合**：三個事件 avail 都沒有低於 F + R，所以無法比較兩種規則。可以確認的是：controller 守住了自己的水位（每次 M < 0 都放到回到水位附近）；dynamic 在 app 成長期間量得到 r（612–933 MiB/s），也**實際多放了**一批（193、192 MiB）。
+
+**新發現：avail 在水位以上時仍然 swap**。三次 swap 都發生在 compressor 於約 2 秒內從 2 GB 跳到 8 GB 的時候（第 5–7、83–85、153–155 秒），當時 free 只剩 28–130 MiB，但 inactive 還有約 2.7 GB，所以 avail（free + inactive）仍在 F + R 以上。被壓縮、換出去的很可能是**閒置引擎的模型權重**：每次讀回 KV（GPU 開始工作）時，wired 從 1.4 GB 跳到 7 GB，同時 compressor 從 7.9 GB 掉到 2.8 GB（第 47–49、113–115 秒），約 5 GB 正好是 8B 權重的大小。這個測試讓引擎長時間閒置，權重就成了最冷、最先被擠出去的頁；實際服務時權重每一輪都會被用到。
+
+**對方向的影響**：
+1. 這個機制測試不夠接近實際：要讓引擎保持在用（例如每 2 秒對一段很小的對話生成 1 個 token），權重才不會被當成冷頁。
+2. 「avail ≥ F + R」不等於「不會 swap」：free 接近 0 時，macOS 會開始壓縮匿名記憶體，即使 inactive 還很多。這可能需要在水位裡另外看 free（1a 中 free 也是有資訊的訊號），要用保持引擎在用的測試再確認。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
