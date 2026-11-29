@@ -472,6 +472,23 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - 機制測試的 `episodes.csv` 加上每個事件開始時的 KV 與已卸載的權重（`kv_at_start_mib`、`weights_out_at_start_mib`，取該事件第一次檢查動作之前的狀態），用來確認兩種規則的起點相同。
 - 修正一個偶發錯誤：機制測試讀 app 的事件檔時，可能讀到寫到一半的行而中止（`KeyError: 'episode'`）。現在只讀完整的行，讀不到時沿用上一次的結果。
 
+### 7.13 mzCache 式對照（2026-11-29，執行前寫下）
+
+**策略名稱**：MLX 上的 mzCache 式固定比例釋放（`--policy mzcache`，`llm_load.MzController`）。沿用 repo 既有的 `MzFixedStepPolicy`（舊的 agent replay 也用它當 baseline），接到與正式輪相同的 WildChat + 另一個 app 入口：
+- **觸發**：macOS 壓力等級升到 warning（2）時，欠下全部 KV 大小的 15%；升到 critical（4）時欠 25%。同一段壓力只觸發一次，等級回到 normal 才重新計算。對應 mzCache 收到 `onTrimMemory` 時的反應。壓力等級讀 sampler 寫好的那一列，sampler 仍是唯一呼叫系統計數器的程式。
+- **放誰**：最久沒用的對話先放，每段對話內從後面的層開始放。
+- **在哪裡執行**：引擎本身做 maintenance 的時間點（每一輪結束後），以及思考時間裡每 `--check-s` 秒的閒置檢查，和我們的 controller 相同。
+- **與原始 mzCache 的差異**（報告要交代）：KV 以 **FP16** 寫入 SSD（引擎 compression 為 none，不先做 8-bit 壓縮）；**權重常駐**（不卸載）。這兩點和 watermark／dynamic 相同，所以比較的是「什麼時候放、放多少」。
+
+1B 驗證：全部 KV 96 MiB 時，等級 1 不動作；升到 2 放出 14.5 MiB（預期 14.4，15%）並寫入 SSD；維持在 2 不再觸發；升到 4 放出 24.0 MiB（25%）；之後該對話回來時讀回 32 MiB。`run_real` 與 `compare_policy` 都能讀這個策略的輸出。
+
+**執行**：與正式輪（7.8）完全相同的設定（慢 ramp、`--active 6`、WildChat 思考時間、受害程式不可壓縮、swap 上限 2 GiB），mzcache × seed 1、2，各自重開機，輸出到 `results/policy_1b`，與正式輪已跑完的 none、watermark、ttx 自動配對（`compare_policy` 依 seed 與設定分組）。和正式輪之間只差執行日期；正式輪之後改的程式（動態預留、三級、T 依長度）都只作用在 batch controller，不影響 none 與 mzcache。
+
+**事先寫下的判定**（共同時間比較）：
+1. **watermark 比 mzCache 式好**：兩個 seed 中，watermark 在 app 開啟後低於 F + R 的秒數，以及 swap 寫出，都比 mzcache 少。
+2. 其他指標（另一個 app 與受害程式的延遲、恢復期的慢存取、SSD 寫入、首 token 延遲、mzcache 觸發的次數與時間點）只描述，不判定。
+3. 預期（依 1a：系統壓力等級提前預警 0/28）：mzcache 反應比較晚，低於水位的時間和 swap 比較多。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

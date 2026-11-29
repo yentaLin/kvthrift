@@ -284,6 +284,83 @@ class BatchController:
             self.check("idle", None, 0, check_s)
 
 
+class SamplerLevel:
+    """PressureMonitor stand-in for MzFixedStepPolicy: the macOS pressure level from the last row the
+    1a sampler wrote, so the sampler stays the only caller of the system counters."""
+
+    def __init__(self, tail):
+        self.tail = tail
+        self.last = None
+
+    def sample(self):
+        from mzmac.thrift.pressure import PressureSignal
+        row = self.tail.poll()
+        level = int(row["level"]) if row is not None else 1
+        self.last = PressureSignal(t=time.time(), level=level)
+        return self.last
+
+
+class MzController:
+    """"mzCache-style fixed-step release on MLX" (real.md 7.13): mzmac.thrift.MzFixedStepPolicy, the
+    baseline the agent replay already used, behind the same WildChat + other-app entry as the batch
+    controller.  It reacts to the macOS pressure level, as mzCache reacts to onTrimMemory: when the
+    level rises to warning (2) it owes 15 % of the full KV size, at critical (4) 25 %, once per episode
+    (back to normal re-arms it); what it owes is released from the least recently used conversation,
+    each conversation's cells rear layers first.  Differences from mzCache, kept the same as our
+    policies so the comparison is about when and how much: KV is written to the SSD as FP16 (engine
+    compression "none": no 8-bit compression in memory), and weights stay resident.  It is run where
+    the engine itself runs maintenance (after every turn) and at the idle checks while every
+    conversation thinks.  Each run is logged to --checks with the batch controller's columns."""
+
+    def __init__(self, eng, signals: str, checks_path: str, step_warn: float = 0.15, step_critical: float = 0.25):
+        from mzmac.thrift.policy import MzFixedStepPolicy
+        from .run_control import SamplerTail
+        self.eng, self.tail = eng, SamplerTail(signals)
+        self.monitor = SamplerLevel(self.tail)
+        self.policy = MzFixedStepPolicy(monitor=self.monitor, step_warn=step_warn, step_critical=step_critical,
+                                        store_fmt="f16")
+        self.policy.attach(eng)
+        self.log = open(checks_path, "w", newline="")
+        self.w = csv.DictWriter(self.log, fieldnames=BatchController.FIELDS + ["pressure_level", "mz_event"],
+                                restval="")
+        self.w.writeheader()
+
+    def check(self, kind: str) -> dict:
+        kv = self.eng.kv
+        t0 = time.perf_counter()
+        n_log = len(self.policy.log)
+        st = self.policy.maintain(self.eng, time.time())
+        row = self.tail.last
+        avail = ((int(row["free_count"]) + int(row["inactive_count"])) * int(row["page_size"]) / 2**20
+                 if row is not None else None)
+        ev = self.policy.log[-1] if len(self.policy.log) > n_log else None
+        out = {"t_mono": time.monotonic(), "kind": kind, "mode": "mzcache", "avail_mib": avail,
+               "own_mib": kv.resident_bytes() / 2**20, "pressure_level": self.monitor.last.level if self.monitor.last else None,
+               "mz_event": int(ev["event"]) if ev else 0,
+               "reason": ("mz_event" if ev and ev["event"] else "mz_owed") if st is not None else "hold",
+               "release_mib": ev["need"] / 2**20 if ev else 0.0,
+               "freed_mib": st.freed_bytes / 2**20 if st else 0.0, "written_mib": st.written_bytes / 2**20 if st else 0.0,
+               "release_s": time.perf_counter() - t0 if st else 0.0}
+        self.w.writerow({k: out.get(k, "") for k in self.w.fieldnames})
+        self.log.flush()
+        return out
+
+    def before(self, ctx_id: str, toks: list) -> dict:
+        return {}
+
+    def after(self, r):
+        self.check("turn_end")
+
+    def wait(self, seconds: float, check_s: float, stop: dict):
+        end = time.monotonic() + seconds
+        while not stop["now"]:
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(check_s, left))
+            self.check("idle")
+
+
 def make_think(a):
     """Think time after a turn: 0, --think-s, or a scaled WildChat gap (seeded)."""
     if a.think == "none":
@@ -343,11 +420,13 @@ def main():
     ap.add_argument("--gen-tokens", type=int, default=16)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
     ap.add_argument("--store-dir", default=None, help="KV store (deleted on exit); default: a temporary directory")
-    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic"], default="none",
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none",
                     help="deficit: DeficitRule (real.md 6); watermark / ttx / dynamic: BatchController (batch_rule.py)")
     ap.add_argument("--protect-s", type=float, default=0.0, help="batch policies: do not release conversations used this recently")
     ap.add_argument("--r-slopes", type=int, default=3, help="batch policies: median of this many safe-point slopes")
     ap.add_argument("--tiers", action="store_true", help="batch policies: levels 2 and 3 (batch_rule.py)")
+    ap.add_argument("--mz-step-warn", type=float, default=0.15, help="mzcache: share of the full KV owed at warning")
+    ap.add_argument("--mz-step-critical", type=float, default=0.25, help="mzcache: share owed at critical")
     ap.add_argument("--allow-weights", action="store_true", help="level 3 may unload weight layers (needs --tiers)")
     ap.add_argument("--resume-wait-s", type=float, default=30.0, help="after unloading weights, wait at most this long for room")
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
@@ -398,6 +477,9 @@ def main():
                                    batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
                                    protect_s=a.protect_s, slopes=a.r_slopes, tiers=a.tiers,
                                    allow_weights=a.allow_weights)
+        elif a.policy == "mzcache":
+            rule = MzController(eng, a.signals, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
+                                step_warn=a.mz_step_warn, step_critical=a.mz_step_critical)
         elif a.signals:
             rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac)
         else:
@@ -418,7 +500,7 @@ def main():
                 active.remove(c)
                 t_wait = time.monotonic()
                 if c["ready"] > t_wait:            # every active conversation is thinking: the engine idles
-                    if isinstance(rule, BatchController):
+                    if hasattr(rule, "wait"):
                         rule.wait(c["ready"] - t_wait, a.check_s, stop)
                     else:
                         while not stop["now"] and time.monotonic() < c["ready"]:
@@ -445,7 +527,7 @@ def main():
                             "kv_resident_mib": eng.kv.resident_bytes() / 2**20,
                             "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s})
                 f.flush()
-                if isinstance(rule, BatchController):
+                if hasattr(rule, "after"):
                     rule.after(r)
                 c["think"] = think()
                 c["ready"] = time.monotonic() + c["think"]

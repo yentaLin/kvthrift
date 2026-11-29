@@ -70,7 +70,9 @@ def main():
     ap.add_argument("--app-episodes", type=int, default=1, help="open/close cycles of the other app")
     ap.add_argument("--app-hold-s", type=float, default=20.0)
     ap.add_argument("--app-off-s", type=float, default=30.0)
-    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic"], default="none")
+    ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none")
+    ap.add_argument("--mz-step-warn", type=float, default=0.15)
+    ap.add_argument("--mz-step-critical", type=float, default=0.25)
     ap.add_argument("--protect-s", type=float, default=0.0)
     ap.add_argument("--r-slopes", type=int, default=3)
     ap.add_argument("--tiers", action="store_true")
@@ -159,7 +161,8 @@ def main():
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
                                    "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes),
                                    "--resume-wait-s", str(a.resume_wait_s),
-                                   "--transient-per-token-mib", str(a.transient_per_token_mib)]
+                                   "--transient-per-token-mib", str(a.transient_per_token_mib),
+                                   "--mz-step-warn", str(a.mz_step_warn), "--mz-step-critical", str(a.mz_step_critical)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else []),
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
