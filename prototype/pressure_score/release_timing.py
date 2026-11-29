@@ -1,13 +1,16 @@
 """When does RAM come back after a batch release?  (1b, controller design: batch size Q, reclaim speed u)
 
-    python -m pressure_score.release_timing                       8B, about 90-110 s: you launch it
+    python -m pressure_score.release_timing                       8B, about 90 s: you launch it
     python -m pressure_score.release_timing --model mlx-community/Llama-3.2-1B-Instruct-4bit \\
         --batch-mib 48 --allow-battery                            plumbing only (1B is not a cost model)
 
 Steps (all MLX work on this process's main thread; the 1a sampler runs as its own process):
     1. load the model; prefill --contexts conversations of --tokens random tokens each (KV stays RAW)
     2. settle --settle-s
-    3. --batches batch releases of --batch-mib, alternating two modes, --settle-s apart:
+    3. --batches batch releases of --batch-mib, alternating two modes, --settle-s apart.  The KV is
+       not refilled between batches, so --batches is capped at floor(KV built / --batch-mib) (the
+       default 4 x 1536 tokens of 8B is 768 MiB: 4 batches of 192 MiB, two per mode); the cap is
+       printed and kept in meta.json (batches_run):
          batch   one ThriftPolicy.release(need = Q): blocks are written to the SSD one by one and
                  MLX's buffer cache is cleared once, at the end (what DeficitRule does today)
          block   the same Q as a loop of release(need = one column), each followed by clear_cache
@@ -16,9 +19,12 @@ Steps (all MLX work on this process's main thread; the 1a sampler runs as its ow
 
 Every call is timed on the engine side (events.csv: t_start, t_end, freed, written).  avail =
 (free + inactive) * page comes from the sampler (signals.csv, every 0.25 s).  The analysis
-(timing.csv) gives per batch: avail just before, the rise at the end of the call and 2 s later,
-the engine-side release speed (freed / call time), and how long after the call started avail
-first rose by half of what was freed.
+(timing.csv) gives per batch: whether it got the full --batch-mib (full_batch), avail just before,
+the rise at the end of the call and 2 s later, the engine-side release speed (freed / call time),
+how long after the call started avail first rose by half and by 90 % of what was freed, and
+whether the call and the half-way point fit in one controller check interval (--check-s, 1 s).
+The sampler reads every 0.25 s, so these times are known to about 0.25 s; quiet_avail_range_mib
+is how much avail moved with nothing happening, for scale.
 
 --max-write-gb caps SSD writes (default 5); the KV store is in the run folder and deleted at the end.
 Output: results/<UTC>_1b_release_timing_<model>/ (meta.json, signals.csv, events.csv, timing.csv).
@@ -45,6 +51,8 @@ def analyse(run: str) -> list:
     sig = pd.read_csv(os.path.join(run, "signals.csv"))
     sig["A"] = (sig["free_count"] + sig["inactive_count"]) * sig["page_size"] / MiB
     ev = pd.read_csv(os.path.join(run, "events.csv"))
+    st = json.load(open(os.path.join(run, "meta.json")))["settings"]
+    q, check_s = st["batch_mib"], st.get("check_s", 1.0)
     t, A = sig["t_mono"].to_numpy(), sig["A"].to_numpy()
     # avail noise with nothing happening: the settle period after the last prefill
     pf = ev[ev["kind"] == "prefill"]["t_end"].max()
@@ -59,14 +67,20 @@ def analyse(run: str) -> list:
         before = A[i0]
         at = lambda x: A[min(len(A) - 1, np.searchsorted(t, x))]
         half = np.where((t >= t0) & (A >= before + freed / 2))[0]
+        most = np.where((t >= t0) & (A >= before + freed * 0.9))[0]
+        half_s = t[half[0]] - t0 if len(half) else np.nan
         rows.append({"batch": b, "mode": g["mode"].iat[0], "calls": len(g), "freed_mib": round(freed, 1),
+                     "full_batch": bool(freed >= 0.99 * q),
                      "written_mib": round(written, 1), "call_s": round(t1 - t0, 3),
                      "engine_mibps": round(freed / max(t1 - t0, 1e-9), 1),
                      "avail_before_mib": round(before, 0),
                      "min_avail_during_mib": round(float(A[(t >= t0) & (t <= t1 + 0.3)].min()) if ((t >= t0) & (t <= t1 + 0.3)).any() else np.nan, 0),
                      "rise_at_end_mib": round(at(t1 + 0.3) - before, 0),
                      "rise_2s_mib": round(at(t1 + 2.0) - before, 0),
-                     "half_back_after_s": round(t[half[0]] - t0, 2) if len(half) else np.nan,
+                     "half_back_after_s": round(half_s, 2),
+                     "most_back_after_s": round(t[most[0]] - t0, 2) if len(most) else np.nan,
+                     "call_within_check": bool(t1 - t0 <= check_s),
+                     "half_back_within_check": bool(half_s <= check_s) if np.isfinite(half_s) else None,   # None: never half back
                      "quiet_avail_range_mib": round(noise, 0)})
     pd.DataFrame(rows).to_csv(os.path.join(run, "timing.csv"), index=False)
     return rows
@@ -78,7 +92,8 @@ def main():
     ap.add_argument("--contexts", type=int, default=4)
     ap.add_argument("--tokens", type=int, default=1536)
     ap.add_argument("--batch-mib", type=float, default=192.0)
-    ap.add_argument("--batches", type=int, default=6)
+    ap.add_argument("--batches", type=int, default=4)
+    ap.add_argument("--check-s", type=float, default=1.0, help="controller check interval the batch should fit in")
     ap.add_argument("--settle-s", type=float, default=3.0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
@@ -123,10 +138,15 @@ def main():
         meta["kv_resident_mib"] = eng.kv.resident_bytes() / MiB
         meta["token_bytes"] = eng.kv.token_bytes
         time.sleep(a.settle_s)
+        fit = int(meta["kv_resident_mib"] // a.batch_mib)
+        meta["batches_run"] = min(a.batches, fit)
+        if a.batches > fit:
+            print(f"  only {meta['kv_resident_mib']:.0f} MiB of KV: {fit} full batches of {a.batch_mib:.0f} MiB, "
+                  f"not {a.batches} (raise --contexts or --tokens for more)", flush=True)
         pol = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru")
         pol.attach(eng)
         col_mib = 256 * eng.kv.token_bytes / MiB
-        for b in range(a.batches):
+        for b in range(meta["batches_run"]):
             mode = "batch" if b % 2 == 0 else "block"
             q = int(a.batch_mib * MiB)
             freed = 0
