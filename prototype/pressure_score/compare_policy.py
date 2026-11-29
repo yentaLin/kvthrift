@@ -85,6 +85,7 @@ def metrics(d, upto_s=None):
     out = {
         "run": os.path.basename(d), "policy": s.get("policy", "none"), "seed": s.get("seed"), "rep": s.get("rep"),
         "setting": setting(s), "victim": s.get("victim", "active"), "safety_stop": meta.get("abort_reason") or "",
+        "engine_exit": meta.get("engine_exit") or "",   # e.g. the --max-write-gb cap stops the engine
         "window_s": round(end - t0, 1),
         "s_below_reserve": round(float((w["avail_mib"] < floor + reserve).sum() * dt), 1),
         "s_below_floor": round(float((w["avail_mib"] < floor).sum() * dt), 1),

@@ -198,7 +198,9 @@ def main():
             elif tail.silent_s() > 2.0:
                 reason = f"sampler wrote no row for {tail.silent_s():.1f} s: swap-out cannot be checked"
             elif not running:
-                meta["engine_exit"] = f"engine exited with code {engine.returncode} (conversations used up?)"
+                err = open(os.path.join(run, "llm_stderr.log")).read().strip().splitlines()
+                last = err[-1] if err else ""
+                meta["engine_exit"] = f"engine exited with code {engine.returncode}: {last[:300] or 'conversations used up?'}"
                 break
             if reason:
                 break

@@ -248,6 +248,42 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 
 分析：`python -m pressure_score.compare_policy pressure_score/results/policy_1b`
 
+### 7.9 正式輪結果（2026-11-29，`results/20261129T191540Z_1a_policy_compare`）
+
+10 次都有效（起始 swap 0），KV 存放目錄都已刪除。**但 8 次有策略的執行都沒有跑完 600 秒**：7 次在 SSD 寫入達到 5 GB 時引擎停止（`RuntimeError: KV write would exceed --max-write-gb`，約第 450–570 秒；meta 裡的「conversations used up?」是舊的錯誤說明，已改成記錄 stderr 最後一行），ttx seed 2 慢 ramp 在第 448 秒碰到 swap 上限。none 兩次在第 240、250 秒碰到 swap 上限。
+
+**策略 vs none（慢 ramp，共同時間約 240 秒）**：
+
+| | seed 1：none / watermark / ttx | seed 2：none / watermark / ttx |
+|---|---|---|
+| 低於 F + R 的秒數 | 36.5 / 12.3 / 14.5 | 42.5 / 23.8 / 25.5 |
+| swap 寫出（MiB） | 2104 / 756 / 617 | 2063 / 318 / 410 |
+| app 存取 p99 最高（µs） | 4748 / 1294 / 489 | 5240 / 462 / 400 |
+| 受害程式回來時 > 1 ms 的存取 | 60 / 43 / 134 | 542 / 94 / 200 |
+| 受害程式 p99 > 1 ms 的回來 | 0 / 0 / 0 | 0 / 1 / 0 |
+| 首 token 延遲中位數（s） | 4.38 / 4.38 / 4.36 | 3.92 / 4.16 / 4.04 |
+
+整次執行的恢復期（LLM 結束後）受害程式 > 1 ms 的存取：none 1681 / 686，watermark 348 / 296，ttx 23 / 49（none 在第 240 秒左右就停止，所以恢復發生的時間點不同）。
+
+**ttx vs watermark：這一輪沒有測到。** 每次執行 ttx 只提早釋放 0–1 次（慢 ramp 1、0；平台 0、1）。兩個原因：
+1. **系統一直在水位以下**：app 開啟後幾乎每次檢查都是 M ≤ 0，走的是水位規則（每次 61–66 次），TTX 只在 M > 0 時才有作用。
+2. **速率幾乎量不到**：每次釋放後會清掉速率的歷史（7.2），而有一半的檢查都有釋放，所以每次執行只有 1–7 次檢查算得出 r > 0。
+
+因此 ttx 與 watermark 的差異（例如慢 ramp 低於 F + R 的秒數 57.5 vs 43.0、91.3 vs 77.8）是兩次執行之間的雜訊，不是提早釋放造成的。
+
+**KV 不夠守住水位，造成反覆釋放**：app 佔住 3 GiB 之後，常駐的 KV 只剩 0–466 MiB，但缺口仍有 500–1300 MiB。每一輪都把剛讀回的對話再放掉一次（例如 watermark seed 2 第 257–314 秒：讀回 384 MiB → 放掉 466 MiB），整次讀回 4–6.7 GB、寫入約 4.7 GB（約 9.5 MB/s，換算每小時 34 GB）。這就是「跟不上」的情況，但原因是容量不是速度：`cannot_keep_up`（r > u）一次都沒有記錄到。
+
+**判定（7.5）**：
+1. 提早有用：**無法判定**（ttx 幾乎沒有提早釋放）。
+2. 提早的代價：**無法判定**（同上；平台多釋放 +1027 / −3154 MiB 也是雜訊）。
+3. 兩種規則都比不釋放好：**swap 寫出、低於 F + R 的秒數、app 的存取延遲、恢復期的傷害都成立**。受害程式 p99 > 1 ms 的回來次數太少（0–1 次），無法判定。
+4. LLM 代價：首 token 延遲中位數變化在 −1% 到 +6%，成立；**SSD 寫入不成立**：7 次碰到 5 GB 上限。
+
+**要修正的地方**（下一輪前）：
+- 不要在每次釋放後清掉速率歷史：7.7 顯示一批的 RAM 在 0.3 秒內回來，檢查間隔是 1 秒，所以只要求「至少隔 1 秒」就夠了。
+- 讓 LLM 在 app 開啟前高於水位（例如 `--active 4`），TTX 才有 M > 0 的時間可以作用。
+- 防止反覆釋放：最近用過的對話先不放（`ThriftPolicy` 已有 `protect_s`）；「已經沒有可以放的 KV」也要當成跟不上，進入升級。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
