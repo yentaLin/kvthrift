@@ -8,7 +8,10 @@ the middle of a turn swings by up to 1.5 GB with Metal's wired memory.
 
 At each safe point, with A = avail, own = our resident KV (MiB):
 
-    N    = new KV of the next turn + T                 (T = transient, 0 new KV at an idle check)
+    N    = new KV of the next turn + T                 (0 new KV at an idle check)
+    T    = max(transient_mib, transient_per_token_mib * tokens of the turn's conversation): the turn's
+           own temporary buffers grow with the context (formal 1b runs: p90 of the dip beyond the new
+           KV was 0.23-0.29 MiB per token for prompts over 1500 tokens)
     M    = A - F - R - N                               room above the line
     r    = external drop rate (MiB/s), see below
     TTX  = M / r
@@ -68,6 +71,7 @@ class BatchRule:
     floor_frac: float = 0.10
     reserve_mib: float = 1024.0
     transient_mib: float = 512.0
+    transient_per_token_mib: float = 0.0   # T grows with the conversation's length (real.md 7.12): T = max(T0, k * tokens)
     batch_mib: float = 192.0
     reclaim_mibps: float = 600.0    # u: real.md 7.7 (release_timing, 8B: 627-881 MiB/s per 192 MiB batch)
     r_floor_mibps: float = 50.0
@@ -106,9 +110,11 @@ class BatchRule:
         return (r if r >= self.r_floor_mibps else 0.0), len(s)
 
     def check(self, t: float, avail: float, own: float, new_kv_mib: float, dt_next_s: float,
-              releasable_mib: float = math.inf, protected_mib: float = 0.0, weights_loaded_mib: float = 0.0) -> dict:
+              releasable_mib: float = math.inf, protected_mib: float = 0.0, weights_loaded_mib: float = 0.0,
+              context_tokens: int = 0) -> dict:
         floor = self.floor_frac * self.total_mib
-        need = new_kv_mib + self.transient_mib
+        transient = max(self.transient_mib, self.transient_per_token_mib * context_tokens)
+        need = new_kv_mib + transient
         M = avail - floor - self.reserve_mib - need
         self.history.append([t, avail, own, False])
         self.history = self.history[-(4 * self.slopes + 4):]
@@ -122,7 +128,7 @@ class BatchRule:
                "releasable_mib": releasable_mib, "shortfall_mib": max(0.0, projected - coverable),
                "cannot_keep_up": r > self.reclaim_mibps, "reason": "hold", "release_mib": 0.0,
                "level": 0, "need_full_mib": max(0.0, -M + r * H), "whole_conversations": False,
-               "include_protected": False, "weights_mib": 0.0, "weights_blocked": False}
+               "include_protected": False, "weights_mib": 0.0, "weights_blocked": False, "transient_mib": transient}
         if self.mode == "dynamic":
             extra = min(self.batch_mib, r * H)
             base = math.ceil(max(0.0, -M) / self.batch_mib)

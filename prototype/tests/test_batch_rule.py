@@ -175,6 +175,14 @@ class BatchRuleTest(unittest.TestCase):
         out = r.check(71.0, 2174.4, 500.0, 0.0, 1.0, 100.0, 0.0, 4500.0)
         self.assertGreater(out["weights_mib"], 0.0)
 
+    def test_transient_grows_with_context(self):
+        r = rule("watermark", transient_per_token_mib=0.25)
+        out = r.check(0.0, 5000.0, 500.0, 0.0, 1.0, context_tokens=1000)
+        self.assertEqual(out["transient_mib"], 512.0)                         # short: the floor T0
+        out = r.check(2.0, 5000.0, 500.0, 0.0, 1.0, context_tokens=4000)
+        self.assertEqual(out["transient_mib"], 1000.0)
+        self.assertAlmostEqual(out["M_mib"], 5000.0 - 0.10 * TOTAL - 1024.0 - 1000.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

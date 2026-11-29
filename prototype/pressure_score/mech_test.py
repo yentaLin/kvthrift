@@ -51,18 +51,29 @@ def abba(pair: tuple) -> tuple:
     return (a, b, b, a)
 
 
+_LAST_EVENT = {}
+
+
 def episode_of(path: str) -> tuple:
     """(episode index, app open?, time of the last event) from app_load's events file;
-    (-1, False, None) before the app starts."""
+    (-1, False, None) before the app starts.  The app writes the file while we read it: a line caught
+    half written is skipped and the last complete reading is returned."""
     try:
         with open(path) as f:
-            rows = list(csv.DictReader(f))
+            text = f.read()
     except FileNotFoundError:
         return -1, False, None
-    if not rows:
-        return -1, False, None
-    last = rows[-1]
-    return int(last["episode"]), last["event"] in ("start", "full"), float(last["t_mono"])
+    lines = text.split("\n")
+    complete = [ln.rstrip("\r") for ln in lines[:-1]]          # the piece after the last newline may be partial
+    if len(complete) < 2 or complete[0] != "t_mono,episode,event":
+        return _LAST_EVENT.get(path, (-1, False, None))
+    try:
+        t, k, ev = complete[-1].split(",")
+        out = (int(k), ev in ("start", "full"), float(t))
+    except ValueError:
+        return _LAST_EVENT.get(path, (-1, False, None))
+    _LAST_EVENT[path] = out
+    return out
 
 
 def analyse(run: str, s: dict) -> tuple:
@@ -86,11 +97,20 @@ def analyse(run: str, s: dict) -> tuple:
         a, full, free = e.get("start"), e.get("full"), e.get("free")
         if a is None:
             continue
-        b = (free if free is not None else t_stop) + 3.0           # the app's open time plus 3 s (the restore comes later)
+        end = free if free is not None else t_stop
+        if end is None:
+            continue
+        b = end + 3.0                                               # the app's open time plus 3 s (the restore comes later)
         complete = full is not None and free is not None and t_stop is not None and t_stop >= b
         w = sig[(sig["t_mono"] >= a) & (sig["t_mono"] < b)]
         c = ck[(ck["t_mono"] >= a) & (ck["t_mono"] < b)]
+        first = c.iloc[0] if len(c) else None    # the state each episode starts from (should match across arms)
         rows.append({"episode": int(k), "arm": order[int(k) % 4], "complete": bool(complete),
+                     "kv_at_start_mib": round(float(first["own_mib"] - first["weights_loaded_mib"]), 0)
+                     if first is not None and "weights_loaded_mib" in c else np.nan,
+                     # the row is written after that check acted: take back what it unloaded itself
+                     "weights_out_at_start_mib": round(float(first["weights_out_mib"] - first["weights_unloaded_mib"]), 0)
+                     if first is not None and "weights_out_mib" in c else np.nan,
                      "s_below_line": round(float((w["A"] < line).sum() * dt), 2),
                      "min_avail_mib": round(float(w["A"].min()), 0) if len(w) else np.nan,
                      "swap_written_mib": round(float(w["so"].max() - w["so"].min()), 0) if len(w) else np.nan,

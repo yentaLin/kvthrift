@@ -89,6 +89,7 @@ def main():
     ap.add_argument("--check-s", type=float, default=1.0)
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
+    ap.add_argument("--transient-per-token-mib", type=float, default=0.25)
     ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--rep", type=int, default=1)
     ap.add_argument("--baseline-s", type=float, default=20.0)
@@ -157,7 +158,8 @@ def main():
                                    "--think-max-s", str(a.think_max_s),
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
                                    "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes),
-                                   "--resume-wait-s", str(a.resume_wait_s)]
+                                   "--resume-wait-s", str(a.resume_wait_s),
+                                   "--transient-per-token-mib", str(a.transient_per_token_mib)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else []),
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)

@@ -117,7 +117,8 @@ class BatchController:
               "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
               "released_ctxs", "level", "need_full_mib", "weights_loaded_mib", "weights_unloaded_mib",
-              "weights_out_mib", "unload_s", "weights_blocked", "weights_reloaded_mib", "resumed_without_room"]
+              "weights_out_mib", "unload_s", "weights_blocked", "weights_reloaded_mib", "resumed_without_room",
+              "transient_mib", "weights_deferred_mib"]
 
     def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0, **kw):
         from mzmac.thrift.policy import ThriftPolicy
@@ -140,7 +141,8 @@ class BatchController:
         """Expected time to the next safe point if a turn with new_tokens starts now."""
         return self.eng.profile.alpha * new_tokens + self.decode_s
 
-    def check(self, kind: str, ctx_id: str = None, new_tokens: int = 0, dt_next_s: float = 1.0) -> dict:
+    def check(self, kind: str, ctx_id: str = None, new_tokens: int = 0, dt_next_s: float = 1.0,
+              context_tokens: int = 0) -> dict:
         from .batch_rule import BatchRule
         row = self.tail.poll()
         if row is None:
@@ -163,12 +165,16 @@ class BatchController:
         releasable = sum(kv.col_resident_bytes(c) for c in kv.columns.values() if id(c) not in exclude) / 2**20
         protected_mib = sum(kv.col_resident_bytes(c) for c in protected.values() if id(c) not in running) / 2**20
         out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable,
-                              protected_mib, w_loaded)
+                              protected_mib, w_loaded, context_tokens)
         out.update(t_mono=now, kind=kind, mode=self.rule.mode + ("+tiers" if self.rule.tiers else ""), ctx=ctx_id,
                    freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0, extra_released_mib=0.0,
                    protected_mib=protected_mib, weights_loaded_mib=w_loaded, weights_unloaded_mib=0.0,
-                   weights_out_mib=w_out, unload_s=0.0, weights_reloaded_mib=reloaded,
+                   weights_out_mib=w_out, unload_s=0.0, weights_reloaded_mib=reloaded, weights_deferred_mib=0.0,
                    resumed_without_room=self.resumed_without_room)
+        if kind == "turn" and out.get("weights_mib", 0) > 0:
+            # the turn about to run needs every weight layer: unloading now only makes it reload them at
+            # once.  Weights are unloaded at idle checks only; the turn check releases KV.
+            out["weights_deferred_mib"], out["weights_mib"] = out["weights_mib"], 0.0
         if out.get("include_protected"):          # level 3: only the running conversation is kept
             exclude = running
         if out.get("whole_conversations"):        # level 2: round up to whole conversations
@@ -258,7 +264,7 @@ class BatchController:
                 held += 1
         n_new = len(toks) - held
         since = time.monotonic() - self.last_release[ctx_id] if ctx_id in self.last_release else None
-        out = self.check("turn", ctx_id, n_new, self.turn_s(n_new))
+        out = self.check("turn", ctx_id, n_new, self.turn_s(n_new), context_tokens=len(toks))
         return {"avail_mib": out.get("avail_mib"), "need_mib": out.get("need_mib"),
                 "deficit_mib": -out["M_mib"] if out else None, "freed_mib": out.get("freed_mib", 0.0),
                 "written_mib": out.get("written_mib", 0.0), "release_s": out.get("release_s", 0.0),
@@ -347,6 +353,8 @@ def main():
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
+    ap.add_argument("--transient-per-token-mib", type=float, default=0.25,
+                    help="T = max(--transient-mib, this * tokens of the turn's conversation); 0 = fixed T")
     ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=600.0)
@@ -386,6 +394,7 @@ def main():
         if a.policy in ("watermark", "ttx", "dynamic"):
             rule = BatchController(eng, a.signals, a.policy, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
                                    floor_frac=a.floor_frac, reserve_mib=a.reserve_mib, transient_mib=a.transient_mib,
+                                   transient_per_token_mib=a.transient_per_token_mib,
                                    batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
                                    protect_s=a.protect_s, slopes=a.r_slopes, tiers=a.tiers,
                                    allow_weights=a.allow_weights)

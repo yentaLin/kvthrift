@@ -463,6 +463,15 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - 原因：**40 次 swap 中 38 次是在一輪請求進行中開始的**，那些請求的 prompt 中位數 3131 token（四分位 2313–3717）。7.1 已量到 prompt > 3000 token 時，一輪之內 avail 會再掉 641 MiB（中位數，p90 891 MiB），超過 T = 512 MiB。
 - 所以服務時剩下的 swap 主要是**我們自己這一輪的暫存緩衝區**造成的，要在請求開始前處理：T 依 prompt 長度估計，而不是更早的 free 警戒。閒置時（機制測試）每次都有安全點，free 警戒才有用。
 
+**兩項修改（2026-11-29）**：
+
+1. **T 依對話長度估計**：T = max(512 MiB, 0.25 MiB × 這一輪對話的 token 數)（`--transient-per-token-mib`，預設 0.25；設 0 回到固定 T）。依據正式輪 780 輪：一輪之內 avail 比開始時多掉的量（扣掉新 KV）隨長度增加，prompt 3000–4000 token 時 p90 為 1087 MiB；prompt > 1500 token 的 p90 每 token 為 0.288（seed 1）、0.231（seed 2）MiB，取中間的 0.25。離線回看（同一批資料，不是獨立驗證）：請求前的檢查會要求釋放的「後來 swap 的請求」從 27/32 增加到 31/32，代價是要求釋放的請求從 41% 增加到 48%。27/32 也說明：大部分 swap 的請求在開始前其實已經被要求釋放，問題還包括放不夠（KV 不夠或反覆釋放），不只是估得太小。
+2. **權重只在閒置時卸載**：請求前的檢查不卸載權重（這一輪馬上要用到全部權重，卸載只會讓它立刻讀回），只放 KV，原本要卸載的量記在 `weights_deferred_mib`。1B plumbing（強迫第 3 級）：請求前檢查延後 2088 MiB、卸載 0；閒置檢查卸載 522 MiB；讀回後的 60 秒冷卻擋下了 45 次閒置檢查的再次卸載。
+
+另外：
+- 機制測試的 `episodes.csv` 加上每個事件開始時的 KV 與已卸載的權重（`kv_at_start_mib`、`weights_out_at_start_mib`，取該事件第一次檢查動作之前的狀態），用來確認兩種規則的起點相同。
+- 修正一個偶發錯誤：機制測試讀 app 的事件檔時，可能讀到寫到一半的行而中止（`KeyError: 'episode'`）。現在只讀完整的行，讀不到時沿用上一次的結果。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
