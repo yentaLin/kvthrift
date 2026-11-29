@@ -303,7 +303,12 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - 每一輪記錄 `since_release_s`；`compare_policy` 算「放掉後 30 秒內又讀回」的量（反覆釋放的指標）。
 - 另一個 app 可以在一次執行裡開關多次（`--app-episodes`），`compare_policy` 會逐事件配對（`episode_pairs.csv`、`episode_summary.csv`）。
 
-**第一次篩選的設定**：8B、`--active 4`、WildChat 思考時間；app 以 100 MiB/s 長到 2 GiB（明顯高於 r 的門檻 50 MiB/s）、維持 20 秒、關 40 秒，從第 60 秒開始共 4 次；受害程式 idle-return（不可壓縮、每 20 秒）；`--protect-s 15`；施壓 400 秒；swap 上限 2 GiB。watermark vs dynamic × seed 1、2，共 4 次，約 35 分鐘。
+**第一次篩選的設定**（2026-11-29 依短測試修改，執行前寫下）：8B、`--active 4`、WildChat 思考時間；app 以 100 MiB/s 長到 2 GiB（明顯高於 r 的門檻 50 MiB/s）、維持 20 秒、關 40 秒，**從第 180 秒開始**共 4 次；受害程式 idle-return（不可壓縮、每 20 秒）；**`--protect-s 5`**；**施壓 460 秒**；swap 上限 2 GiB。watermark vs dynamic × seed 1、2，共 4 次，**每次都重開機**，約 50 分鐘。
+
+為什麼改（短測試 `results/screen/20261129T203737Z_dynamic_quick`，探索性，不納入結果）：
+- **不重開機連續跑行不通**：第一次執行留下 3.7 GB swap，第二次一開始就超過 1 GiB 而不合格。只要有壓力，每次都要重開機；`screen.py` 只適合不會造成 swap 的設定。
+- **KV 太少**：第 75 秒時 KV 只有 124–209 MiB，所以 app 延到第 180 秒（第三次校準時 KV 約 1.4 GB）才開啟。
+- **保護鎖住大部分 KV**：15 秒的保護下，受保護的 KV 最多 209 MiB，幾乎是全部；思考時間中位數約 10 秒，所以改成 5 秒。
 
 **篩選標準**：
 1. **機制有動作**：dynamic 在 app 開啟期間（每個事件從 start 到 free，`checks_open`，不含關閉的 40 秒）至少 20% 的檢查量得到 r（`checks_open_with_rate`），而且至少一半的事件**實際多放出** KV（`extra_released_mib` > 0，不是只有要求多放）。不符合就先修，不做深度測試。
