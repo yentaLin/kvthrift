@@ -10,11 +10,12 @@ No WildChat replay and no think time: those add noise but are not what the quest
     3. the engine stays idle and the batch controller checks every --check-s (llm_load.BatchController,
        the same code as the real runs).  The rule switches per episode in ABBA order:
        watermark, dynamic, dynamic, watermark (repeated for more episodes)
-    4. while the app is closed, every conversation is used once (1 token), which brings released KV
-       back from the SSD: each episode starts with the same KV in memory
+    4. while the app is closed (--restore-delay-s after it freed its memory), every conversation is
+       used once (1 token), which brings released KV back from the SSD: each episode starts with the
+       same KV in memory
 
-Per episode (episodes.csv): seconds below F + R while the app is open and in the 10 s after it
-closes, lowest avail, swap written, checks with a measured rate, KV released and the part the trend
+Per episode (episodes.csv): seconds below F + R while the app is open and in the 3 s after it
+closes (the restore, which comes later, is not part of the episode), lowest avail, swap written, checks with a measured rate, KV released and the part the trend
 added (extra_released_mib), SSD written, restore time.  summary.csv: dynamic minus watermark per
 ABBA block.  Safety: stops when more than --max-swapout-mib was swapped out since the start, at
 critical pressure, or when the sampler is silent for 2 s.  --max-write-gb caps SSD writes; the KV
@@ -41,16 +42,17 @@ ABBA = ("watermark", "dynamic", "dynamic", "watermark")
 
 
 def episode_of(path: str) -> tuple:
-    """(episode index, app open?) from app_load's events file; (-1, False) before the app starts."""
+    """(episode index, app open?, time of the last event) from app_load's events file;
+    (-1, False, None) before the app starts."""
     try:
         with open(path) as f:
             rows = list(csv.DictReader(f))
     except FileNotFoundError:
-        return -1, False
+        return -1, False, None
     if not rows:
-        return -1, False
+        return -1, False, None
     last = rows[-1]
-    return int(last["episode"]), last["event"] in ("start", "full")
+    return int(last["episode"]), last["event"] in ("start", "full"), float(last["t_mono"])
 
 
 def analyse(run: str, s: dict) -> tuple:
@@ -73,7 +75,7 @@ def analyse(run: str, s: dict) -> tuple:
         a, full, free = e.get("start"), e.get("full"), e.get("free")
         if a is None:
             continue
-        b = (free if free is not None else t_stop) + 10.0          # the app's open time plus 10 s after it closes
+        b = (free if free is not None else t_stop) + 3.0           # the app's open time plus 3 s (the restore comes later)
         complete = full is not None and free is not None and t_stop is not None and t_stop >= b
         w = sig[(sig["t_mono"] >= a) & (sig["t_mono"] < b)]
         c = ck[(ck["t_mono"] >= a) & (ck["t_mono"] < b)]
@@ -112,11 +114,14 @@ def main():
     ap.add_argument("--model", default="mlx-community/Llama-3.1-8B-Instruct-4bit")
     ap.add_argument("--contexts", type=int, default=6)
     ap.add_argument("--kv-mib", type=float, default=1536.0, help="KV to build before the app opens")
-    ap.add_argument("--app-mib", type=int, default=1024, help="small enough that the KV built can cover it")
+    ap.add_argument("--app-mib", type=int, default=2560,
+                    help="more than the room above the line after the KV is built (~1.8 GiB on 8B), less than room + KV")
     ap.add_argument("--app-rate-mibps", type=float, default=100.0)
     ap.add_argument("--episodes", type=int, default=4)
     ap.add_argument("--hold-s", type=float, default=15.0)
     ap.add_argument("--off-s", type=float, default=25.0)
+    ap.add_argument("--restore-delay-s", type=float, default=5.0,
+                    help="seconds after the app closes before the conversations come back (its memory must be free first)")
     ap.add_argument("--settle-s", type=float, default=20.0, help="idle checks before the app first opens")
     ap.add_argument("--check-s", type=float, default=1.0)
     ap.add_argument("--batch-mib", type=float, default=192.0)
@@ -178,7 +183,7 @@ def main():
         events = os.path.join(run, "app_events.csv")
         t_app = time.monotonic() + a.settle_s
         grow = a.app_mib / a.app_rate_mibps
-        t_end = t_app + a.episodes * (grow + a.hold_s + a.off_s) + 12.0   # the last episode needs 10 s after it closes
+        t_end = t_app + a.episodes * (grow + a.hold_s + a.off_s) + 5.0
         restored_for = -1
         reason = None
         while time.monotonic() < t_end:
@@ -189,12 +194,12 @@ def main():
                                         "--timeout", str(t_end - t_app + 30), "--out", os.path.join(run, "app.csv")],
                                        cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
                 wait_ready(app, "app")
-            k, is_open = episode_of(events)
+            k, is_open, t_ev = episode_of(events)
             mode = ABBA[max(k, 0) % 4]
             if ctrl.rule is not None:
                 ctrl.rule.mode = mode
             ctrl.policy_name = mode
-            if k >= 0 and not is_open and restored_for < k:
+            if k >= 0 and not is_open and restored_for < k and time.monotonic() - t_ev >= a.restore_delay_s:
                 # the app is closed: every conversation comes back once, so the next episode starts with
                 # the same KV in memory (released KV is read back from the SSD)
                 t0 = time.monotonic()
