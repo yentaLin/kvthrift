@@ -205,6 +205,16 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 
 **下一次校準**：同樣的設定、開啟清 cache。如果 LLM 在 app 開啟前仍然碰到水位，改成 `--active 4`；如果 app 開啟後 none 沒有碰到水位，把 app 加到 4 GiB。
 
+**第二次校準**（`results/calib/20261129T044430Z_…`，同樣設定、開啟清 cache）：
+
+- **清 cache 有效**：非 KV footprint 整段維持在 5.4–5.8 GB（第一次漲到 8.8 GB），清一次 0.00–0.07 秒。
+- **app 開啟前**：沒有 swap，avail 低於 F + R（2662 MiB）只有 1.25 秒。但請求前的缺口（含 T 與新 KV）在 28 輪中有 14 輪是正的（中位數 28 MiB），所以 watermark 與 ttx 在 app 開啟前就會放幾批。這兩種策略在 app 開啟前的行為相同（沒有外部下降，r = 0），比較 ttx vs watermark 不受影響；不改 `--active`。
+- **app 開啟後**：ramp 實際約 51 MiB/s。avail 低於 F + R 的時間 26 / 52 秒，最低 1938 MiB；第 205 秒（app 約 1.3 GB）開始 swap，第 232 秒（app 2.6 GB）swap 寫出超過 1 GiB 而停止。
+- **仍然沒有傷害**：受害程式回來時 p99 最高 166 µs（第 201 秒，65 次 > 1 ms 的存取）；app 自己的存取 p99 最高 646 µs。
+- 可能的原因：受害程式的冷區是 `mixed` 資料，會被壓縮而不是換到 SSD，解壓只要幾十到幾百 µs。1a 控制組也是「可壓縮的壓力不造成傷害」。
+
+**依 7.3 事先寫下的條件調整**：none 在出現傷害之前就碰到 swap 上限，所以 **swap 寫入上限改為 2 GiB**（`--max-swapout-mib 2048`）。同時**受害程式改用不可壓縮的資料**（`--victim-data random`），冷區被擠出時會進 swap，回來才會真的變慢。兩項都在第三次校準確認；正式輪所有策略都用同樣設定。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
