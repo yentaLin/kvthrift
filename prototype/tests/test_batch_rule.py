@@ -100,6 +100,27 @@ class BatchRuleTest(unittest.TestCase):
         self.assertAlmostEqual(out["projected_need_mib"], 100 * (1 + 192 / 180) + 200, places=3)
         self.assertAlmostEqual(out["shortfall_mib"], out["projected_need_mib"] - 50.0, places=3)
 
+    def test_old_slopes_expire(self):
+        r = rule("dynamic", max_age_s=10.0)
+        r.check(0.0, 5000.0, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 4600.0, 500.0, 0.0, 1.0)              # 200 MiB/s while the app grows
+        self.assertEqual(out["r_mibps"], 200.0)
+        for t in (4.0, 8.0, 12.0):                               # every later interval starts with our release
+            r.released()
+            out = r.check(t, 4600.0, 500.0, 0.0, 1.0)
+        self.assertEqual(out["r_mibps"], 200.0 if 12.0 - 2.0 <= 10.0 else 0.0)
+        r.released()
+        out = r.check(13.0, 4600.0, 500.0, 0.0, 1.0)             # the ramp slope ended 11 s ago: expired
+        self.assertEqual(out["r_mibps"], 0.0)
+        self.assertEqual(out["extra_batches"], 0)
+
+    def test_dynamic_reports_watermark_share(self):
+        r = rule("dynamic")
+        r.check(0.0, 3500.0, 500.0, 0.0, 1.0)
+        out = r.check(2.0, 2900.0, 500.0, 0.0, 1.0)              # watermark part: 2 batches
+        self.assertEqual(out["base_release_mib"], 2 * 192.0)
+        self.assertEqual(out["release_mib"] - out["base_release_mib"], 192.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,18 +54,22 @@ class BatchRule:
     r_floor_mibps: float = 50.0
     min_gap_s: float = 1.0
     slopes: int = 3
+    max_age_s: float = 10.0         # a slope older than this no longer describes what the other program does
     history: list = field(default_factory=list)     # [t, avail_mib, own_mib, released_after]
 
     def __post_init__(self):
         assert self.mode in MODES
 
     def rate(self) -> tuple:
-        """(r, number of slopes used) from the history, newest last."""
+        """(r, number of slopes used) from the history, newest last.  Only slopes that end within
+        max_age_s of the newest reading count: when the intervals since are all skipped (our own
+        releases), an old ramp slope must not keep asking for more after the other program stopped."""
         s = []
         last = None
+        now = self.history[-1][0] if self.history else 0.0
         for h in self.history:
             if last is not None and h[0] - last[0] >= self.min_gap_s:
-                if not last[3]:
+                if not last[3] and now - h[0] <= self.max_age_s:
                     s.append(((last[1] - h[1]) - (h[2] - last[2])) / (h[0] - last[0]))
                 last = h
             elif last is None:
@@ -91,18 +95,20 @@ class BatchRule:
         projected = max(0.0, r * H - M)
         coverable = min(releasable_mib, self.reclaim_mibps * H)
         out = {"avail_mib": avail, "own_mib": own, "need_mib": need, "M_mib": M, "r_mibps": r, "r_slopes": n,
-               "ttx_s": ttx, "L_s": H, "extra_mib": 0.0, "extra_batches": 0, "projected_need_mib": projected,
+               "ttx_s": ttx, "L_s": H, "extra_mib": 0.0, "extra_batches": 0, "base_release_mib": 0.0, "projected_need_mib": projected,
                "releasable_mib": releasable_mib, "shortfall_mib": max(0.0, projected - coverable),
                "cannot_keep_up": r > self.reclaim_mibps, "reason": "hold", "release_mib": 0.0}
         if self.mode == "dynamic":
             extra = min(self.batch_mib, r * H)
             base = math.ceil(max(0.0, -M) / self.batch_mib)
             total = math.ceil(max(0.0, -M + extra) / self.batch_mib)
-            out.update(extra_mib=extra, extra_batches=total - base)   # what the trend added: 0 or 1 batch
+            out.update(extra_mib=extra, extra_batches=total - base,   # what the trend asked for: 0 or 1 batch
+                       base_release_mib=base * self.batch_mib)       # what the watermark rule alone asks for
             if total > 0:
                 out.update(reason="below" if base > 0 else "dynamic", release_mib=total * self.batch_mib)
         elif M <= 0:
             out.update(reason="below", release_mib=math.ceil(-M / self.batch_mib) * self.batch_mib)
+            out["base_release_mib"] = out["release_mib"]
         elif self.mode == "ttx" and ttx <= H:
             out.update(reason="early", release_mib=self.batch_mib)
         return out

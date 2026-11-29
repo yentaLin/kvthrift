@@ -113,7 +113,7 @@ class BatchController:
     the analysis can count KV read back soon after it was released."""
 
     FIELDS = ["t_mono", "kind", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
-              "L_s", "extra_mib", "extra_batches", "projected_need_mib", "releasable_mib", "protected_mib",
+              "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
               "released_ctxs"]
 
@@ -154,6 +154,7 @@ class BatchController:
         releasable = sum(kv.col_resident_bytes(c) for c in kv.columns.values() if id(c) not in exclude) / 2**20
         out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable)
         out.update(t_mono=now, kind=kind, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0,
+                   extra_released_mib=0.0,
                    protected_mib=sum(kv.col_resident_bytes(c) for c in protected.values()) / 2**20)
         if out["release_mib"] > 0:
             before = {cid: kv.resident_bytes(c) for cid, c in kv.contexts.items()}
@@ -161,6 +162,8 @@ class BatchController:
             st = self.policy.release(self.eng, int(out["release_mib"] * 2**20), time.time(), exclude=frozenset(exclude))
             out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
                        release_s=time.perf_counter() - t0)
+            if out.get("extra_batches"):          # what the trend actually freed beyond the watermark's share
+                out["extra_released_mib"] = max(0.0, out["freed_mib"] - out["base_release_mib"])
             hit = [cid for cid, c in kv.contexts.items() if kv.resident_bytes(c) < before.get(cid, 0)]
             for cid in hit:
                 self.last_release[cid] = now

@@ -306,10 +306,16 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 **第一次篩選的設定**：8B、`--active 4`、WildChat 思考時間；app 以 100 MiB/s 長到 2 GiB（明顯高於 r 的門檻 50 MiB/s）、維持 20 秒、關 40 秒，從第 60 秒開始共 4 次；受害程式 idle-return（不可壓縮、每 20 秒）；`--protect-s 15`；施壓 400 秒；swap 上限 2 GiB。watermark vs dynamic × seed 1、2，共 4 次，約 35 分鐘。
 
 **篩選標準**：
-1. **機制有動作**：dynamic 在 app 開啟期間至少 20% 的檢查量得到 r，而且至少一半的事件有 `extra_batches` > 0。不符合就先修，不做深度測試。
+1. **機制有動作**：dynamic 在 app 開啟期間至少 20% 的檢查量得到 r，而且至少一半的事件**實際多放出** KV（`extra_released_mib` > 0，不是只有要求多放）。不符合就先修，不做深度測試。
 2. **有壓力**：watermark 至少一半的事件會低於 F + R。不符合代表負載太輕，加大 app 再篩一次。
 3. **值得深度測試**：在完整配對的事件中（最多 8 個），dynamic 低於 F + R 的秒數至少 6 個比較少、中位數差 < 0，而且每個事件的 SSD 寫入中位數不超過 watermark 的 120%。
 4. 其他情況：記錄結果，不做深度測試。
+
+**篩選前的修正（審查，2026-11-29）**：
+- **最後一個事件**：每個事件長度 = 成長時間 + 維持 + 關閉；最後一個事件沒有下一個開始點，也用這個長度。執行在事件結束前停止（安全機制或引擎結束）就標為不完整，不進配對。原本最後一個事件永遠被算成完整。
+- **實際多放 vs 要求多放**：`extra_batches` 只是規則要求多放的批數；KV 不夠時實際放不出來。新增 `base_release_mib`（水位規則本身要放的量）與 `extra_released_mib` = max(0, 實際放出 − 水位規則的量)。1B plumbing：要求多放 16 批，實際多放 0 MiB（KV 已放光）。篩選標準 1 改用實際多放。
+- **起始 swap 不合格的執行**：`valid: false` 的執行仍列在 runs.csv，但不進配對與逐事件比較，並印出名單。
+- **過時的下降率**：只採用結束時間在 10 秒內的斜率（`max_age_s`）。原本當之後的區間都因為我們的釋放而被排除時，app 關閉後仍會沿用成長期的斜率繼續要求多放。
 
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
