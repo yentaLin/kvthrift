@@ -7,8 +7,14 @@ WildChat (allenai/WildChat, public) conversations are replayed in the engine wit
 policy, so every conversation's KV stays resident and memory use grows with real text.
 `--active` conversations are interleaved turn by turn; when one ends, the next starts.  Each turn
 resends the conversation so far (the real user and assistant text, chat template) and generates
-`--gen-tokens` tokens: the KV holds the real replies, not the generated ones.  There is no think
-time between turns: the replay compresses time to build pressure inside one run.
+`--gen-tokens` tokens: the KV holds the real replies, not the generated ones.  By default there is
+no think time between turns: the replay compresses time to build pressure inside one run.
+
+--think fixed|wildchat gives every conversation a think time after each of its turns (--think-s, or
+a WildChat inter-turn gap times --think-scale, clipped to [--think-min-s, --think-max-s]; gaps from
+Mac_mzcache/results/wildchat_gaps.json, the "eval" half, seeded).  The engine runs whichever active
+conversation is ready first and waits when none is; while it waits, the batch controller checks
+every --check-s (the engine is idle: a safe point).  A new conversation is ready when its slot frees.
 
 Loads the model, prints "ready <pid>", then waits for a line "go" on stdin and replays until
 SIGTERM, or until the conversations run out.  One row per turn in --out.  The KV store
@@ -35,7 +41,8 @@ WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ctx_tokens",
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
-          "restore_read_mib", "stall_s", "recomputed_tokens"]
+          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s"]
+GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
 
 
 class DeficitRule:
@@ -170,6 +177,18 @@ class BatchController:
             self.check("idle", None, 0, check_s)
 
 
+def make_think(a):
+    """Think time after a turn: 0, --think-s, or a scaled WildChat gap (seeded)."""
+    if a.think == "none":
+        return lambda: 0.0
+    if a.think == "fixed":
+        return lambda: a.think_s
+    import json
+    gaps = json.load(open(GAPS))["eval"]["gaps"]
+    rng = random.Random(a.seed)
+    return lambda: min(a.think_max_s, max(a.think_min_s, rng.choice(gaps) * a.think_scale))
+
+
 def pick_conversations(path: str, n: int, seed: int, min_turns: int, min_chars: int) -> list:
     """Up to n non-toxic WildChat conversations with at least min_turns turns and min_chars of
     text, in a seeded random order.  Returns [(conversation_hash, [message dicts])]."""
@@ -226,7 +245,11 @@ def main():
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=180.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
-    ap.add_argument("--think-s", type=float, default=0.0, help="fixed wait after every turn (idle checks inside)")
+    ap.add_argument("--think", choices=["none", "fixed", "wildchat"], default="none")
+    ap.add_argument("--think-s", type=float, default=0.0, help="--think fixed: think time after every turn")
+    ap.add_argument("--think-scale", type=float, default=0.1, help="--think wildchat: gap multiplier")
+    ap.add_argument("--think-min-s", type=float, default=2.0)
+    ap.add_argument("--think-max-s", type=float, default=60.0)
     ap.add_argument("--check-s", type=float, default=1.0, help="idle check interval during --think-s")
     ap.add_argument("--checks", default=None, help="watermark / ttx: one row per check (default: next to --out)")
     a = ap.parse_args()
@@ -262,21 +285,34 @@ def main():
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
+            think = make_think(a)
             active, nxt = [], 0
             while not stop["now"]:
                 while len(active) < a.active and nxt < len(queue):
-                    active.append({"i": nxt, "hash": queue[nxt][0], "prompts": queue[nxt][1], "turn": 0})
+                    active.append({"i": nxt, "hash": queue[nxt][0], "prompts": queue[nxt][1], "turn": 0,
+                                   "ready": time.monotonic()})
                     nxt += 1
                 if not active:
                     break                          # every conversation replayed
-                c = active.pop(0)
+                c = min(active, key=lambda x: x["ready"])
+                active.remove(c)
+                t_wait = time.monotonic()
+                if c["ready"] > t_wait:            # every active conversation is thinking: the engine idles
+                    if isinstance(rule, BatchController):
+                        rule.wait(c["ready"] - t_wait, a.check_s, stop)
+                    else:
+                        while not stop["now"] and time.monotonic() < c["ready"]:
+                            time.sleep(min(0.1, c["ready"] - time.monotonic()))
+                    if stop["now"]:
+                        break
+                wait_s = time.monotonic() - t_wait
                 toks = c["prompts"][c["turn"]]
                 t_start = time.monotonic()
                 pre = rule.before(f"c{c['i']}", toks) if rule else {}
                 r = eng.generate_from_prompt(f"c{c['i']}", toks, max_tokens=a.gen_tokens)
                 sw = r.swapin
                 w.writerow({**pre, "t_start": t_start, "restore_read_mib": sw.read_bytes / 2**20, "stall_s": sw.stall_s,
-                            "recomputed_tokens": sw.recomputed_tokens,
+                            "recomputed_tokens": sw.recomputed_tokens, "wait_s": wait_s, "think_s": c.get("think", 0.0),
                             "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
                             "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
                             "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
@@ -285,10 +321,8 @@ def main():
                 f.flush()
                 if isinstance(rule, BatchController):
                     rule.after(r)
-                    if a.think_s > 0:
-                        rule.wait(a.think_s, a.check_s, stop)
-                elif a.think_s > 0:
-                    time.sleep(a.think_s)
+                c["think"] = think()
+                c["ready"] = time.monotonic() + c["think"]
                 c["turn"] += 1
                 if c["turn"] < len(c["prompts"]):
                     active.append(c)

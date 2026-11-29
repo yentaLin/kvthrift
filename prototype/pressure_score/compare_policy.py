@@ -1,21 +1,26 @@
-"""Paired comparison of the MiB-deficit rule on real-workload runs (real.md, section 6).
+"""Paired comparison of release policies on real-workload runs (real.md, sections 6 and 7).
 
     python -m pressure_score.compare_policy [pressure_score/results/policy]
 
-Reads every run_real run under the path.  Runs with the same seed and rep, one with
---policy none and one with --policy deficit, form a pair.  Each run is cut at its safety stop
-(or at the end of the pressure window); a pair is also compared over the seconds both runs lasted
-("common window"), because the run without the rule may stop earlier.
+Reads every run_real run under the path.  Runs with the same seed, rep and setting (other app,
+think time) form a group, one run per policy (none, deficit, watermark, ttx, ...).  Inside a group
+each policy is compared with "none", and "ttx" also with "watermark" (the 1b question: does
+starting one batch early help?).  Each run is cut at its safety stop (or at the end of the
+pressure window); a comparison uses the seconds both runs lasted ("common window"), because the
+run without a rule may stop earlier.
 
 Writes results/<UTC>_1a_policy_compare/ with
     runs.csv     one row per run (whole window)
-    paired.csv   one row per pair and metric: none, deficit, deficit - none (common window)
-    fig_policy.png   avail and victim returns over time, one panel per pair
+    paired.csv   one row per comparison and metric: a, b, a - b (common window)
+    fig_policy.png   avail, victim returns and the other app's touches over time, one column per group
     meta.json
-Metrics: seconds with avail below floor + reserve, lowest avail, swap written (sampler's swap-out
-counter), victim returns (idle-then-return victim: p99 and slowest touch of each return, returns
-with p99 > 1 ms), 1a harm onsets, LLM turns and time to first token, KV released and written to
-the SSD, KV read back, restore stalls.
+Metrics: seconds with avail below floor + reserve and below the floor alone, lowest avail, swap
+written (sampler's swap-out counter), victim returns (idle-then-return victim: p99 and slowest
+touch of each return, returns with p99 > 1 ms, also after the other app opened), 1a harm onsets,
+LLM turns, time to first token and time spent waiting for think time, KV released and written to
+the SSD, KV read back, restore stalls; with checks.csv (batch controller): early and watermark
+releases, checks with cannot_keep_up, and the release sums from the checks; with app.csv (other
+app): its touch rounds with p99 > 1 ms, its worst p99, slow touches, memory held.
 """
 
 import argparse
@@ -30,6 +35,11 @@ import pandas as pd
 from . import dataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39"}
+SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
+        "slow_returns_after_app", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
+        "llm_turns", "ttft_median_s", "ttft_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
+        "kv_released_mib", "ssd_written_mib", "release_s", "restore_stall_s", "recomputed_tokens"]
 
 
 def run_frames(d):
@@ -42,6 +52,7 @@ def run_frames(d):
     ph = pd.read_csv(os.path.join(d, "phases.csv")).set_index("phase")["t_mono"]
     t0 = ph["pressure"]
     t1 = meta.get("abort_t_mono") or ph.get("recovery")
+    meta["t_app"] = ph.get("app")
     llm = pd.read_csv(os.path.join(d, "llm.csv"))
     rp = os.path.join(d, "returns.csv")
     ret = pd.read_csv(rp) if os.path.exists(rp) else pd.DataFrame(columns=["t_mono", "p99_us", "max_us", "duration_s"])
@@ -51,6 +62,13 @@ def run_frames(d):
     except Exception:                                     # a broken run still reports what it can
         onsets = np.array([])
     return meta, s, sig, llm, ret, onsets, t0, t1, total
+
+
+def setting(s):
+    app = s.get("app", "none")
+    tag = "app " + (f"{app} {s.get('app_mib')} MiB" + (f" at {s.get('app_rate_mibps'):g} MiB/s" if app == "ramp" else "")
+                    if app != "none" else "none")
+    return tag + f", think {s.get('think', 'none')}"
 
 
 def metrics(d, upto_s=None):
@@ -63,11 +81,12 @@ def metrics(d, upto_s=None):
     r = ret[(ret["t_mono"] >= t0) & (ret["t_mono"] <= end)]
     l = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= end)]
     get = lambda c: l[c].sum() if c in l else np.nan
-    return {
+    out = {
         "run": os.path.basename(d), "policy": s.get("policy", "none"), "seed": s.get("seed"), "rep": s.get("rep"),
-        "victim": s.get("victim", "active"), "safety_stop": meta.get("abort_reason") or "",
+        "setting": setting(s), "victim": s.get("victim", "active"), "safety_stop": meta.get("abort_reason") or "",
         "window_s": round(end - t0, 1),
         "s_below_reserve": round(float((w["avail_mib"] < floor + reserve).sum() * dt), 1),
+        "s_below_floor": round(float((w["avail_mib"] < floor).sum() * dt), 1),
         "min_avail_mib": round(float(w["avail_mib"].min()), 0),
         "swap_written_mib": round(float(w["swapout_mib"].max() - sig.loc[sig["t_mono"] <= t0, "swapout_mib"].max()), 0),
         "returns": len(r), "return_p99_median_us": round(float(r["p99_us"].median()), 1) if len(r) else np.nan,
@@ -76,42 +95,80 @@ def metrics(d, upto_s=None):
         "harm_onsets": int(((onsets >= t0) & (onsets <= end)).sum()),
         "llm_turns": len(l), "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
         "ttft_p95_s": round(float(l["ttft_s"].quantile(0.95)), 2) if len(l) else np.nan,
+        "llm_wait_s": round(float(l["wait_s"].sum()), 1) if "wait_s" in l else 0.0,
         "kv_released_mib": round(float(get("freed_mib")), 0), "ssd_written_mib": round(float(get("written_mib")), 0),
         "release_s": round(float(get("release_s")), 2), "kv_read_back_mib": round(float(get("restore_read_mib")), 0),
         "restore_stall_s": round(float(get("stall_s")), 2), "recomputed_tokens": int(get("recomputed_tokens") or 0),
         "turns_with_deficit": int((l["deficit_mib"] > 0).sum()) if "deficit_mib" in l else 0,
     }
+    cp = os.path.join(d, "checks.csv")
+    if os.path.exists(cp):                    # batch controller: releases also happen at idle checks
+        ck = pd.read_csv(cp)
+        ck = ck[(ck["t_mono"] >= t0) & (ck["t_mono"] <= end)]
+        out.update(checks=len(ck), idle_checks=int((ck["kind"] == "idle").sum()),
+                   early_releases=int((ck["reason"] == "early").sum()),
+                   watermark_releases=int((ck["reason"] == "below").sum()),
+                   cannot_keep_up_checks=int(ck["cannot_keep_up"].astype(str).eq("True").sum()),
+                   kv_released_mib=round(float(ck["freed_mib"].sum()), 0),
+                   ssd_written_mib=round(float(ck["written_mib"].sum()), 0),
+                   release_s=round(float(ck["release_s"].sum()), 2))
+    ap_ = os.path.join(d, "app.csv")
+    if os.path.exists(ap_):
+        app = pd.read_csv(ap_)
+        app = app[(app["t_mono"] >= t0) & (app["t_mono"] <= end)]
+        out.update(app_rounds=len(app), app_p99_max_us=round(float(app["p99_us"].max()), 1) if len(app) else np.nan,
+                   app_rounds_p99_over_1ms=int((app["p99_us"] > 1000).sum()),
+                   app_slow_touches=int(app["n_slow"].sum()),
+                   app_held_mib=int(app["held_mib"].max()) if len(app) else 0)
+    if meta.get("t_app") is not None:
+        ta = meta["t_app"]
+        out.update(slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
+                   s_below_reserve_after_app=round(float((w.loc[w["t_mono"] >= ta, "avail_mib"] < floor + reserve).sum() * dt), 1))
+    return out
 
 
-def figure(out, pairs):
+def figure(out, groups):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    if not pairs:
+    if not groups:
         return
-    fig, axes = plt.subplots(2, len(pairs), figsize=(6 * len(pairs), 6.5), dpi=150, squeeze=False,
-                             gridspec_kw={"height_ratios": [1.3, 1]})
-    colors = {"none": "#9AA3AE", "deficit": "#2B63C9"}
-    for j, ((seed, rep), runs) in enumerate(pairs):
-        a0, a1 = axes[0, j], axes[1, j]
-        for pol, d in runs.items():
+    n = len(groups)
+    fig, axes = plt.subplots(3, n, figsize=(6 * n, 8.5), dpi=150, squeeze=False,
+                             gridspec_kw={"height_ratios": [1.3, 1, 1]})
+    for j, (key, runs) in enumerate(groups):
+        a0, a1, a2 = axes[:, j]
+        for pol, d in sorted(runs.items()):
             meta, s, sig, llm, ret, onsets, t0, t1, total = run_frames(d)
+            c = COLORS.get(pol, "#5B8C5A")
             w = sig[(sig["t_mono"] >= t0) & (sig["t_mono"] <= t1)]
-            a0.plot(w["t_mono"] - t0, w["avail_mib"] / 1024, color=colors[pol], lw=1.2, label=f"policy {pol}")
+            a0.plot(w["t_mono"] - t0, w["avail_mib"] / 1024, color=c, lw=1.0, label=f"policy {pol}")
             r = ret[(ret["t_mono"] >= t0) & (ret["t_mono"] <= t1)]
-            a1.semilogy(r["t_mono"] - t0, r["p99_us"] / 1000, "o-", color=colors[pol], ms=3, lw=0.8, label=f"policy {pol}")
+            a1.semilogy(r["t_mono"] - t0, r["p99_us"] / 1000, "o-", color=c, ms=3, lw=0.8, label=f"policy {pol}")
+            ap_ = os.path.join(d, "app.csv")
+            if os.path.exists(ap_):
+                app = pd.read_csv(ap_)
+                app = app[app["t_mono"] <= t1]
+                a2.semilogy(app["t_mono"] - t0, app["p99_us"] / 1000, "-", color=c, lw=0.8, label=f"policy {pol}")
+            if meta.get("t_app") is not None:
+                for ax in (a0, a1, a2):
+                    ax.axvline(meta["t_app"] - t0, color="#6B6B6B", ls=":", lw=1)
             floor = s.get("floor_frac", 0.10) * total
             a0.axhline((floor + s.get("reserve_mib", 1024)) / 1024, color="#B03A2E", ls="--", lw=1)
-        a1.axhline(1.0, color="#B03A2E", ls="--", lw=1)
-        a0.set_title(f"WildChat seed {seed}, rep {rep}", fontsize=10, loc="left")
+        for ax in (a1, a2):
+            ax.axhline(1.0, color="#B03A2E", ls="--", lw=1)
+        seed, rep, sett = key
+        a0.set_title(f"WildChat seed {seed}, rep {rep}; {sett}", fontsize=9, loc="left")
         a0.set_ylabel("available memory (GiB)")
         a1.set_ylabel("victim return p99 (ms)")
-        a1.set_xlabel("seconds since the pressure window started")
-        for ax in (a0, a1):
+        a2.set_ylabel("other app touch p99 (ms)")
+        a2.set_xlabel("seconds since the pressure window started")
+        for ax in (a0, a1, a2):
             ax.grid(color="#E3E0D8", lw=0.6)
-            ax.legend(fontsize=7)
-    fig.suptitle("MiB-deficit rule, paired runs (dashed: floor + reserve above; 1 ms harm line below)",
-                 fontsize=11, x=0.01, ha="left")
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(fontsize=7)
+    fig.suptitle("Release policies, paired runs (dashed: floor + reserve above, 1 ms harm line below; "
+                 "dotted: the other app opens)", fontsize=11, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "fig_policy.png"))
 
@@ -127,30 +184,35 @@ def main():
     whole = pd.DataFrame([metrics(d) for d in dirs])
     groups = {}
     for d, row in zip(dirs, whole.itertuples()):
-        groups.setdefault((row.seed, row.rep), {})[row.policy] = d
-    pairs = [(k, v) for k, v in sorted(groups.items()) if {"none", "deficit"} <= set(v)]
+        groups.setdefault((row.seed, row.rep, row.setting), {})[row.policy] = d
+    groups = sorted(groups.items())
     paired = []
-    for (seed, rep), runs in pairs:
-        common = min(metrics(runs[p])["window_s"] for p in ("none", "deficit"))
-        m = {p: metrics(runs[p], upto_s=common) for p in ("none", "deficit")}
-        for k, v in m["none"].items():
-            if isinstance(v, (int, float, np.integer, np.floating)) and k not in ("seed", "rep"):
-                paired.append({"seed": seed, "rep": rep, "common_window_s": common, "metric": k, "none": v,
-                               "deficit": m["deficit"][k], "deficit_minus_none": m["deficit"][k] - v})
+    for (seed, rep, sett), runs in groups:
+        comps = [(p, "none") for p in sorted(runs) if p != "none" and "none" in runs]
+        if {"ttx", "watermark"} <= set(runs):
+            comps.append(("ttx", "watermark"))
+        for pa, pb in comps:
+            common = min(metrics(runs[p])["window_s"] for p in (pa, pb))
+            ma, mb = metrics(runs[pa], upto_s=common), metrics(runs[pb], upto_s=common)
+            for k, vb in mb.items():
+                va = ma.get(k)
+                num = lambda v: isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool)
+                if num(vb) and num(va) and k not in ("seed", "rep"):
+                    paired.append({"seed": seed, "rep": rep, "setting": sett, "a": pa, "b": pb, "common_window_s": common,
+                                   "metric": k, "a_value": va, "b_value": vb, "a_minus_b": va - vb})
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1a_policy_compare")
     os.makedirs(out)
     whole.to_csv(os.path.join(out, "runs.csv"), index=False)
     pd.DataFrame(paired).to_csv(os.path.join(out, "paired.csv"), index=False)
     json.dump({"experiment": "1a_policy_compare", "paths": a.paths, "runs": [os.path.basename(d) for d in dirs],
-               "pairs": [list(map(str, k)) for k, _ in pairs]}, open(os.path.join(out, "meta.json"), "w"), indent=2)
-    figure(out, pairs)
-    with pd.option_context("display.width", 250, "display.max_columns", 40):
+               "groups": [[str(x) for x in k] + [sorted(v)] for k, v in groups]},
+              open(os.path.join(out, "meta.json"), "w"), indent=2)
+    figure(out, groups)
+    with pd.option_context("display.width", 250, "display.max_columns", 60):
         print(whole.drop(columns=["run"]).to_string(index=False))
         if paired:
             p = pd.DataFrame(paired)
-            print(p[p["metric"].isin(["s_below_reserve", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
-                                       "return_max_us", "harm_onsets", "llm_turns", "ttft_median_s", "ttft_p95_s",
-                                       "kv_released_mib", "ssd_written_mib", "restore_stall_s"])].to_string(index=False))
+            print(p[p["metric"].isin(SHOW)].drop(columns=["common_window_s"]).to_string(index=False))
     print(f"written: {out}")
 
 

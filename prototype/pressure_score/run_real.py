@@ -16,6 +16,9 @@ Run from prototype/:
 --policy none only logs what it would have asked for.  --policy watermark / ttx use the batch rule
 (batch_rule.py): release whole batches at the line, and with ttx also one batch early when TTX <= L;
 every check goes to checks.csv.  --think-s adds a wait after each turn, with idle checks every --check-s.
+--app step|ramp starts the "other app" (app_load.py) --app-start-s into the pressure window: it takes
+--app-mib of incompressible memory at once or at --app-rate-mibps and holds it to the end of the
+window (app.csv: its own touch latency).  A plateau is a ramp with a smaller --app-mib.
 --victim idle-return holds a small region
 that is touched all the time plus a --cold-mib region revisited every 10 s (victim.py).
 
@@ -59,11 +62,20 @@ def main():
     ap.add_argument("--victim-data", choices=["mixed", "random"], default="mixed")
     ap.add_argument("--victim", choices=["active", "idle-return"], default="active")
     ap.add_argument("--cold-mib", type=int, default=1024, help="idle region of the idle-return victim")
+    ap.add_argument("--cold-every-s", type=float, default=10.0, help="how often the idle-return victim comes back")
+    ap.add_argument("--app", choices=["none", "step", "ramp"], default="none", help="the other app (app_load.py)")
+    ap.add_argument("--app-mib", type=int, default=2048)
+    ap.add_argument("--app-rate-mibps", type=float, default=50.0)
+    ap.add_argument("--app-start-s", type=float, default=180.0, help="seconds into the pressure window")
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx"], default="none")
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=180.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
+    ap.add_argument("--think", choices=["none", "fixed", "wildchat"], default="none")
     ap.add_argument("--think-s", type=float, default=0.0)
+    ap.add_argument("--think-scale", type=float, default=0.1)
+    ap.add_argument("--think-min-s", type=float, default=2.0)
+    ap.add_argument("--think-max-s", type=float, default=60.0)
     ap.add_argument("--check-s", type=float, default=1.0)
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
@@ -89,6 +101,10 @@ def main():
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     tag = a.model.split("/")[-1].replace("-Instruct-4bit", "")
     vtag = f"v{a.victim_mib}{a.victim_data}" + (f"_cold{a.cold_mib}" if a.cold_mib else "")
+    if a.app != "none":
+        vtag += f"_app{a.app}{a.app_mib}" + (f"at{a.app_rate_mibps:g}" if a.app == "ramp" else "")
+    if a.think != "none":
+        vtag += f"_think{a.think}"
     name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
     run = os.path.join(a.out_root, name)
     os.makedirs(run)
@@ -108,7 +124,7 @@ def main():
 
     env = {**os.environ, "PYTHONPATH": PROTOTYPE}
     py = sys.executable
-    victim = sampler = engine = None
+    victim = sampler = engine = app = None
     phases, rows = [], []
 
     def phase(label):
@@ -124,14 +140,17 @@ def main():
                                    "--reserve-mib", str(a.reserve_mib), "--transient-mib", str(a.transient_mib),
                                    "--floor-frac", str(a.floor_frac), "--out", os.path.join(run, "llm.csv"),
                                    "--batch-mib", str(a.batch_mib), "--reclaim-mibps", str(a.reclaim_mibps),
-                                   "--r-floor-mibps", str(a.r_floor_mibps), "--think-s", str(a.think_s),
+                                   "--r-floor-mibps", str(a.r_floor_mibps), "--think", a.think, "--think-s", str(a.think_s),
+                                   "--think-scale", str(a.think_scale), "--think-min-s", str(a.think_min_s),
+                                   "--think-max-s", str(a.think_max_s),
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv")],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
         meta.update(engine_pid=int(ready[1]), conversations=int(ready[2]), after_load_state=machine_state())
         victim = subprocess.Popen([py, "-m", "pressure_score.victim", "--mib", str(a.victim_mib),
-                                   "--data", a.victim_data, "--cold-mib", str(a.cold_mib), "--out-dir", run],
+                                   "--data", a.victim_data, "--cold-mib", str(a.cold_mib),
+                                   "--cold-every-s", str(a.cold_every_s), "--out-dir", run],
                                   cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
         victim_pid = int(wait_ready(victim, "victim").split()[1])
         sampler = subprocess.Popen([py, "-m", "pressure_score.sampler", "--out", os.path.join(run, "signals.csv"),
@@ -151,7 +170,15 @@ def main():
         engine.stdin.write("go\n")
         engine.stdin.flush()
         reason, t_end = None, time.monotonic() + a.window_s
+        t_app = t_end - a.window_s + a.app_start_s if a.app != "none" else None
         while time.monotonic() < t_end:
+            if t_app is not None and app is None and time.monotonic() >= t_app:
+                app = subprocess.Popen([py, "-m", "pressure_score.app_load", "--shape", a.app, "--mib", str(a.app_mib),
+                                        "--rate-mibps", str(a.app_rate_mibps), "--timeout", str(a.window_s + 60),
+                                        "--out", os.path.join(run, "app.csv")],
+                                       cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
+                meta["app_pid"] = int(wait_ready(app, "app").split()[1])
+                phase("app")
             time.sleep(0.25)
             level = osmem.pressure_level()
             tail.poll()
@@ -179,12 +206,17 @@ def main():
             meta["invalid_reasons"].append(f"pressure window stopped early: {reason}")
             engine.kill()                                # at once, like the control runs' SIGKILL
             engine.wait()
+            if app is not None:
+                app.kill()
+                app.wait()
+        stop_child(app, timeout_s=5.0)                   # the other app closes with the window
         stop_child(engine, timeout_s=5.0)                # the engine's memory goes back to the system
         phase("recovery")
         time.sleep(a.recovery_s)
         phase("end")
     finally:
         stop_child(engine, timeout_s=5.0)
+        stop_child(app, timeout_s=5.0)
         stop_child(sampler)
         stop_child(victim)
         if os.path.isdir(store):
