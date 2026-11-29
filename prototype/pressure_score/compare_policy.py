@@ -51,11 +51,12 @@ def run_frames(d):
     sig["avail_mib"] = (sig["free_count"] + sig["inactive_count"]) * page / 2**20
     sig["swapout_mib"] = (sig["swapouts"] - sig["swapouts"].iloc[0]) * page / 2**20
     ph = pd.read_csv(os.path.join(d, "phases.csv")).set_index("phase")["t_mono"]
-    t0 = ph["pressure"]
-    t1 = meta.get("abort_t_mono") or ph.get("recovery")
+    t0 = ph["pressure"]                                   # no pressure phase: the run is broken (main skips it)
+    t1 = meta.get("abort_t_mono") or ph.get("recovery") or ph.get("end") or float(sig["t_mono"].iloc[-1])
     meta["t_app"] = ph.get("app")
     meta["t_recovery"], meta["t_end"] = ph.get("recovery"), ph.get("end")
-    llm = pd.read_csv(os.path.join(d, "llm.csv"))
+    lp = os.path.join(d, "llm.csv")
+    llm = pd.read_csv(lp) if os.path.getsize(lp) > 0 else pd.DataFrame(columns=["t_mono", "ttft_s"])
     rp = os.path.join(d, "returns.csv")
     ret = pd.read_csv(rp) if os.path.exists(rp) else pd.DataFrame(columns=["t_mono", "p99_us", "max_us", "duration_s"])
     try:
@@ -180,11 +181,18 @@ def episodes(d):
             break
         end = st[k + 1] if k + 1 < len(st) else a + length
         b = min(end, t1)
-        complete = bool(t1 >= end - 1.0)
+        # complete = the run lived through the episode AND the app really did it: it filled up
+        # ("full") and closed again ("free") before the run ended
+        e = ev[ev["episode"] == k].set_index("event")["t_mono"]
+        t_full, t_free = e.get("full"), e.get("free")
+        complete = bool(t1 >= end - 1.0 and t_full is not None and t_free is not None and t_free <= t1)
+        t_close = min(t_free, b) if t_free is not None else b       # the app is open from a to t_close
         w = sig[(sig["t_mono"] >= a) & (sig["t_mono"] < b)]
         r = ret[(ret["t_mono"] >= a) & (ret["t_mono"] < b)]
         row = {"run": os.path.basename(d), "policy": s.get("policy", "none"), "seed": s.get("seed"), "rep": s.get("rep"),
                "setting": setting(s), "episode": k, "complete": complete,
+               "app_filled": t_full is not None, "app_closed": t_free is not None,
+               "open_s": round(t_close - a, 1),
                "valid": bool(meta.get("valid", True)),
                "s_below_reserve": round(float((w["avail_mib"] < floor + reserve).sum() * dt), 2),
                "min_avail_mib": round(float(w["avail_mib"].min()), 0) if len(w) else np.nan,
@@ -194,7 +202,10 @@ def episodes(d):
             c = ck[(ck["t_mono"] >= a) & (ck["t_mono"] < b)]
             row.update(extra_batches_asked=int(c["extra_batches"].sum()) if "extra_batches" in c else 0,
                        extra_released_mib=round(float(c["extra_released_mib"].sum()), 0) if "extra_released_mib" in c else 0.0,
-                       checks=len(c), checks_with_rate=int((c["r_mibps"] > 0).sum()),
+                       checks=len(c),
+                       # the mechanism threshold counts only checks while the app is open (start to free)
+                       checks_open=int((c["t_mono"] < t_close).sum()),
+                       checks_open_with_rate=int(((c["t_mono"] < t_close) & (c["r_mibps"] > 0)).sum()),
                        kv_released_mib=round(float(c["freed_mib"].sum()), 0),
                        ssd_written_mib=round(float(c["written_mib"].sum()), 0))
         if app is not None:
@@ -259,7 +270,20 @@ def main():
     dirs = sorted({os.path.dirname(m) for p in a.paths for m in glob.glob(os.path.join(p, "**", "llm.csv"), recursive=True)})
     if not dirs:
         raise SystemExit("no real-workload runs found")
-    whole = pd.DataFrame([metrics(d) for d in dirs])
+    good, broken = [], []
+    for d in dirs:                            # one broken run (no pressure phase, empty files) must not sink the report
+        try:
+            good.append((d, metrics(d)))
+        except Exception as e:
+            broken.append((os.path.basename(d), f"{type(e).__name__}: {e}"))
+    if broken:
+        print("skipped (cannot read):")
+        for name, why in broken:
+            print(f"  {name}: {why}")
+    if not good:
+        raise SystemExit("no readable real-workload runs")
+    dirs = [d for d, _ in good]
+    whole = pd.DataFrame([m for _, m in good])
     groups, skipped = {}, []
     for d, row in zip(dirs, whole.itertuples()):
         if not row.valid:                     # e.g. swap in use at the start: reported in runs.csv, never paired
@@ -288,11 +312,19 @@ def main():
     if skipped:
         print("not paired (valid: false):", ", ".join(skipped))
     json.dump({"experiment": "1a_policy_compare", "paths": a.paths, "runs": [os.path.basename(d) for d in dirs],
-               "not_paired_invalid": skipped,
+               "not_paired_invalid": skipped, "skipped_unreadable": [list(b) for b in broken],
                "groups": [[str(x) for x in k] + [sorted(v)] for k, v in groups]},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
     figure(out, groups)
-    eps = pd.DataFrame([r for d in dirs if os.path.basename(d) not in skipped for r in episodes(d)])
+    ep_rows = []
+    for d in dirs:
+        if os.path.basename(d) in skipped:
+            continue
+        try:
+            ep_rows += episodes(d)
+        except Exception as e:
+            print(f"episodes skipped for {os.path.basename(d)}: {type(e).__name__}: {e}")
+    eps = pd.DataFrame(ep_rows)
     if len(eps):
         eps.to_csv(os.path.join(out, "episodes.csv"), index=False)
         # per-episode pairs: same seed, rep, setting and episode number, dynamic or ttx against watermark
