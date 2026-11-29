@@ -71,6 +71,8 @@ def main():
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=180.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
+    ap.add_argument("--clear-cache", action=argparse.BooleanOptionalAction, default=True,
+                    help="engine clears MLX's buffer cache after every turn (real.md 7.7)")
     ap.add_argument("--think", choices=["none", "fixed", "wildchat"], default="none")
     ap.add_argument("--think-s", type=float, default=0.0)
     ap.add_argument("--think-scale", type=float, default=0.1)
@@ -141,6 +143,7 @@ def main():
                                    "--floor-frac", str(a.floor_frac), "--out", os.path.join(run, "llm.csv"),
                                    "--batch-mib", str(a.batch_mib), "--reclaim-mibps", str(a.reclaim_mibps),
                                    "--r-floor-mibps", str(a.r_floor_mibps), "--think", a.think, "--think-s", str(a.think_s),
+                                   "--clear-cache" if a.clear_cache else "--no-clear-cache",
                                    "--think-scale", str(a.think_scale), "--think-min-s", str(a.think_min_s),
                                    "--think-max-s", str(a.think_max_s),
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv")],

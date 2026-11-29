@@ -16,6 +16,11 @@ Mac_mzcache/results/wildchat_gaps.json, the "eval" half, seeded).  The engine ru
 conversation is ready first and waits when none is; while it waits, the batch controller checks
 every --check-s (the engine is idle: a safe point).  A new conversation is ready when its slot frees.
 
+--clear-cache (default on since 2026-11-29) hands MLX's buffer cache back to macOS after every turn,
+for every policy.  Before, only a release did that, so a run without a policy kept up to ~3 GB of
+freed buffers in its footprint and a policy run got part of its benefit from the clear alone
+(real.md 7.7).  clear_s in --out is the time it took.
+
 Loads the model, prints "ready <pid>", then waits for a line "go" on stdin and replays until
 SIGTERM, or until the conversations run out.  One row per turn in --out.  The KV store
 (--store-dir, else a temporary directory) is deleted on exit; with no policy nothing should be
@@ -41,7 +46,7 @@ WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ctx_tokens",
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
-          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s"]
+          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s"]
 GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
 
 
@@ -245,6 +250,8 @@ def main():
     ap.add_argument("--batch-mib", type=float, default=192.0)
     ap.add_argument("--reclaim-mibps", type=float, default=180.0)
     ap.add_argument("--r-floor-mibps", type=float, default=50.0)
+    ap.add_argument("--clear-cache", action=argparse.BooleanOptionalAction, default=True,
+                    help="clear MLX's buffer cache after every turn (all policies)")
     ap.add_argument("--think", choices=["none", "fixed", "wildchat"], default="none")
     ap.add_argument("--think-s", type=float, default=0.0, help="--think fixed: think time after every turn")
     ap.add_argument("--think-scale", type=float, default=0.1, help="--think wildchat: gap multiplier")
@@ -310,9 +317,13 @@ def main():
                 t_start = time.monotonic()
                 pre = rule.before(f"c{c['i']}", toks) if rule else {}
                 r = eng.generate_from_prompt(f"c{c['i']}", toks, max_tokens=a.gen_tokens)
+                t_clear = time.perf_counter()
+                if a.clear_cache:
+                    eng.core.clear_cache()         # the safe point: freed buffers go back to macOS
+                clear_s = time.perf_counter() - t_clear
                 sw = r.swapin
                 w.writerow({**pre, "t_start": t_start, "restore_read_mib": sw.read_bytes / 2**20, "stall_s": sw.stall_s,
-                            "recomputed_tokens": sw.recomputed_tokens, "wait_s": wait_s, "think_s": c.get("think", 0.0),
+                            "recomputed_tokens": sw.recomputed_tokens, "wait_s": wait_s, "think_s": c.get("think", 0.0), "clear_s": clear_s,
                             "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
                             "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
                             "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),

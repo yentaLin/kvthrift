@@ -116,7 +116,7 @@ Plumbing（1B、施壓 30 秒、R 故意設成 20000 MiB 強迫每輪都釋放�
     M ≤ 0              → 放 ceil(−M ÷ Q) 批（watermark 與 ttx 都有）
     ttx 且 TTX ≤ L     → 現在放一批 Q，下個安全點重測
 
-Q = 192 MiB、u = 180 MiB/s（第二輪實測；`release_timing` 跑完後依實測修正，執行前寫進這裡）。兩種策略用同一個 Q、同一個 LRU 順序、同一條 SSD 路徑（admission always）。r > u 時記錄 `cannot_keep_up`，升級動作這一輪不做。每次檢查寫一列到 `checks.csv`。
+Q = 192 MiB、u = 600 MiB/s（7.7 的釋放時間實測；原本暫用第二輪的 180 MiB/s）。兩種策略用同一個 Q、同一個 LRU 順序、同一條 SSD 路徑（admission always）。r > u 時記錄 `cannot_keep_up`，升級動作這一輪不做。每次檢查寫一列到 `checks.csv`。
 
 ### 7.3 設定
 
@@ -178,6 +178,32 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
         --app-start-s 180 --active <校準值> --reclaim-mibps <實測值> --out-root pressure_score/results/policy_1b
     # 分析
     python -m pressure_score.compare_policy pressure_score/results/policy_1b
+
+### 7.7 釋放時間與第一次校準（2026-11-29）
+
+**釋放時間**（`results/20261129T041410Z_1b_release_timing_Llama-3.1-8B`，8B，768 MiB KV，4 批 × 192 MiB，每批都拿到完整的 192 MiB）：
+
+| 批 | 方式 | 呼叫時間 | 引擎端速度 | avail 回來 |
+|---|---|---|---|---|
+| 0 | 一批 | 0.23 s | 843 MiB/s | 0.32 s 內回來 201 MiB |
+| 1 | 逐 block | 0.22 s | 881 MiB/s | 看不出來 |
+| 2 | 一批 | 0.26 s | 739 MiB/s | 看不出來 |
+| 3 | 逐 block | 0.31 s | 627 MiB/s | 看不出來 |
+
+- 一批 192 MiB 的呼叫只要 0.22–0.31 秒，放得進 1 秒的檢查間隔。u 取最慢的一次往下取整：**600 MiB/s**。
+- 閒置時 avail 本身就會移動 408 MiB，比一批還大，所以「RAM 多久回來」只有第 0 批看得出來（0.32 秒內）。一批與逐 block 的差別量不出來；維持一批（一次 clear_cache）。
+- 第二輪的 180 MiB/s 慢很多，可能的原因見下面的 cache 問題：當時每次釋放都要順便把好幾 GB 的 MLX cache 還給系統。
+- 還原 192 MiB：讀回 192 MiB，等待 0.004 秒，沒有重算。
+
+**第一次校準**（`results/calib/20261129T041831Z_…_none_s1_…_appramp3072at50_thinkwildchat_r1`，none、`--active 6`、思考時間 WildChat、app 3 GiB ramp 50 MiB/s 在第 180 秒開啟）：
+
+- **LLM 自己就碰到上限**：第 60 秒起每一輪的缺口都是正的，第 135 秒開始 swap，第 180.7 秒（app 開啟後 0.7 秒）swap 寫出超過 1 GiB，安全機制停止。app 沒有機會造成壓力，所以這次無法校準 app 的大小。
+- 受害程式最慢的回來 p99 492 µs，沒有超過 1 ms；第 180 秒那次有 142 次 > 1 ms 的存取。
+- **發現 cache 問題**：第 175 秒 KV 只有 1.4 GB，但引擎 footprint 已經 10.2 GB。footprint 減去 KV 從 5.5 GB 漲到 8.8 GB。原因是 `generate_from_prompt` 結束後沒有清 MLX 的 buffer cache，只有釋放 KV 時（`ThriftPolicy.release`）才會清。第二輪也有同樣情況：none 的非 KV footprint 從 5.5 GB 漲到 8.3 GB，deficit 只到 6.7 GB。**所以第二輪 deficit 的效果有一部分來自順便清 cache，不完全是釋放 KV。**
+
+**修正（方法改變）**：`llm_load` 從這次開始，**所有策略**每一輪結束都清 MLX cache（`--clear-cache`，預設開啟，`llm.csv` 記錄 `clear_s`）。1B 對照（施壓 25 秒、30 輪）：清 cache 時非 KV footprint 只增加 107 MiB，不清時增加 1274 MiB；清一次 1.6 ms，首 token 延遲中位數不變（0.634 s）。這也讓 7.2 的「安全點在 clear_cache 之後」成立。第二輪的結果保留，但報告時要註明這個混淆。
+
+**下一次校準**：同樣的設定、開啟清 cache。如果 LLM 在 app 開啟前仍然碰到水位，改成 `--active 4`；如果 app 開啟後 none 沒有碰到水位，把 app 加到 4 GiB。
 
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
