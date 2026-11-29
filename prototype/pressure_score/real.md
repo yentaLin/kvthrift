@@ -495,6 +495,35 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - **檢查時機不同**：watermark 在每一輪開始前與閒置時檢查，mzcache 在每一輪結束後與閒置時檢查（引擎本身做 maintenance 的時間點）。所以這一輪比較的是**兩套 controller 的整體行為**（看到訊號的時機加上每次放多少），報告不把差異全部歸給 avail 或固定比例。
 - **釋放的時間成本**：`ttft_s` 是引擎內的首 token 計時，不包含同步釋放的時間。新增 `release_s_turn`（一輪前／後的檢查花在釋放的秒數，會延遲 LLM）與 `release_s_idle`（閒置時，不延遲）。整次執行另列停止原因與完成的輪數。
 
+**結果**（`results/20261129T231005Z_1a_policy_compare`；兩次都起始 swap 0、commit 2305dc4、KV 存放目錄已刪除）：
+
+兩次 mzcache 都在 swap 寫出超過 2 GiB 時停止（第 263、242 秒），和 none（第 240、250 秒）差不多；watermark 跑到約 480–500 秒。mzcache 每次各觸發 3 次，**全部是 warning（等級 2）**，每次放出全部 KV 的 15%（180–274 MiB），因為等級在 1 和 2 之間來回，所以會重新觸發。第一次觸發在第 145、167 秒（app 在第 180 秒開啟，所以第一次是 LLM 自己累積的壓力），最後一次在第 201、212 秒。critical 一次都沒有出現。
+
+與 watermark 比（同 seed、共同時間約 240–263 秒）：
+
+| | seed 1：mzcache / watermark | seed 2：mzcache / watermark |
+|---|---|---|
+| **app 開啟後低於 F + R（秒）** | **49.5 / 18.0** | **37.3 / 16.5** |
+| **app 開啟後 swap 寫出（MiB）** | **2050 / 1277** | **2057 / 318** |
+| 受害程式回來時 > 1 ms 的存取 | 1805 / 793 | 1153 / 94 |
+| 另一個 app 最慢的存取 p99（µs） | 494 / 5049 | 1204 / 462 |
+| 放出 KV / 寫入 SSD（MiB） | 648 / 2427 vs 5165 / 2427 | 745 / 745 vs 4015 / 2362 |
+| 釋放花在每一輪前後的時間（秒） | 0.64 / 3.58 | 0.85 / 3.13 |
+| 首 token 延遲中位數（秒） | 4.73 / 4.38 | 4.27 / 4.20 |
+
+（放出 KV 一列：mzcache 為「放出 / 寫入」，watermark 為「放出 / 寫入」。）
+
+與 none 比：mzcache 低於 F + R 的秒數 35.0 vs 36.5、52.0 vs 36.0；swap 寫出 1709 vs 2104、2057 vs 1910。整次執行的恢復期，受害程式 > 1 ms 的存取：none 1681 / 686，**mzcache 868 / 980**，watermark 348 / 296。
+
+**判定 1 成立**：兩個 seed 中，watermark 在 app 開啟後低於 F + R 的秒數與 swap 寫出都比 mzcache 少（49.5→18.0、37.3→16.5 秒；2050→1277、2057→318 MiB）。
+
+解讀（照 7.13 的補充，比較的是兩套 controller 的整體行為）：
+- **mzCache 式放得太少**：同一段時間內只放了 648–745 MiB，watermark 放了 4015–5165 MiB。固定 15% 不管缺多少，而且只在等級升上去時才放。
+- **它幾乎沒有比不釋放好**：低於水位的時間和 swap 跟 none 差不多，一樣在約 240–260 秒碰到 swap 上限。
+- **代價小**：SSD 寫入、釋放花的時間都比 watermark 少很多；首 token 延遲差異在 −2% 到 +8%。這是放得少的另一面。
+- 另一個 app 的延遲兩邊各有勝負（seed 1 mzcache 好、seed 2 watermark 好），不判定。
+- 限制：每組只有 2 個 seed；critical 沒有出現，所以只測到 warning 的 15%；檢查時機不同（7.13 補充）。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
