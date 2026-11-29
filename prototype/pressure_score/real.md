@@ -325,6 +325,27 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - **機制門檻只算 app 開啟期間**：原本把每個事件 40 秒的關閉期也算進分母，會壓低比例。
 - **事件完整性也檢查 app 本身**：除了時間，還要求該事件的 app 確實長滿（`full`）並在執行結束前關閉（`free`）；缺任何一個就不完整、不配對。測試：拿掉一個事件的 `full` 紀錄後，該事件被排除，其他事件照常配對。
 
+### 7.11 方向檢查：單次機制測試（2026-11-29，執行前寫下）
+
+每次篩選都要重開機、跑 4 次，太慢。在做任何完整實驗前，先用**一次約 6 分鐘的執行**確認「動態預留」的方向對不對（`mech_test.py`）：
+
+- 不重播 WildChat、沒有思考時間。載入 8B 後先 prefill 6 段隨機 token 的對話，共約 1.5 GiB 的 KV（不計時）。
+- 引擎保持閒置，controller 每 1 秒檢查一次（與正式執行同一份 `BatchController`）。
+- 另一個 app 開關 4 次：以 100 MiB/s 長到 1 GiB（讓已建好的 KV 足以應付）、維持 15 秒、關閉 25 秒。
+- **同一次執行內依 ABBA 切換規則**：watermark、dynamic、dynamic、watermark。同一次開機、同一個機器狀態，逐事件比較。
+- app 關閉期間，每段對話各用一次（1 token），把被放掉的 KV 從 SSD 讀回，讓每個事件開始時記憶體裡的 KV 相同。
+- 每個事件的計算區間：app 開啟到關閉後 10 秒。
+- 安全機制：swap 寫出 > 1 GiB、critical、sampler 停止。開始時 swap > 1 GiB 標為不合格（建議重開機，至少關掉其他 app）。
+
+1B plumbing：4 個事件都完整，每次 app 關閉後讀回 96 MiB（0.32 秒、等待 0.009 秒），每個事件都有釋放，`episodes.csv` 和 `summary.csv` 正常輸出。
+
+**判定（只看這一次執行）**：
+1. **有壓力**：兩個 watermark 事件都曾低於 F + R。不符合就加大 app（1.5 GiB），再跑一次。
+2. **機制有動作**：兩個 dynamic 事件中，量得到 r 的檢查都至少佔 20%，而且都實際多放出 KV（`extra_released_mib` > 0）。不符合就先修機制。
+3. **方向對**：dynamic 低於 F + R 的平均秒數比 watermark 少至少 30%，而且 SSD 寫入不超過 watermark 的 120%。符合才進行重開機的篩選或正式實驗；不符合就重新檢討動態預留。
+
+這只是方向檢查：同一次執行內有前後事件的延續效應，ABBA 只能抵消一部分，結果不列入正式結論。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

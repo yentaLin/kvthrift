@@ -112,7 +112,7 @@ class BatchController:
     --checks; each turn logs how long ago its conversation was last released (since_release_s), so
     the analysis can count KV read back soon after it was released."""
 
-    FIELDS = ["t_mono", "kind", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
+    FIELDS = ["t_mono", "kind", "mode", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
               "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
               "released_ctxs"]
@@ -153,7 +153,7 @@ class BatchController:
         exclude = set(protected) | ({id(c) for c in ctx.columns} if ctx is not None else set())
         releasable = sum(kv.col_resident_bytes(c) for c in kv.columns.values() if id(c) not in exclude) / 2**20
         out = self.rule.check(now, avail, own, new_tokens * kv.token_bytes / 2**20, dt_next_s, releasable)
-        out.update(t_mono=now, kind=kind, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0,
+        out.update(t_mono=now, kind=kind, mode=self.rule.mode, ctx=ctx_id, freed_mib=0.0, written_mib=0.0, release_s=0.0, released_ctxs=0,
                    extra_released_mib=0.0,
                    protected_mib=sum(kv.col_resident_bytes(c) for c in protected.values()) / 2**20)
         if out["release_mib"] > 0:
