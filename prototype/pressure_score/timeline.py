@@ -25,7 +25,12 @@ seconds below floor + reserve and swap written in the phase, and the recovery ti
 the app closed until the rolling median TTFT (5 turns, by request time) is back within 20 % of its
 median before the app opened.
 
-Writes results/<UTC>_1b_timeline/ (timeline.pdf/.png, phases.csv, turns.csv, kv.csv, meta.json).
+Directed returns (run_real --return-convs, real.md 7.21) are kept out of the phase metrics and the
+rolling medians; returns.csv has one row per return (TTFT, KV read back, tokens recomputed, how long
+after the app closed, and the same conversation's TTFT when it was first built), and the TTFT row
+marks them with stars (prefill: plus signs).  The memory row's dashed line is floor + reserve.
+
+Writes results/<UTC>_1b_timeline/ (timeline.pdf/.png, phases.csv, returns.csv, turns.csv, kv.csv, meta.json).
 """
 
 import argparse
@@ -35,6 +40,7 @@ import time
 
 import numpy as np
 import pandas as pd
+from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
 
 from .compare_policy import SLO, model_alpha, policy_label, run_frames
 from .paper_figs import COL2, paper_style, save
@@ -59,6 +65,7 @@ def load(d):
         l = l[l["error"].fillna("").astype(str) == ""]
     l["t"] = l["t_start"] - t0                # phase and plot position: when the request was sent
     l["t_done"] = l["t_mono"] - t0
+    l["role"] = l["role"].fillna("chat") if "role" in l else "chat"
     l["ttft_user"] = (l["t_mono"] - l["t_start"]) - (l["total_s"] - l["ttft_s"])
     l["tpot_ms"] = (l["tpot_s"] if "tpot_s" in l else (l["total_s"] - l["ttft_s"]) / (l["new_tokens"] - 1).clip(lower=1)) * 1e3
     rec = l["recomputed_tokens"].fillna(0) if "recomputed_tokens" in l else pd.Series(0, index=l.index)
@@ -95,13 +102,31 @@ def load(d):
     sigt = pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"], "swapout_mib": w["swapout_mib"]})
     line = s.get("floor_frac", 0.10) * total + s.get("reserve_mib", 1024.0)
     dt = float(np.median(np.diff(sig["t_mono"])))
-    return {"checks": ck, "sig": sigt, "line_mib": line, "dt": dt,
+    allsig = pd.DataFrame({"t": sig["t_mono"] - t0, "sw": sig["swapout_mib"]}).sort_values("t")
+    swap_at = lambda x: float(np.interp(x, allsig["t"], allsig["sw"]))   # cumulative swap written at time x
+    return {"checks": ck, "sig": sigt, "swap_at": swap_at, "line_mib": line, "dt": dt,
             "meta": meta, "s": s, "label": policy_label(s), "t_open": t_open, "t_close": t_close,
             "end": t1 - t0, "turns": l, "kv": kv, "app": app, "avail": pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"]})}
 
 
+def returns(r) -> list:
+    l, out = r["turns"], []
+    pre = l[l["role"] == "prefill"].set_index("conv")
+    for _, x in l[l["role"] == "return"].sort_values("t").iterrows():
+        get = lambda k: float(x[k]) if k in x and pd.notna(x[k]) else np.nan
+        out.append({"strategy": NAMES.get(r["label"], r["label"]), "seed": r["s"].get("seed"), "conv_hash": x["conv_hash"],
+                    "s_after_close": round(x["t"] - r["t_close"], 1) if np.isfinite(r["t_close"]) else np.nan,
+                    "kind": x["kind"], "prompt_tokens": int(x["prompt_tokens"]) if pd.notna(x.get("prompt_tokens")) else np.nan,
+                    "ttft_s": round(x["ttft_user"], 3), "tpot_ms": round(x["tpot_ms"], 1),
+                    "read_back_mib": round(get("restore_read_mib"), 1), "recomputed_tokens": get("recomputed_tokens"),
+                    "stall_s": round(get("stall_s"), 3),
+                    "prefill_ttft_s": round(float(pre.loc[x["conv"], "ttft_user"]), 3) if x["conv"] in pre.index else np.nan})
+    return out
+
+
 def phases(r) -> list:
     l, s = r["turns"], r["s"]
+    l = l[l["role"] == "chat"]
     ref = model_alpha(s.get("model", "")) * l["n_new"] + SLO["base_s"] if "n_new" in l else np.nan
     good = (l["ttft_user"] <= SLO["k_ttft"] * ref) & (l["tpot_ms"] <= SLO["tpot_ms"])
     cuts = [("before", 0.0, r["t_open"]), ("during", r["t_open"], r["t_close"] if np.isfinite(r["t_close"]) else r["end"]),
@@ -115,11 +140,14 @@ def phases(r) -> list:
         g = good[x.index]
         ck = r["checks"]
         c = ck[(ck["t"] >= a) & (ck["t"] < b)] if len(ck) else ck
-        if len(c) and "freed_mib" in c:
-            c = c[c["freed_mib"].fillna(0) > 0]    # the checks that released: what was asked of them vs freed
+        if len(c) and "freed_mib" in c:              # the checks that released KV or unloaded weights
+            acted = c["freed_mib"].fillna(0) > 0
+            if "weights_unloaded_mib" in c:
+                acted |= c["weights_unloaded_mib"].fillna(0) > 0
+            c = c[acted]
         col = lambda k: round(float(c[k].fillna(0).sum()), 1) if len(c) and k in c else 0.0
         sg = r["sig"][(r["sig"]["t"] >= a) & (r["sig"]["t"] < b)]
-        sw = round(float(sg["swapout_mib"].iloc[-1] - sg["swapout_mib"].iloc[0]), 0) if len(sg) > 1 else 0.0
+        sw = round(float(r["swap_at"](b) - r["swap_at"](a)), 0)   # counter at the boundaries: nothing between samples lost
         out.append({"run": os.path.basename(r["meta"]["name"]) if "name" in r["meta"] else "", "strategy": NAMES.get(r["label"], r["label"]),
                     "seed": s.get("seed"), "phase": name, "seconds": round(b - a, 1), "turns": len(x),
                     "ttft_median_s": round(float(x["ttft_user"].median()), 2) if len(x) else np.nan,
@@ -160,6 +188,7 @@ def figure(out, runs):
         a_mem.plot(r["avail"]["t"], r["avail"]["avail_mib"] / 1024, color="#2a78d6", lw=0.6, label="available")
         if len(r["app"]):
             a_mem.plot(r["app"]["t"], r["app"]["held_mib"] / 1024, color="#52514e", lw=1.0, label="other app")
+        a_mem.axhline(r["line_mib"] / 1024, color="#B03A2E", ls="--", lw=0.7, label="floor + reserve")
         kv = r["kv"]
         if len(kv):
             a_kv.stackplot(kv["t"], kv["resident"] / 1024, kv["stored"] / 1024, kv["dropped"] / 1024,
@@ -167,17 +196,25 @@ def figure(out, runs):
                            labels=["in memory", "on SSD", "dropped"], lw=0, step="post")
         else:
             a_kv.text(0.5, 0.5, "not observable", transform=a_kv.transAxes, ha="center", va="center", fontsize=7, color="0.45")
-        t = r["turns"]
+        t = r["turns"][r["turns"]["role"] == "chat"]
         for kind, (mk, c) in TURN_KIND.items():
             x = t[t["kind"] == kind]
-            a_ttft.scatter(x["t"], x["ttft_user"], s=5, marker=mk, color=c, lw=0, label=kind, zorder=3)
-            a_tpot.scatter(x["t"], x["tpot_ms"], s=5, marker=mk, color=c, lw=0, zorder=3)
+            if len(x):
+                a_ttft.scatter(x["t"], x["ttft_user"], s=5, marker=mk, color=c, lw=0, label=kind, zorder=3)
+                a_tpot.scatter(x["t"], x["tpot_ms"], s=5, marker=mk, color=c, lw=0, zorder=3)
+        d = r["turns"]
+        for role, mk, sz, lab in (("prefill", "P", 22, "long conv. built"), ("return", "*", 45, "long conv. returns")):
+            x = d[d["role"] == role]
+            if len(x):
+                a_ttft.scatter(x["t"], x["ttft_user"], s=sz, marker=mk, lw=0.4, edgecolor="0.1", zorder=4, label=lab,
+                               color=[TURN_KIND[k][1] for k in x["kind"]])
         ts = t.sort_values("t")
         a_ttft.plot(ts["t"], ts["ttft_user"].rolling(5, min_periods=3).median(), color="0.1", lw=1.0)
         a_tpot.plot(ts["t"], ts["tpot_ms"].rolling(5, min_periods=3).median(), color="0.1", lw=1.0)
         a_ttft.set_yscale("log")
-        a_ttft.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:g}"))
-        a_ttft.yaxis.set_minor_formatter(plt.NullFormatter())
+        a_ttft.yaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
+        a_ttft.yaxis.set_minor_locator(NullLocator())
+        a_ttft.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         a_mem.set_title(NAMES.get(r["label"], r["label"]), loc="left", pad=2)
         a_tpot.set_xlabel("Time (s)")
         a_tpot.set_xlim(0, max(x["end"] for x in runs))
@@ -187,7 +224,7 @@ def figure(out, runs):
             a_ttft.set_ylabel("TTFT (s)")
             a_tpot.set_ylabel("TPOT (ms)")
     handles = []
-    for ax in (axes[0, 0], axes[1, 0], axes[2, 0]):
+    for ax in axes[:3, :].flat:
         h, l = ax.get_legend_handles_labels()
         handles += list(zip(h, l))
     seen, hh, ll = set(), [], []
@@ -196,7 +233,7 @@ def figure(out, runs):
             seen.add(l)
             hh.append(h)
             ll.append(l)
-    fig.legend(hh, ll, loc="upper center", ncol=len(ll), bbox_to_anchor=(0.5, 1.02), handlelength=1.4, columnspacing=1.0)
+    fig.legend(hh, ll, loc="upper center", ncol=min(len(ll), 5), bbox_to_anchor=(0.5, 1.04), handlelength=1.4, columnspacing=1.0)
     fig.tight_layout(h_pad=0.3, w_pad=0.8)
     save(fig, out, "timeline")
     plt.close(fig)
@@ -210,8 +247,9 @@ def main():
     runs = [load(d) for d in a.runs]
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1b_timeline")
     os.makedirs(out)
-    rows = []
+    rows, rets = [], []
     for d, r in zip(a.runs, runs):
+        rets += [dict(x, run=os.path.basename(d)) for x in returns(r)]
         for p in phases(r):
             p["run"] = os.path.basename(d)
             rows.append(p)
@@ -221,11 +259,16 @@ def main():
                                                        header=not os.path.exists(os.path.join(out, "kv.csv")), index=False)
     ph = pd.DataFrame(rows)
     ph.to_csv(os.path.join(out, "phases.csv"), index=False)
+    rt = pd.DataFrame(rets)
+    rt.to_csv(os.path.join(out, "returns.csv"), index=False)
     figure(out, runs)
     json.dump({"experiment": "1b_timeline", "runs": [os.path.basename(d) for d in a.runs], "slo": SLO},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
     with pd.option_context("display.width", 220, "display.max_columns", 30):
         print(ph.drop(columns=["run"]).to_string(index=False))
+        if len(rt):
+            print("\ndirected returns:")
+            print(rt.drop(columns=["run"]).to_string(index=False))
     print(f"written: {out}")
 
 

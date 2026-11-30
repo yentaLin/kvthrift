@@ -758,6 +758,26 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
+### 7.21 指定回訪：確定被釋放的 KV 之後會被拿回來（2026-11-30，執行前寫下）
+
+**問題**：7.20 的 1B plumbing 中，app 關閉後回來的都是新的 WildChat 對話，沒有任何回合讀回 KV。WildChat 隨機抽到的回訪不一定是被釋放過的對話，所以「存到 SSD 再拿回來」可能根本沒被量到。
+
+**設計**（`returns.py`，`run_real --return-convs N --return-tokens L --return-delay-s 5`，兩種引擎都支援）：
+- 施壓一開始，先建立 N 段 L-Eval 長文件問答對話（narrative / legal / financial / scientific QA、natural question），第一個 prompt 截到最多 L tokens，之後閒置。它們是最久沒用的 KV，LRU 會先釋放它們。
+- app 的 `free` 事件後 5 秒，N 段對話依序回訪，排在任何 WildChat 回合之前。回訪的 prompt = 原 prompt + L-Eval 對第一題的參考答案 + 第二題；原 prompt 是它的前綴，所以建立時的 KV 可以重用。新增的 token 只有約 25–40 個，回訪的 TTFT 幾乎全是「把 KV 拿回來」的成本。
+- llm.csv 新增 `role`（chat / prefill / return）。`compare_policy` 的延遲指標只算 chat；`timeline.py` 的分段指標也只算 chat，回訪另寫 returns.csv（TTFT、讀回量、重算 tokens、app 關閉後幾秒、同一段對話建立時的 TTFT），圖上以星號標出。
+- 配對鍵加入 return_convs / return_tokens / return_delay_s。
+
+**正式設定**：8B，N = 2，L = 4096（每段約 512 MiB KV，建立約 32 秒）。
+
+**事先寫下的判定**（watermark vs watermark-drop，seed 1、2）：
+1. **讀回比重算快**：watermark 的回訪 `restore_read_mib > 0`，drop 的 `recomputed_tokens > 0`；watermark 的回訪 TTFT 中位數低於 drop 的一半。
+2. 7.20 的判定 1、2 照舊（只用 chat 回合）。
+3. 前提不成立就不判定：若某組回訪既沒有讀回也沒有重算（KV 從沒被釋放），或在回訪前就碰到 swap 上限，記錄下來、調整設定，不算結果。
+4. No release 與 vLLM-Metal 只描述：No release 的長對話留在記憶體，回訪成本來自 macOS 壓縮或 swap；vLLM-Metal 看不到 KV 去向，只看 TTFT。
+
+**1B plumbing**（app 256 MiB、R = 7000 MiB 強迫釋放、N = 2、L = 1024）：兩段對話在開頭建立，app 關閉後 5.4、6.2 秒回訪，兩者都從 SSD 讀回 24 MiB、沒有重算，TTFT 0.57、0.42 秒（建立時 1.2 秒）。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。

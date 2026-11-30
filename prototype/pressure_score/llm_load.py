@@ -41,6 +41,8 @@ import time
 
 from mzmac import osmem
 
+from .returns import CONV_BASE, ROLE_CHAT, ROLE_PREFILL, ROLE_RETURN, AppFreeWatch, leval_returns
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
     HERE, "..", "..", "data", "wildchat", "data", "train-00000-of-00014.parquet"))
@@ -48,7 +50,7 @@ FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", 
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
           "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s",
-          "kv_full_mib", "kv_stored_mib", "kv_dropped_mib"]
+          "kv_full_mib", "kv_stored_mib", "kv_dropped_mib", "role"]
 GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
 
 
@@ -510,6 +512,10 @@ def main():
     ap.add_argument("--think-draw", choices=["per-turn", "sequence"], default="per-turn")
     ap.add_argument("--check-s", type=float, default=1.0, help="idle check interval during --think-s")
     ap.add_argument("--checks", default=None, help="watermark / ttx: one row per check (default: next to --out)")
+    ap.add_argument("--return-convs", type=int, default=0, help="directed returns (returns.py): L-Eval conversations")
+    ap.add_argument("--return-tokens", type=int, default=4096, help="directed returns: first prompt at most this long")
+    ap.add_argument("--return-delay-s", type=float, default=5.0, help="directed returns: seconds after the app freed")
+    ap.add_argument("--app-events", default=None, help="directed returns: run_real's app_events.csv")
     a = ap.parse_args()
     if a.policy != "none" and not a.signals:
         ap.error(f"--policy {a.policy} needs --signals")
@@ -530,6 +536,8 @@ def main():
         convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
         queue = [(h, turn_prompts(eng.tokenizer, msgs, a.max_conv_tokens)) for h, msgs in convs]
         queue = [(h, p) for h, p in queue if p]
+        directed = leval_returns(eng.tokenizer, a.return_convs, a.return_tokens, a.seed) if a.return_convs else []
+        watch = AppFreeWatch(a.app_events)
         print("ready", os.getpid(), len(queue), flush=True)
         if sys.stdin.readline().strip() != "go":
             return
@@ -552,8 +560,42 @@ def main():
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
             think = make_think(a)
+
+            def run_turn(i, h, turn, toks, role, wait_s, think_s):
+                t_start = time.monotonic()
+                pre = rule.before(f"c{i}", toks) if rule else {}
+                r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=a.gen_tokens)
+                t_clear = time.perf_counter()
+                if a.clear_cache:
+                    eng.core.clear_cache()         # the safe point: freed buffers go back to macOS
+                clear_s = time.perf_counter() - t_clear
+                sw = r.swapin
+                w.writerow({**pre, "t_start": t_start, "restore_read_mib": sw.read_bytes / 2**20, "stall_s": sw.stall_s,
+                            "recomputed_tokens": sw.recomputed_tokens, "wait_s": wait_s, "think_s": think_s, "clear_s": clear_s,
+                            "t_mono": time.monotonic(), "conv": i, "conv_hash": h, "turn": turn,
+                            "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
+                            "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
+                            "kv_resident_mib": eng.kv.resident_bytes() / 2**20, **kv_state_mib(eng.kv),
+                            "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s,
+                            "role": role})
+                f.flush()
+                if hasattr(rule, "after"):
+                    rule.after(r)
+
+            for k, (h, first, _) in enumerate(directed):   # directed returns: built first, then left idle
+                if stop["now"]:
+                    break
+                run_turn(CONV_BASE + k, h, 0, first, ROLE_PREFILL, 0.0, 0.0)
+            pending = list(enumerate(directed))
             active, nxt = [], 0
             while not stop["now"]:
+                if pending and watch.due(a.return_delay_s):   # the app has closed: every one comes back now
+                    for k, (h, _, back) in pending:
+                        if stop["now"]:
+                            break
+                        run_turn(CONV_BASE + k, h, 1, back, ROLE_RETURN, 0.0, 0.0)
+                    pending = []
+                    continue
                 while len(active) < a.active and nxt < len(queue):
                     active.append({"i": nxt, "hash": queue[nxt][0], "prompts": queue[nxt][1], "turn": 0,
                                    "ready": time.monotonic()})
@@ -562,37 +604,26 @@ def main():
                     break                          # every conversation replayed
                 c = min(active, key=lambda x: x["ready"])
                 active.remove(c)
-                t_wait = time.monotonic()
-                if c["ready"] > t_wait:            # every active conversation is thinking: the engine idles
+                t_wait = c.pop("t_wait", None) or time.monotonic()   # an interrupted wait keeps its start
+                if c["ready"] > time.monotonic():  # every active conversation is thinking: the engine idles
+                    t_now = time.monotonic()
+                    # with returns pending, wake at least every --check-s to see whether the app closed
+                    until = min(c["ready"], t_now + a.check_s) if pending else c["ready"]
                     if hasattr(rule, "wait"):
-                        rule.wait(c["ready"] - t_wait, a.check_s, stop)
+                        rule.wait(until - t_now, a.check_s, stop)
                     else:
-                        while not stop["now"] and time.monotonic() < c["ready"]:
-                            time.sleep(min(0.1, c["ready"] - time.monotonic()))
+                        while not stop["now"] and time.monotonic() < until:
+                            time.sleep(max(0.0, min(0.1, until - time.monotonic())))
                     if stop["now"]:
                         break
+                    if time.monotonic() < c["ready"]:
+                        c["t_wait"] = t_wait
+                        active.append(c)           # not ready yet: look at the app again
+                        continue
                 if isinstance(rule, BatchController) and a.allow_weights:
                     rule.hold_for_weights(a.resume_wait_s, a.check_s, stop)   # room for the weights first
                 wait_s = time.monotonic() - t_wait
-                toks = c["prompts"][c["turn"]]
-                t_start = time.monotonic()
-                pre = rule.before(f"c{c['i']}", toks) if rule else {}
-                r = eng.generate_from_prompt(f"c{c['i']}", toks, max_tokens=a.gen_tokens)
-                t_clear = time.perf_counter()
-                if a.clear_cache:
-                    eng.core.clear_cache()         # the safe point: freed buffers go back to macOS
-                clear_s = time.perf_counter() - t_clear
-                sw = r.swapin
-                w.writerow({**pre, "t_start": t_start, "restore_read_mib": sw.read_bytes / 2**20, "stall_s": sw.stall_s,
-                            "recomputed_tokens": sw.recomputed_tokens, "wait_s": wait_s, "think_s": c.get("think", 0.0), "clear_s": clear_s,
-                            "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
-                            "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
-                            "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
-                            "kv_resident_mib": eng.kv.resident_bytes() / 2**20, **kv_state_mib(eng.kv),
-                            "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s})
-                f.flush()
-                if hasattr(rule, "after"):
-                    rule.after(r)
+                run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, wait_s, c.get("think", 0.0))
                 c["think"] = think(c["i"], c["turn"])
                 c["ready"] = time.monotonic() + c["think"]
                 c["turn"] += 1

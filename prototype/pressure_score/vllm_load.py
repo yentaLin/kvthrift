@@ -31,9 +31,10 @@ import time
 import httpx
 
 from .llm_load import WILDCHAT, make_think, pick_conversations, turn_prompts
+from .returns import CONV_BASE, ROLE_CHAT, ROLE_PREFILL, ROLE_RETURN, AppFreeWatch, leval_returns
 
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ttft_s", "total_s", "tpot_s",
-          "t_start", "wait_s", "think_s", "error"]
+          "t_start", "wait_s", "think_s", "error", "role"]
 
 
 def wait_health(url: str, timeout_s: float):
@@ -105,6 +106,10 @@ def main():
     ap.add_argument("--think-draw", choices=["per-turn", "sequence"], default="per-turn")
     ap.add_argument("--load-timeout-s", type=float, default=600.0)
     ap.add_argument("--request-timeout-s", type=float, default=300.0)
+    ap.add_argument("--return-convs", type=int, default=0)
+    ap.add_argument("--return-tokens", type=int, default=4096)
+    ap.add_argument("--return-delay-s", type=float, default=5.0)
+    ap.add_argument("--app-events", default=None)
     a = ap.parse_args()
 
     stop = {"now": False}
@@ -116,6 +121,8 @@ def main():
     convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
     queue = [(h, turn_prompts(tok, msgs, a.max_conv_tokens)) for h, msgs in convs]
     queue = [(h, p) for h, p in queue if p]
+    directed = leval_returns(tok, a.return_convs, a.return_tokens, a.seed) if a.return_convs else []
+    watch = AppFreeWatch(a.app_events)
     wait_health(a.url, a.load_timeout_s)
     model = httpx.get(f"{a.url}/v1/models", timeout=10.0).json()["data"][0]["id"]
     print("ready", a.server_pid, len(queue), flush=True)
@@ -126,8 +133,28 @@ def main():
     with open(a.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
+
+        def run_turn(i, h, turn, toks, role, t_wait, think_s):
+            t_start = time.monotonic()
+            r = stream_completion(client, a.url, model, toks, a.gen_tokens, a.request_timeout_s)
+            w.writerow({**r, "t_mono": time.monotonic(), "conv": i, "conv_hash": h, "turn": turn,
+                        "t_start": t_start, "wait_s": t_start - t_wait, "think_s": think_s, "role": role})
+            f.flush()
+
+        for k, (h, first, _) in enumerate(directed):    # directed returns (returns.py): built first, then idle
+            if stop["now"]:
+                break
+            run_turn(CONV_BASE + k, h, 0, first, ROLE_PREFILL, time.monotonic(), 0.0)
+        pending = list(enumerate(directed))
         active, nxt = [], 0
         while not stop["now"]:
+            if pending and watch.due(a.return_delay_s):
+                for k, (h, _, back) in pending:
+                    if stop["now"]:
+                        break
+                    run_turn(CONV_BASE + k, h, 1, back, ROLE_RETURN, time.monotonic(), 0.0)
+                pending = []
+                continue
             while len(active) < a.active and nxt < len(queue):
                 active.append({"i": nxt, "hash": queue[nxt][0], "prompts": queue[nxt][1], "turn": 0,
                                "ready": time.monotonic()})
@@ -136,23 +163,22 @@ def main():
                 break
             c = min(active, key=lambda x: x["ready"])
             active.remove(c)
-            t_wait = time.monotonic()
-            while not stop["now"] and time.monotonic() < c["ready"]:
-                time.sleep(min(0.1, c["ready"] - time.monotonic()))
+            t_wait = c.pop("t_wait", None) or time.monotonic()
+            until = min(c["ready"], time.monotonic() + 1.0) if pending else c["ready"]
+            while not stop["now"] and time.monotonic() < until:
+                time.sleep(max(0.0, min(0.1, until - time.monotonic())))
             if stop["now"]:
                 break
-            toks = c["prompts"][c["turn"]]
-            t_start = time.monotonic()
-            r = stream_completion(client, a.url, model, toks, a.gen_tokens, a.request_timeout_s)
-            w.writerow({**r, "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
-                        "t_start": t_start, "wait_s": t_start - t_wait, "think_s": c.get("think", 0.0)})
-            f.flush()
+            if time.monotonic() < c["ready"]:
+                c["t_wait"] = t_wait
+                active.append(c)                  # not ready yet: look at the app again
+                continue
+            run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, t_wait, c.get("think", 0.0))
             c["think"] = think(c["i"], c["turn"])
             c["ready"] = time.monotonic() + c["think"]
             c["turn"] += 1
             if c["turn"] < len(c["prompts"]):
                 active.append(c)
-
 
 if __name__ == "__main__":
     main()

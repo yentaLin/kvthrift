@@ -95,14 +95,16 @@ def run_frames(d):
 WORKLOAD_KEYS = ["model", "active", "max_conv_tokens", "think", "think_s", "think_scale", "think_min_s", "think_max_s",
                  "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_close", "app_hold_s", "app_off_s",
                  "victim", "victim_mib", "victim_data", "cold_mib", "cold_every_s", "baseline_s", "window_s",
-                 "recovery_s", "max_swapout_mib", "clear_cache"]
-DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "app_close": False, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
+                 "recovery_s", "max_swapout_mib", "clear_cache", "return_convs", "return_tokens", "return_delay_s"]
+DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "app_close": False, "return_convs": 0, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
 
 
 def workload(s) -> tuple:
     """Everything that defines what the machine is asked to do, minus the policy: runs pair only when
     all of it matches (two models, or two victims, never land in one group)."""
     w = {k: s.get(k, DEFAULTS.get(k)) for k in WORKLOAD_KEYS}
+    if not w["return_convs"]:
+        w["return_tokens"] = w["return_delay_s"] = None
     if (w["app_episodes"] or 1) <= 1:         # off only means something when the app opens more than once,
         w["app_off_s"] = None                 # hold only then or when the single episode closes (--app-close)
         if not w["app_close"]:
@@ -147,6 +149,10 @@ def setting(s):
     tag += f", think {s.get('think', 'none')}" + (" (per-turn draw)" if s.get("think_draw") == "per-turn" else "")
     if s.get("app_episodes", 1) > 1:
         tag += f", {s['app_episodes']} episodes"
+    elif s.get("app_close"):
+        tag += f", closes after {s.get('app_hold_s'):g} s"
+    if s.get("return_convs"):
+        tag += f", {s['return_convs']} returns of {s.get('return_tokens')} tok"
     if s.get("active", 4) != 6:
         tag += f", active {s.get('active', 4)}"
     return tag
@@ -166,6 +172,8 @@ def metrics(d, upto_s=None):
     l_all = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= end)]
     failed = (l_all["error"].fillna("").astype(str) != "") if "error" in l_all else pd.Series(False, index=l_all.index)
     l = l_all[~failed]                         # a failed request (vllm client error) is not a completed turn
+    if "role" in l:                            # directed returns (real.md 7.21) are reported by timeline.py
+        l = l[l["role"].fillna("chat") == "chat"]
     get = lambda c: l[c].sum() if c in l else np.nan
     # Latency with the same boundaries for both engines: from the turn's start in the replay loop
     # (t_start: before any pre-turn release by our controller, or before the HTTP request) to its end
@@ -434,7 +442,9 @@ def main():
             duplicates.append(os.path.basename(d))
             continue
         g[row.policy] = d
-    groups = {(seed, rep, names[w]): v for (seed, rep, w), v in groups.items()}
+    # two workloads whose text reads the same must stay two groups: the hash tells them apart
+    clash = {n for n in names.values() if sum(v == n for v in names.values()) > 1}
+    groups = {(seed, rep, names[w] + (f" [{w}]" if names[w] in clash else "")): v for (seed, rep, w), v in groups.items()}
     groups = sorted(groups.items())
     paired = []
     for (seed, rep, sett), runs in groups:
