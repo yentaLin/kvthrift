@@ -523,6 +523,32 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - 另一個 app 的延遲兩邊各有勝負（seed 1 mzcache 好、seed 2 watermark 好），不判定。
 - 限制：每組只有 2 個 seed；critical 沒有出現，所以只測到 warning 的 15%；檢查時機不同（7.13 補充）。
 
+### 7.14 新 controller 在正式輪設定下（2026-11-30）
+
+**設定**：`--policy dynamic --tiers --allow-weights --protect-s 5`，T 依對話長度（每 token 0.25 MiB），其他與正式輪（7.8）相同；seed 1、2 各一次，各自重開機，起始 swap 0，commit 98960fe，KV 存放目錄已刪除。與正式輪已跑完的 none、watermark、mzcache 逐對比較（同 seed、共同時間）。分析：`results/20261130T021500Z_1b_v2_compare/`（`compare_v2.py`、whole.csv、paired.csv、controller.csv）。這組改動是一起上的，只能回答「整體有沒有比 watermark 好」。
+
+**整次執行**：seed 1 在第 475 秒**仍然碰到 5 GB SSD 寫入上限**（watermark 是第 481 秒）；seed 2 在第 347 秒碰到 swap 上限（watermark 跑到第 496 秒）。
+
+**與 watermark 比**（共同時間 475、347 秒）：
+
+| | seed 1：新 / watermark | seed 2：新 / watermark |
+|---|---|---|
+| app 開啟後低於 F + R（秒） | 64.3 / 42.8 | 56.8 / 57.8 |
+| swap 寫出（MiB） | 1735 / 1313 | 2218 / 1392 |
+| 寫入 SSD（MiB） | 4746 / 4667 | 3626 / 3297 |
+| 放掉後 30 秒內又讀回（MiB） | 4064 / — | 3022 / — |
+| 首 token 延遲中位數（秒） | 3.83 / 3.20 | 3.92 / 3.90 |
+
+與 none、mzcache 比（共同時間約 240–263 秒），新 controller 仍然比較好：低於 F + R 的秒數 10.5 vs 35.0、22.0 vs 42.5（none）；swap 524 vs 2104、586 vs 2063（none）。
+
+**controller 本身**：
+- 第 3 級（需要的量 > 可放的 KV）佔了 48 / 114、44 / 69 次檢查：**大部分時間 KV 根本不夠**。
+- 權重幾乎沒有卸載：請求前想卸載的量累計 18–23 GB 都被延後（請求前不卸載權重），真正卸載只有 351 MiB（seed 1）、0（seed 2）。`--active 6` 下引擎幾乎沒有閒置時間，所以只在閒置時卸載權重的設計沒有機會動作。
+- 保護 5 秒擋不住反覆釋放：30 秒內又讀回 3–4 GB。
+- T 依長度估計最大到約 920 MiB。
+
+**結論**：新 controller **沒有解決問題 1**，在 swap 和執行時間上甚至不如 watermark（各只有一次，執行間差異也可能很大）。原因是這個負載下，其他程式需要的記憶體長時間超過我們能放的 KV，而服務中的引擎幾乎沒有閒置時間可以卸載權重；放 KV、卸載權重這兩個手段都只能在安全點做，跟不上。要真正處理問題 1，需要的是**限制 LLM 本身**（暫停接新對話、延後下一輪、減少同時進行的對話），也就是之前延後實作的升級手段。報告的主要結論維持 watermark，新 controller 寫成「嘗試過但沒有改善」與原因。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
