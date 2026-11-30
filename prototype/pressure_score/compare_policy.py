@@ -141,7 +141,8 @@ def setting(s):
     tag = "app " + (f"{app} {s.get('app_mib')} MiB" + (f" at {s.get('app_rate_mibps'):g} MiB/s" if app == "ramp" else "")
                     if app != "none" else "none")
     tag = s.get("model", "").split("/")[-1].replace("-Instruct-4bit", "") + ", " + tag
-    tag += f", think {s.get('think', 'none')}" + (f" ({s['think_draw']})" if s.get("think_draw") else "")
+    # only the non-default draw is named: the setting text must read the same for the same workload
+    tag += f", think {s.get('think', 'none')}" + (" (per-turn draw)" if s.get("think_draw") == "per-turn" else "")
     if s.get("app_episodes", 1) > 1:
         tag += f", {s['app_episodes']} episodes"
     if s.get("active", 4) != 6:
@@ -419,18 +420,19 @@ def main():
         raise SystemExit("no readable real-workload runs")
     dirs = [d for d, _ in good]
     whole = pd.DataFrame([m for _, m in good])
-    groups, skipped, duplicates = {}, [], []
+    groups, skipped, duplicates, names = {}, [], [], {}
     for d, row in zip(dirs, whole.itertuples()):
         if not row.valid:                     # e.g. swap in use at the start: reported in runs.csv, never paired
             skipped.append(os.path.basename(d))
             continue
-        key = (row.seed, row.rep, row.setting, row.workload)
+        key = (row.seed, row.rep, row.workload)   # pairing is decided by the workload, never by the display text
         g = groups.setdefault(key, {})
+        names.setdefault(row.workload, row.setting)
         if row.policy in g:                   # same policy twice in one group: keep the first, report the rest
             duplicates.append(os.path.basename(d))
             continue
         g[row.policy] = d
-    groups = {(seed, rep, sett): v for (seed, rep, sett, _w), v in groups.items()}
+    groups = {(seed, rep, names[w]): v for (seed, rep, w), v in groups.items()}
     groups = sorted(groups.items())
     paired = []
     for (seed, rep, sett), runs in groups:

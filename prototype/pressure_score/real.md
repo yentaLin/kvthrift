@@ -646,6 +646,46 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 2. **代價**：記錄重算的 token 數、`ttft_user` 中位數、goodput；整次執行是否撐過 watermark 碰到寫入上限的時間（約 480 秒）。
 3. 「放掉後 30 秒內又讀回」的量（反覆釋放）只描述。
 
+### 7.18 結果：KVThrift 評分（7.17）與純 vllm-metal（7.15）（2026-11-30，`results/20261130T061248Z_1a_policy_compare`）
+
+報表修正：新的執行在設定文字中多了「(sequence)」，所以雖然工作量雜湊相同，卻被分到另一組、沒有配對。改成**只依工作量雜湊配對**，設定文字只用來顯示（per-turn 抽法才標註）。
+
+執行（都起始 swap 0、commit 乾淨）：watermark + KVThrift 評分 seed 1、2（f6f916e）；vllm-metal seed 1（1d11500，`server_left_running: []`）。**vllm-metal seed 2 還沒有跑**。另外有一個沒有 meta.json 的 `…060832Z…watermark_s2…` 資料夾，是啟動時中止的執行，報表不會讀到它。
+
+**A. watermark + KVThrift 評分 vs watermark（LRU、一律寫 SSD）**，共同時間 481、496 秒：
+
+| | seed 1：KVThrift / LRU | seed 2：KVThrift / LRU |
+|---|---|---|
+| SSD 寫入（MiB） | **4485 / 4739**（−5%） | **4385 / 4757**（−8%） |
+| app 開啟後低於 F + R（秒） | 36.5 / 43.0 | 62.8 / 77.8 |
+| app 開啟後 swap 寫出（MiB） | 1667 / 1313（**127%**） | 1661 / 1646（101%） |
+| 重算的 token | 0 / 0 | 1024 / 0 |
+| ttft_user 中位數（秒） | 3.36 / 3.30 | 3.71 / 3.63 |
+| TPOT 中位數（ms） | 78.1 / 79.5 | 78.6 / 79.3 |
+| goodput（輪/分） | 9.10 / 9.35 | 9.93 / 10.05 |
+
+整次執行：KVThrift 評分兩次都撐到 553、545 秒才因 swap 上限停止，**沒有碰到 5 GB SSD 寫入上限**（整次寫入 4485、4385 MiB）；LRU 的 watermark 在 481、496 秒碰到寫入上限。整次重算 2022、2304 個 token。
+
+**判定（7.17）**：
+1. 主要：SSD 寫入兩個 seed 都比較少 ✓；低於 F + R 的秒數兩個都比較少 ✓；**swap 寫出 seed 1 為 watermark 的 127%，超過 120%** ✗。所以**判定 1 不成立**（只差在 seed 1 的 swap）。
+2. 代價：ttft_user 中位數多 0.06、0.08 秒，goodput 少 0.25、0.12 輪/分，TPOT 不變；用少量重算換到撐過寫入上限。
+
+**B. 純 vllm-metal（KV pool 16384 token）**，只有 seed 1：第 207 秒就因 swap 寫出 2378 MiB 而停止，是所有策略中最早的（none 240 秒、mzcache 263 秒、watermark 481 秒）。共同時間 207 秒（app 在第 180 秒開啟，所以 app 開啟後只有約 27 秒可比）：
+
+| | vllm-metal | 我們的引擎 none | watermark |
+|---|---|---|---|
+| app 開啟後低於 F + R（秒） | 26.5 | 10.7 | 2.5 |
+| app 開啟後 swap 寫出（MiB） | 859 | 450 | 0 |
+| 另一個 app 最慢存取 p99（µs） | 5330 | 40 | 33 |
+| 受害程式 > 1 ms 的存取 | 330 | 4 | 43 |
+| TPOT 中位數（ms） | 103.6 | 78.2 | 80.3 |
+| ttft_user 中位數（秒） | 4.20 | 4.18 | 4.06 |
+| goodput（輪/分） | 9.28 | 9.28 | 9.28 |
+
+- vllm-metal 一開始就保留固定的 KV pool，也不會因為壓力釋放，所以在同樣的負載下最早被擠到 swap 上限；另一個 app 和受害程式受到的影響也最大。
+- 它的 TPOT 比我們的引擎慢約 25 ms（client 端串流量測，包含 HTTP），TTFT 與 goodput 在這段時間內相近。
+- **判定（7.15）**：seed 1 中 watermark 低於 F + R 的秒數與 swap 都比 vllm-metal 少；**需要 seed 2 才能判定**。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
