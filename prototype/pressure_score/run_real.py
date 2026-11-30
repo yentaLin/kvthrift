@@ -91,7 +91,7 @@ def main():
     ap.add_argument("--check-s", type=float, default=1.0)
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
-    ap.add_argument("--transient-per-token-mib", type=float, default=0.25)
+    ap.add_argument("--transient-per-token-mib", type=float, default=0.0)
     ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--rep", type=int, default=1)
     ap.add_argument("--baseline-s", type=float, default=20.0)

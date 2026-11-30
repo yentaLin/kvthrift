@@ -432,7 +432,7 @@ def main():
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
     ap.add_argument("--reserve-mib", type=float, default=1024.0)
     ap.add_argument("--transient-mib", type=float, default=512.0)
-    ap.add_argument("--transient-per-token-mib", type=float, default=0.25,
+    ap.add_argument("--transient-per-token-mib", type=float, default=0.0,
                     help="T = max(--transient-mib, this * tokens of the turn's conversation); 0 = fixed T")
     ap.add_argument("--floor-frac", type=float, default=0.10)
     ap.add_argument("--batch-mib", type=float, default=192.0)
