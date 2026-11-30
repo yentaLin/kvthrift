@@ -1,0 +1,329 @@
+{
+  "per_n": {
+    "16": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 68.948167,
+          "p90": 69.060567,
+          "min": 67.028167,
+          "max": 69.088667,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 54.030375,
+          "p90": 54.1042086,
+          "min": 53.117,
+          "max": 54.122667,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 14.917792,
+          "p90": 14.9563584,
+          "min": 13.911167,
+          "max": 14.966,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.935041,
+          "p90": 15.9161082,
+          "min": 14.898125,
+          "max": 16.161375,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": null
+        },
+        "pressure_max_seen": 1
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 18.715125,
+          "p90": 18.7209578,
+          "min": 17.6165,
+          "max": 18.722416,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 1.536666,
+          "p90": 1.5864332,
+          "min": 1.10375,
+          "max": 1.598875,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 17.11625,
+          "p90": 17.17185,
+          "min": 16.51275,
+          "max": 17.18575,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.434708,
+          "p90": 15.2566752,
+          "min": 14.19625,
+          "max": 15.462167,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": 1.0
+        },
+        "pressure_max_seen": 1
+      },
+      "restore_natural": {
+        "condition": "restore_after_hold",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 19.29025,
+          "p90": 19.8581164,
+          "min": 16.541208,
+          "max": 20.000083,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 2.0065,
+          "p90": 2.4130000000000003,
+          "min": 1.074375,
+          "max": 2.514625,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 17.28375,
+          "p90": 17.4451164,
+          "min": 15.466833,
+          "max": 17.485458,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.843042,
+          "p90": 15.0262756,
+          "min": 13.947958,
+          "max": 15.072084,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": 1.0
+        },
+        "pressure_max_seen": 1
+      },
+      "recompute_over_restore_e2e": {
+        "warm": 3.684087976970498,
+        "restore_natural": 3.574249530203082
+      }
+    },
+    "64": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 108.298792,
+          "p90": 108.8394256,
+          "min": 107.364291,
+          "max": 108.974584,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 93.021459,
+          "p90": 93.4042918,
+          "min": 92.053458,
+          "max": 93.5,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 15.310833,
+          "p90": 15.4418338,
+          "min": 15.277333,
+          "max": 15.474584,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.946833,
+          "p90": 15.2282666,
+          "min": 14.744875,
+          "max": 15.298625,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": null
+        },
+        "pressure_max_seen": 1
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 18.222958,
+          "p90": 18.3699916,
+          "min": 18.222875,
+          "max": 18.40675,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 1.407792,
+          "p90": 1.5192248,
+          "min": 1.340542,
+          "max": 1.547083,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 16.859667,
+          "p90": 16.8777998,
+          "min": 16.815166,
+          "max": 16.882333,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.59825,
+          "p90": 14.957049999999999,
+          "min": 14.050625,
+          "max": 15.04675,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": 1.0
+        },
+        "pressure_max_seen": 1
+      },
+      "restore_natural": {
+        "condition": "restore_after_hold",
+        "used": 3,
+        "total": 3,
+        "e2e_first_token_ms": {
+          "median": 18.179042,
+          "p90": 19.5317748,
+          "min": 16.912333,
+          "max": 19.869958,
+          "count": 3
+        },
+        "kv_ready_ms": {
+          "median": 1.7865,
+          "p90": 1.9284999999999999,
+          "min": 1.387958,
+          "max": 1.964,
+          "count": 3
+        },
+        "decode1_ms": {
+          "median": 16.392542,
+          "p90": 17.603274799999998,
+          "min": 15.524375,
+          "max": 17.905958,
+          "count": 3
+        },
+        "decode2_ms": {
+          "median": 14.384458,
+          "p90": 15.1118588,
+          "min": 13.74875,
+          "max": 15.293709,
+          "count": 3
+        },
+        "covariates_median": {
+          "swapins_delta": 0.0,
+          "swapouts_delta": 0.0,
+          "pageins_delta": 0.0,
+          "decompressions_delta": 0.0,
+          "compressions_delta": 0.0,
+          "pid_pageins_delta": 0.0,
+          "resident_before": 1.0
+        },
+        "pressure_max_seen": 1
+      },
+      "recompute_over_restore_e2e": {
+        "warm": 5.942986424048171,
+        "restore_natural": 5.957343186731182
+      }
+    }
+  },
+  "run_class": "forced",
+  "level_label": "P0",
+  "hog_gib": 0.0,
+  "wired_limit": "max_recommended",
+  "settle": {
+    "settled": true,
+    "wait_s": 2.015464583004359,
+    "pressure_level": 1
+  },
+  "validity_counts": {
+    "valid": 18,
+    "invalid": 0,
+    "unknown": 0
+  },
+  "hog_final": null,
+  "failures": [],
+  "write_bytes_total": 5254042,
+  "end_state": {
+    "timestamp": "2026-10-25T00:25:57",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 1,
+    "swap": {
+      "total": 6442450944,
+      "avail": 957218816,
+      "used": 5485232128
+    },
+    "vm": {
+      "free_count": 6401,
+      "active_count": 209192,
+      "inactive_count": 205899,
+      "wire_count": 195201,
+      "zero_fill_count": 656857350,
+      "reactivations": 412799196,
+      "pageins": 37678616,
+      "pageouts": 663325,
+      "faults": 1398505335,
+      "cow_faults": 12809249,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 38194710,
+      "purgeable_count": 81,
+      "speculative_count": 2540,
+      "decompressions": 461765273,
+      "compressions": 512783528,
+      "swapins": 2237821,
+      "swapouts": 3409811,
+      "compressor_page_count": 383226,
+      "throttled_count": 0,
+      "external_page_count": 140215,
+      "internal_page_count": 277416,
+      "total_uncompressed_pages_in_compressor": 1406337
+    }
+  },
+  "invalid_reason_counts": {}
+}

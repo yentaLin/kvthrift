@@ -1,0 +1,257 @@
+{
+  "name": "20261128T181729Z_1a_control_ramp_random_f0.8_v1024mixed_r1",
+  "experiment": "1a_control",
+  "settings": {
+    "shape": "ramp",
+    "method": "random",
+    "target_frac": 0.8,
+    "victim_mib": 1024,
+    "victim_data": "mixed",
+    "rep": 1,
+    "block": null,
+    "position": null,
+    "baseline_s": 20.0,
+    "window_s": 60.0,
+    "recovery_s": 20.0,
+    "max_swapout_mib": 1024.0,
+    "valid_swap_gib": 1.0,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results/stage0",
+    "allow_battery": false
+  },
+  "commit": "b4d537347dedef10ad8facfc434632fec7d6b304",
+  "dirty": false,
+  "boot": "E0BB9EE6-1910-4A5B-8DDE-C9D14BCBCBA2",
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "start_state": {
+    "t_wall": 1795889849.646181,
+    "pressure_level": 1,
+    "swap_used_mib": 784.375,
+    "free_mib": 10923.46875,
+    "inactive_mib": 1648.71875,
+    "speculative_mib": 29.03125,
+    "available_mib": 12572.1875,
+    "compressor_mib": 61.625,
+    "swapouts": 328300
+  },
+  "instance_mib": 256,
+  "valid": true,
+  "invalid_reasons": [],
+  "victim_pid": 2277,
+  "window_state": {
+    "t_wall": 1795889870.3683379,
+    "pressure_level": 1,
+    "swap_used_mib": 784.375,
+    "free_mib": 9864.203125,
+    "inactive_mib": 1969.296875,
+    "speculative_mib": 30.640625,
+    "available_mib": 11833.5,
+    "compressor_mib": 62.140625,
+    "swapouts": 328300
+  },
+  "n_instances": 37,
+  "target_mib": 9472,
+  "schedule": [
+    [
+      0.0,
+      "start",
+      0
+    ],
+    [
+      1.3513513513513513,
+      "start",
+      1
+    ],
+    [
+      2.7027027027027026,
+      "start",
+      2
+    ],
+    [
+      4.054054054054054,
+      "start",
+      3
+    ],
+    [
+      5.405405405405405,
+      "start",
+      4
+    ],
+    [
+      6.756756756756757,
+      "start",
+      5
+    ],
+    [
+      8.108108108108109,
+      "start",
+      6
+    ],
+    [
+      9.45945945945946,
+      "start",
+      7
+    ],
+    [
+      10.81081081081081,
+      "start",
+      8
+    ],
+    [
+      12.162162162162161,
+      "start",
+      9
+    ],
+    [
+      13.513513513513514,
+      "start",
+      10
+    ],
+    [
+      14.864864864864865,
+      "start",
+      11
+    ],
+    [
+      16.216216216216218,
+      "start",
+      12
+    ],
+    [
+      17.56756756756757,
+      "start",
+      13
+    ],
+    [
+      18.91891891891892,
+      "start",
+      14
+    ],
+    [
+      20.27027027027027,
+      "start",
+      15
+    ],
+    [
+      21.62162162162162,
+      "start",
+      16
+    ],
+    [
+      22.972972972972972,
+      "start",
+      17
+    ],
+    [
+      24.324324324324323,
+      "start",
+      18
+    ],
+    [
+      25.675675675675677,
+      "start",
+      19
+    ],
+    [
+      27.027027027027028,
+      "start",
+      20
+    ],
+    [
+      28.37837837837838,
+      "start",
+      21
+    ],
+    [
+      29.72972972972973,
+      "start",
+      22
+    ],
+    [
+      31.08108108108108,
+      "start",
+      23
+    ],
+    [
+      32.432432432432435,
+      "start",
+      24
+    ],
+    [
+      33.78378378378378,
+      "start",
+      25
+    ],
+    [
+      35.13513513513514,
+      "start",
+      26
+    ],
+    [
+      36.486486486486484,
+      "start",
+      27
+    ],
+    [
+      37.83783783783784,
+      "start",
+      28
+    ],
+    [
+      39.189189189189186,
+      "start",
+      29
+    ],
+    [
+      40.54054054054054,
+      "start",
+      30
+    ],
+    [
+      41.891891891891895,
+      "start",
+      31
+    ],
+    [
+      43.24324324324324,
+      "start",
+      32
+    ],
+    [
+      44.5945945945946,
+      "start",
+      33
+    ],
+    [
+      45.945945945945944,
+      "start",
+      34
+    ],
+    [
+      47.2972972972973,
+      "start",
+      35
+    ],
+    [
+      48.648648648648646,
+      "start",
+      36
+    ]
+  ],
+  "abort_reason": null,
+  "abort_t_mono": null,
+  "end_state": {
+    "t_wall": 1795889951.422484,
+    "pressure_level": 1,
+    "swap_used_mib": 824.6875,
+    "free_mib": 10859.46875,
+    "inactive_mib": 1678.96875,
+    "speculative_mib": 87.578125,
+    "available_mib": 12538.4375,
+    "compressor_mib": 24.1875,
+    "swapouts": 369860
+  },
+  "complete": true
+}

@@ -1,0 +1,7 @@
+n,rep,mode,t0_ns,t_end_ns,idle_ms,load_returned_ms,kv_eval_ms,kv_ready_ms,decode1_ms,decode2_ms,e2e_first_token_ms,purge_rc,purge_ms,resident_before,resident_after,prep_ok,logits1_match,logits2_match,mlx_peak_bytes,mlx_cache_bytes_before,load_minflt,load_majflt,kv_eval_minflt,kv_eval_majflt,decode1_minflt,decode1_majflt,decode2_minflt,decode2_majflt,swapins_delta,swapouts_delta,pageins_delta,decompressions_delta,pressure_start,pressure_end
+256,0,recompute,1074839609492833,1074839978296958,,,,334.048625,20.0995,14.656,354.148125,,,,,True,True,True,1059232920,0,,,3,0,0,0,0,0,0,0,371,3287,2,2
+256,0,warm,1074839989705166,1074840028748625,,0.558292,1.418583,1.976875,18.269459,18.797125,20.246334,,,1.0,1.0,True,True,True,727272636,0,0,0,512,0,3,0,0,0,0,0,0,0,2,2
+256,0,warm_idle,1074840641776083,1074840680214083,600.0,0.824208,1.460875,2.285083,21.211542,14.941375,23.496625,,,1.0,1.0,True,True,True,727272636,0,0,0,512,0,3,0,1,0,0,0,0,0,2,2
+256,1,recompute,1074840683324750,1074841052941291,,,,334.505833,20.073625,15.037083,354.579458,,,,,True,True,True,1059232920,0,,,2,0,0,0,0,0,0,0,2428,18862,2,2
+256,1,warm,1074841064598500,1074841097696416,,0.5935,1.494291,2.087791,16.931542,14.078583,19.019333,,,1.0,1.0,True,True,True,727272636,0,0,0,512,0,2,0,0,0,0,0,0,0,2,2
+256,1,warm_idle,1074841713271250,1074841750692000,600.0,0.5915,1.438291,2.029791,20.845209,14.54575,22.875,,,1.0,1.0,True,True,True,727272636,0,0,0,512,0,2,0,0,0,0,0,0,0,2,2

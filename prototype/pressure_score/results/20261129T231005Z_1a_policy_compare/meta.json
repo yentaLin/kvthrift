@@ -1,0 +1,64 @@
+{
+  "experiment": "1a_policy_compare",
+  "paths": [
+    "pressure_score/results/policy_1b"
+  ],
+  "runs": [
+    "20261129T144830Z_1a_real_llm_Llama-3.1-8B_none_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T145618Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T150806Z_1a_real_llm_Llama-3.1-8B_ttx_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T151930Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold1024_appramp512at50_thinkwildchat_r1",
+    "20261129T153645Z_1a_real_llm_Llama-3.1-8B_ttx_s1_v64random_cold1024_appramp512at50_thinkwildchat_r1",
+    "20261129T155057Z_1a_real_llm_Llama-3.1-8B_ttx_s2_v64random_cold1024_appramp512at50_thinkwildchat_r1",
+    "20261129T160340Z_1a_real_llm_Llama-3.1-8B_watermark_s2_v64random_cold1024_appramp512at50_thinkwildchat_r1",
+    "20261129T161533Z_1a_real_llm_Llama-3.1-8B_ttx_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T185119Z_1a_real_llm_Llama-3.1-8B_watermark_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T190524Z_1a_real_llm_Llama-3.1-8B_none_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T225702Z_1a_real_llm_Llama-3.1-8B_mzcache_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1",
+    "20261129T230449Z_1a_real_llm_Llama-3.1-8B_mzcache_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1"
+  ],
+  "not_paired_invalid": [],
+  "skipped_unreadable": [],
+  "groups": [
+    [
+      "1",
+      "1",
+      "app ramp 3072 MiB at 50 MiB/s, think wildchat",
+      [
+        "mzcache",
+        "none",
+        "ttx",
+        "watermark"
+      ]
+    ],
+    [
+      "1",
+      "1",
+      "app ramp 512 MiB at 50 MiB/s, think wildchat",
+      [
+        "ttx",
+        "watermark"
+      ]
+    ],
+    [
+      "2",
+      "1",
+      "app ramp 3072 MiB at 50 MiB/s, think wildchat",
+      [
+        "mzcache",
+        "none",
+        "ttx",
+        "watermark"
+      ]
+    ],
+    [
+      "2",
+      "1",
+      "app ramp 512 MiB at 50 MiB/s, think wildchat",
+      [
+        "ttx",
+        "watermark"
+      ]
+    ]
+  ]
+}

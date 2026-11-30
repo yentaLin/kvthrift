@@ -1,0 +1,68 @@
+{
+  "name": "20261127T225410Z_1a_control_none_zero-one_f1_v1024mixed_r1",
+  "experiment": "1a_control",
+  "settings": {
+    "shape": "none",
+    "method": "zero-one",
+    "target_frac": 1.0,
+    "victim_mib": 1024,
+    "victim_data": "mixed",
+    "rep": 1,
+    "baseline_s": 20.0,
+    "window_s": 60.0,
+    "recovery_s": 20.0,
+    "max_swapout_mib": 1024.0,
+    "valid_swap_gib": 1.0,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results",
+    "allow_battery": false
+  },
+  "commit": "ac6dcb7842611f35407bb9258c7c0576e1688a21",
+  "dirty": false,
+  "boot": "9CECFA17-9133-4827-A509-32E37ECD7176",
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "start_state": {
+    "t_wall": 1795820050.447496,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 7180.4375,
+    "inactive_mib": 5606.828125,
+    "speculative_mib": 32.078125,
+    "available_mib": 12787.265625,
+    "compressor_mib": 859.640625,
+    "swapouts": 0
+  },
+  "instance_mib": 256,
+  "valid": true,
+  "invalid_reasons": [],
+  "victim_pid": 1521,
+  "window_state": {
+    "t_wall": 1795820071.182944,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 6118.921875,
+    "inactive_mib": 5607.5,
+    "speculative_mib": 35.171875,
+    "available_mib": 11726.421875,
+    "compressor_mib": 851.0625,
+    "swapouts": 0
+  },
+  "n_instances": 0,
+  "target_mib": 0,
+  "schedule": [],
+  "abort_reason": null,
+  "end_state": {
+    "t_wall": 1795820151.6764522,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 7168.4375,
+    "inactive_mib": 5607.234375,
+    "speculative_mib": 38.75,
+    "available_mib": 12775.671875,
+    "compressor_mib": 848.96875,
+    "swapouts": 0
+  },
+  "complete": true
+}

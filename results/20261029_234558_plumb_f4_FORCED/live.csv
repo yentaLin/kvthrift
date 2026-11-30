@@ -1,0 +1,4 @@
+payload,hold_gib,pressure_exit,pressure_reason,pressure_max,compressions_delta,compressor_pages_delta,uncompressed_pages_delta,live_ratio,swapout_bytes,disk_write_bytes,holder_footprint_before,holder_footprint_after,seconds
+kv_fp16,0.1,0,,2,0,-2485,-6203,,0,32768,129271040,129271040,3.844512625000789
+kv_q8,0.1,0,,2,0,-1851,-5129,,0,204800,125502720,125502720,3.8763402910008153
+random,0.1,0,,2,0,-3860,-8627,,0,5607424,129467648,129467648,3.83578529100123

@@ -1,0 +1,89 @@
+{
+  "run_class": "forced",
+  "preflight": {
+    "timestamp": "2026-10-26T23:29:20",
+    "ok": false,
+    "cold_required": false,
+    "models": [],
+    "swap_gating": true,
+    "thresholds": {
+      "swap_used_max_bytes": 524288000,
+      "disk_free_min_bytes": 20000000000,
+      "pressure_level": 1
+    },
+    "checks": {
+      "git_clean": {
+        "status": "FAIL",
+        "detail": "2 dirty path(s) at 1ee9195: bench/phase1c_load.py, tests/test_phase1c_load.py"
+      },
+      "ac_power": {
+        "status": "PASS",
+        "detail": "AC Power"
+      },
+      "swap": {
+        "status": "FAIL",
+        "detail": "used 1513 MiB (limit 500), total 3072 MiB"
+      },
+      "pressure": {
+        "status": "PASS",
+        "detail": "kern.memorystatus_vm_pressure_level=1 (need 1); kern.memorystatus_level=86%"
+      },
+      "purge_available": {
+        "status": "INFO",
+        "detail": "sudo -n purge allowed (not required: no cold reads)"
+      },
+      "models": {
+        "status": "SKIP",
+        "detail": "no --model requested"
+      },
+      "disk": {
+        "status": "PASS",
+        "detail": "repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 465 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 465 GB free"
+      },
+      "thermal": {
+        "status": "INFO",
+        "detail": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "low_power_mode": {
+        "status": "INFO",
+        "detail": "off"
+      },
+      "vm_counters": {
+        "status": "INFO",
+        "detail": "swapins=187256 swapouts=379815 compressor_pages=29323 wired_pages=101428"
+      }
+    },
+    "text": "FAIL git_clean        2 dirty path(s) at 1ee9195: bench/phase1c_load.py, tests/test_phase1c_load.py\nPASS ac_power         AC Power\nFAIL swap             used 1513 MiB (limit 500), total 3072 MiB\nPASS pressure         kern.memorystatus_vm_pressure_level=1 (need 1); kern.memorystatus_level=86%\nINFO purge_available  sudo -n purge allowed (not required: no cold reads)\nSKIP models           no --model requested\nPASS disk             repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 465 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 465 GB free\nINFO thermal          Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded\nINFO low_power_mode   off\nINFO vm_counters      swapins=187256 swapouts=379815 compressor_pages=29323 wired_pages=101428\nPREFLIGHT FAIL",
+    "forced": true,
+    "run_class": "forced"
+  },
+  "args": {
+    "url": "http://127.0.0.1:50331",
+    "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+    "offload": "on",
+    "server_cmd": "fake",
+    "data": "None",
+    "synthetic": "40",
+    "rates": "[5.0, 10.0]",
+    "duration_s": "1.5",
+    "think_s": "0.05",
+    "max_turns": "4",
+    "max_tokens": "3",
+    "max_prompt_chars": "12000",
+    "slo_ttft_ms": "2000.0",
+    "slo_tpot_ms": "200.0",
+    "timeout_s": "600.0",
+    "seed": "0",
+    "name": "plumb_phase1c_load",
+    "force": "True"
+  },
+  "vllm_metal_sha": "dafa052ff3a02374a7f5e94b8afb4f796885ccc9",
+  "sessions_available": 40,
+  "models_endpoint": {
+    "data": [
+      {
+        "id": "m"
+      }
+    ]
+  }
+}

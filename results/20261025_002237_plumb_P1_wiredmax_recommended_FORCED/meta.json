@@ -1,0 +1,320 @@
+{
+  "timestamp": "2026-10-25T00:22:41",
+  "argv": [
+    "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/bench/pressure_recompute_vs_restore.py",
+    "--model",
+    "mlx-community/Llama-3.2-1B-Instruct-4bit",
+    "--level-label",
+    "P1",
+    "--hog-gib",
+    "1",
+    "--n",
+    "16",
+    "64",
+    "--reps",
+    "2",
+    "--no-cold",
+    "--natural-hold-s",
+    "2",
+    "--settle-window-s",
+    "2",
+    "--settle-max-s",
+    "10",
+    "--name",
+    "plumb",
+    "--force"
+  ],
+  "args": {
+    "model": "mlx-community/Llama-3.2-1B-Instruct-4bit",
+    "calibrate": null,
+    "stop_after_warn_steps": 2,
+    "level_label": "P1",
+    "hog_gib": 1.0,
+    "hog_mode": "idle",
+    "touch_mib_s": 0.0,
+    "ramp_gib_s": 1.0,
+    "max_swap_gb": 8.0,
+    "max_swapout_gb": 10.0,
+    "allow_critical": false,
+    "wired_limit": "max_recommended",
+    "n": [
+      16,
+      64
+    ],
+    "reps": 2,
+    "warmup": 1,
+    "prefill_step": 2048,
+    "max_write_gb": 5.0,
+    "no_cold": true,
+    "no_natural": false,
+    "natural_hold_s": 2.0,
+    "settle_window_s": 2.0,
+    "settle_max_s": 10.0,
+    "settle_max_swapout_mib_s": 1.0,
+    "sampler_hz": 10.0,
+    "seed": 0,
+    "name": "plumb",
+    "force": true
+  },
+  "git_sha": "c4c7e5c0e0b97620fe134a6dcc5ee84bd074b4cf",
+  "git_dirty": true,
+  "python": "3.12.13 (main, Mar 10 2026, 18:18:07) [Clang 21.1.4 ]",
+  "mlx": "0.32.1",
+  "mlx_lm": "0.32.0",
+  "device_info": {
+    "device_name": "Apple M1",
+    "max_recommended_working_set_size": "12713115648",
+    "memory_size": "17179869184",
+    "architecture": "applegpu_g13g",
+    "max_buffer_length": "9534832640",
+    "resource_limit": "499000"
+  },
+  "macos": "26.6.2",
+  "machine": "arm64",
+  "page_size": 16384,
+  "pmset_batt": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=33620067)\t97%; charging; 0:30 remaining present: true",
+  "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "low_power_mode": false,
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "HF_HOME": null,
+    "HF_HUB_CACHE": null,
+    "TRANSFORMERS_OFFLINE": null,
+    "TOKENIZERS_PARALLELISM": null,
+    "OMP_NUM_THREADS": null,
+    "PYTHONHASHSEED": null,
+    "TMPDIR": "/var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T/",
+    "MLX_DISABLE_COMPILE": null,
+    "MLX_MAX_MB_PER_BUFFER": null,
+    "MLX_MAX_OPS_PER_BUFFER": null,
+    "MLX_METAL_FAST_SYNCH": null,
+    "MLX_RESIDENCY_SET_MAX_PCT": null,
+    "MLX_SDPA_BLOCKS": null,
+    "MLX_BFS_MAX_WIDTH": null,
+    "MLX_CONV_UNFOLD_TILE_ROWS": null
+  },
+  "run_class": "forced",
+  "run_kind": "pressure",
+  "preflight": {
+    "timestamp": "2026-10-25T00:22:37",
+    "ok": false,
+    "cold_required": false,
+    "models": [
+      "mlx-community/Llama-3.2-1B-Instruct-4bit"
+    ],
+    "swap_gating": false,
+    "thresholds": {
+      "swap_used_max_bytes": 524288000,
+      "disk_free_min_bytes": 20000000000,
+      "pressure_level": 1
+    },
+    "checks": {
+      "git_clean": {
+        "status": "FAIL",
+        "detail": "12 dirty path(s) at c4c7e5c: analysis/report.py, bench/phase1_recompute_vs_restore.py, harness/kvio.py, harness/model.py, harness/preflight.py ..."
+      },
+      "ac_power": {
+        "status": "PASS",
+        "detail": "AC Power"
+      },
+      "swap": {
+        "status": "INFO",
+        "detail": "used 5247 MiB (limit 500), total 6144 MiB (not gating)"
+      },
+      "pressure": {
+        "status": "FAIL",
+        "detail": "kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=46%"
+      },
+      "purge_available": {
+        "status": "INFO",
+        "detail": "passwordless purge not configured (not required: no cold reads)"
+      },
+      "model:mlx-community/Llama-3.2-1B-Instruct-4bit": {
+        "status": "PASS",
+        "detail": "snapshot 08231374, 1/1 weight file(s), 0.70 GB"
+      },
+      "disk": {
+        "status": "PASS",
+        "detail": "repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 454 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 454 GB free"
+      },
+      "thermal": {
+        "status": "INFO",
+        "detail": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "low_power_mode": {
+        "status": "INFO",
+        "detail": "off"
+      },
+      "vm_counters": {
+        "status": "INFO",
+        "detail": "swapins=2237311 swapouts=3409811 compressor_pages=400705 wired_pages=133178"
+      }
+    },
+    "text": "FAIL git_clean        12 dirty path(s) at c4c7e5c: analysis/report.py, bench/phase1_recompute_vs_restore.py, harness/kvio.py, harness/model.py, harness/preflight.py ...\nPASS ac_power         AC Power\nINFO swap             used 5247 MiB (limit 500), total 6144 MiB (not gating)\nFAIL pressure         kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=46%\nINFO purge_available  passwordless purge not configured (not required: no cold reads)\nPASS model:mlx-community/Llama-3.2-1B-Instruct-4bit snapshot 08231374, 1/1 weight file(s), 0.70 GB\nPASS disk             repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 454 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 454 GB free\nINFO thermal          Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded\nINFO low_power_mode   off\nINFO vm_counters      swapins=2237311 swapouts=3409811 compressor_pages=400705 wired_pages=133178\nPREFLIGHT FAIL",
+    "forced": true,
+    "run_class": "forced"
+  },
+  "model": "mlx-community/Llama-3.2-1B-Instruct-4bit",
+  "level_label": "P1",
+  "hog_gib": 1.0,
+  "hog": {
+    "mode": "idle",
+    "touch_mib_s": 0.0,
+    "ramp_gib_s": 1.0,
+    "max_swap_gb": 8.0,
+    "max_swapout_gb": 10.0,
+    "allow_critical": false,
+    "stop_after_warn_steps": 2
+  },
+  "kv_bytes_per_token_expected": 32768,
+  "prefill_step": 2048,
+  "warmup": 1,
+  "reps": 2,
+  "modes": [
+    "recompute",
+    "warm",
+    "restore_natural"
+  ],
+  "conditions": {
+    "recompute": "recompute",
+    "warm": "warm_page_cache",
+    "cold": "cold_after_global_purge",
+    "restore_natural": "restore_after_hold"
+  },
+  "unit_orders": [
+    [
+      [
+        64,
+        "warm"
+      ],
+      "restore_natural",
+      [
+        16,
+        "recompute"
+      ],
+      [
+        16,
+        "warm"
+      ],
+      [
+        64,
+        "recompute"
+      ]
+    ],
+    [
+      [
+        64,
+        "warm"
+      ],
+      [
+        64,
+        "recompute"
+      ],
+      [
+        16,
+        "warm"
+      ],
+      "restore_natural",
+      [
+        16,
+        "recompute"
+      ]
+    ]
+  ],
+  "natural_n_orders": [
+    [
+      16,
+      64
+    ],
+    [
+      16,
+      64
+    ]
+  ],
+  "natural_hold_s": 2.0,
+  "loop_order": "rep outer; (N, mode) units shuffled per rep",
+  "purge_cmd": null,
+  "timing_points": "harness.measure docstring (t0, t_ret, t_kv, t_tok1, t_tok2)",
+  "logits_policy": "as Phase 1: lm_head logits for all N positions in prefill",
+  "start_state": {
+    "swap": {
+      "total": 6442450944,
+      "avail": 940441600,
+      "used": 5502009344
+    },
+    "pressure_level": 2,
+    "compressor_pages": 400620,
+    "swapouts": 3409811,
+    "wired_pages": 133175,
+    "thermal_pressure": 0,
+    "thermal_state": 0
+  },
+  "kv_tmp_dir": "/var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T/kvprof_8x3gmeev",
+  "wired_limit": {
+    "policy": "max_recommended",
+    "limit_bytes": 12713115648,
+    "previous_bytes": 0
+  },
+  "model_load_window_ns": [
+    196275538066666,
+    196276317604500
+  ],
+  "snapshot": "/Users/linyanda/.cache/huggingface/hub/models--mlx-community--Llama-3.2-1B-Instruct-4bit/snapshots/08231374eeacb049a0eade7922910865b8fce912",
+  "kvcache": {
+    "class": "KVCache",
+    "step": 256,
+    "layers": 16
+  },
+  "reference": {
+    "16": {
+      "kv_bytes_per_token_measured": 32768.0,
+      "kv_dtype": "mlx.core.float16",
+      "file_bytes": 527057,
+      "write_ms_nocache_fullfsync": 13.610208,
+      "resident_after_write": 0.0,
+      "tok1": 198,
+      "tok2": 9
+    },
+    "64": {
+      "kv_bytes_per_token_measured": 32768.0,
+      "kv_dtype": "mlx.core.float16",
+      "file_bytes": 2099964,
+      "write_ms_nocache_fullfsync": 15.102084,
+      "resident_after_write": 0.0,
+      "tok1": 220,
+      "tok2": 16
+    }
+  },
+  "hog_hold_row": {
+    "t_ns": 196277817988166,
+    "state": "hold",
+    "target_bytes": 1073741824,
+    "allocated_bytes": 1073741824,
+    "touched_bytes": 0,
+    "footprint": 1293667968,
+    "pressure_level": 2,
+    "swap_used": 5502009344,
+    "swapouts_since_start_bytes": 0,
+    "compressor_pages": 458467,
+    "uncompressed_in_compressor_pages": 1572398,
+    "reason": ""
+  },
+  "settle": {
+    "settled": true,
+    "wait_s": 2.018132917000912,
+    "pressure_level": 2
+  },
+  "settled_state": {
+    "swap": {
+      "total": 6442450944,
+      "avail": 940441600,
+      "used": 5502009344
+    },
+    "pressure_level": 2,
+    "compressor_pages": 455406,
+    "swapouts": 3409811,
+    "wired_pages": 133068,
+    "thermal_pressure": 0,
+    "thermal_state": 0
+  }
+}

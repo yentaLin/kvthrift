@@ -1,0 +1,10 @@
+held_out,selected,why,false_alarm,auc,events,early_recall,median_lead_s
+20261127T224734Z_1a_control_ramp_zero-one_f1_v1024mixed_r1,comp_ratio,,0.16494845360824742,0.22670509125840538,1,0.0,
+20261127T225102Z_1a_control_ramp_zero-one_f1_v1024mixed_r1,compress+swap_used+pagein,,0.23711340206185566,0.16763005780346818,1,0.0,
+20261127T225410Z_1a_control_none_zero-one_f1_v1024mixed_r1,compressor+avail,,0.0,,0,,
+20261127T225805Z_1a_control_cpu_zero-one_f1_v1024mixed_r1,compressor+avail,,0.0,,0,,
+20261127T231115Z_1a_control_ramp_lfsr32_f0.8_v1024mixed_r1,compressor+avail,,0.0,0.5176148387899913,4,0.0,
+20261127T231428Z_1a_control_ramp_lfsr32_f1_v1024mixed_r1,avail,,0.09333333333333334,0.6852060982495766,2,0.0,
+20261127T231709Z_1a_control_ramp_lfsr32_f1.2_v1024mixed_r1,comp_ratio,,0.04797047970479705,0.46932515337423314,1,0.0,
+20261127T232614Z_1a_control_ramp_random_f0.8_v1024mixed_r1,decompress,,0.07782101167315175,0.533399209486166,2,0.0,
+20261127T232809Z_1a_control_ramp_random_f1_v1024mixed_r1,compressor+level+avail+decompress,,0.0,0.9934426229508196,3,0.3333333333333333,2.745826875000148

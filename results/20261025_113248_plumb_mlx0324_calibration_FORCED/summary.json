@@ -1,0 +1,90 @@
+{
+  "run_class": "forced",
+  "hog_exit_code": 0,
+  "hog_final": {
+    "t_ns": 202522037123958,
+    "state": "done",
+    "target_bytes": 0,
+    "allocated_bytes": 0,
+    "touched_bytes": 0,
+    "footprint": 152290816,
+    "pressure_level": 2,
+    "swap_used": 6000214016,
+    "swapouts_since_start_bytes": 0,
+    "compressor_pages": 406638,
+    "uncompressed_in_compressor_pages": 1522832,
+    "pid_pageins": 0,
+    "touch_pages": null,
+    "touch_ms": null,
+    "touch_p50_us": null,
+    "touch_p99_us": null,
+    "touch_max_us": null,
+    "reason": ""
+  },
+  "steps": [
+    {
+      "target_gib": 0.25,
+      "samples": 10,
+      "pressure_min": 2,
+      "pressure_max": 2,
+      "compressor_growth_mib": -16.8125,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 5722.25,
+      "compression_ratio": 3.7525634314379777,
+      "hog_footprint_mib": 465.5020751953125
+    },
+    {
+      "target_gib": 0.5,
+      "samples": 10,
+      "pressure_min": 2,
+      "pressure_max": 2,
+      "compressor_growth_mib": 38.890625,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 5722.25,
+      "compression_ratio": 3.7449328395280324,
+      "hog_footprint_mib": 657.5025024414062
+    }
+  ],
+  "suggested": {
+    "L1_gib": null,
+    "L2_gib": 0.25,
+    "rule": "L1 = largest step at pressure 1, swapout below the settle limit, compressor +256 MiB; L2 = smallest step held at pressure 2"
+  },
+  "end_state": {
+    "timestamp": "2026-10-25T11:32:52",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 2,
+    "swap": {
+      "total": 6442450944,
+      "avail": 442236928,
+      "used": 6000214016
+    },
+    "vm": {
+      "free_count": 52466,
+      "active_count": 204479,
+      "inactive_count": 194572,
+      "wire_count": 143496,
+      "zero_fill_count": 679424599,
+      "reactivations": 423438880,
+      "pageins": 39287941,
+      "pageouts": 699439,
+      "faults": 1446301626,
+      "cow_faults": 14037504,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 39270833,
+      "purgeable_count": 38,
+      "speculative_count": 9331,
+      "decompressions": 471094976,
+      "compressions": 523293565,
+      "swapins": 2269014,
+      "swapouts": 3472479,
+      "compressor_page_count": 404845,
+      "throttled_count": 0,
+      "external_page_count": 124167,
+      "internal_page_count": 284215,
+      "total_uncompressed_pages_in_compressor": 1517701
+    }
+  }
+}

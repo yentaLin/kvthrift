@@ -1,0 +1,24 @@
+{
+  "1": {
+    "execution_order": [
+      "mlx-resident",
+      "mlx-mzcache",
+      "mlx-kvthrift"
+    ],
+    "start_footprint_spread_mib": 96.3438720703125,
+    "scripted": true,
+    "release_and_restore_by_arm": {
+      "mlx-mzcache": {
+        "release_observed": true,
+        "ssd_restore_observed": true
+      },
+      "mlx-kvthrift": {
+        "release_observed": true,
+        "ssd_restore_observed": true
+      }
+    },
+    "recompute_observed": false,
+    "background_measured": true,
+    "holder_reached_target": false
+  }
+}

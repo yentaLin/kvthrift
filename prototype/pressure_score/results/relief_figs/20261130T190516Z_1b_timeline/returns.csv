@@ -1,0 +1,9 @@
+strategy,seed,conv_hash,s_after_close,kind,prompt_tokens,ttft_s,tpot_ms,read_back_mib,recomputed_tokens,stall_s,found_resident_mib,found_ssd_mib,found_dropped_mib,released_before_open_mib,released_while_open_mib,released_after_close_mib,n_releases,resident_at_open_mib,window_min_avail_mib,window_s_below_reserve,window_swap_written_mib,prefill_ttft_s,run
+mzCache-style,2,leval:narrative_qa:0,5.3,read back,4124,2.698,85.5,357.0,0.0,0.0,131.4,382.2,0.0,0.0,382.2,0.0,1,513.6,2404.0,5.8,0.0,36.758,
+mzCache-style,2,leval:narrative_qa:3,9.3,in memory,4121,2.832,85.1,0.0,0.0,0.001,512.6,0.0,0.0,0.0,0.0,0.0,0,512.6,2404.0,5.8,0.0,33.956,
+"Watermark, drop",2,leval:narrative_qa:0,11.0,recomputed,4124,35.216,86.7,0.0,3840.0,0.001,0.0,0.0,513.6,513.6,0.0,0.0,1,0.0,2217.0,3.0,142.0,34.623,
+"Watermark, drop",2,leval:narrative_qa:3,47.5,recomputed,4121,34.107,86.9,0.0,3840.0,0.001,0.0,0.0,512.6,512.6,0.0,0.0,1,0.0,2217.0,3.0,142.0,33.667,
+Watermark only,2,leval:narrative_qa:0,5.7,read back,4124,2.881,86.1,480.0,0.0,0.007,0.0,513.6,0.0,513.6,0.0,0.0,1,0.0,2742.0,0.0,0.0,35.459,
+Watermark only,2,leval:narrative_qa:3,9.9,read back,4121,2.848,85.3,480.0,0.0,0.007,0.0,512.6,0.0,0.0,512.6,0.0,2,512.6,2742.0,0.0,0.0,33.944,
+Ours (Watermark + KVThrift),2,leval:narrative_qa:0,7.2,read back,4124,2.709,85.5,480.0,0.0,0.008,0.0,513.6,0.0,513.6,0.0,0.0,1,0.0,2271.0,0.2,0.0,36.111,
+Ours (Watermark + KVThrift),2,leval:narrative_qa:3,11.2,read back,4121,2.971,86.1,480.0,0.0,0.007,0.0,512.6,0.0,512.6,0.0,0.0,1,0.0,2271.0,0.2,0.0,34.052,

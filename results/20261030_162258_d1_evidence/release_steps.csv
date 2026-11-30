@@ -1,0 +1,11 @@
+size_gib,variant,step,mlx_active,mlx_cache,footprint,free_pages,footprint_drop_s
+1.0,clear_cache,allocated,1073741840,0,1443777280,136157,
+1.0,clear_cache,del,16,1073741824,1443777280,130333,
+1.0,clear_cache,clear_cache,16,0,370051840,195014,0.017512417
+1.0,cache_limit0,allocated,1073741840,2,1444055808,139413,
+1.0,cache_limit0,del,16,2,370330368,203526,0.019648209
+2.0,clear_cache,allocated,2147483664,2,2517846784,271821,
+2.0,clear_cache,del,16,2147483650,2517879552,264592,
+2.0,clear_cache,clear_cache,16,0,370412288,390564,0.048976792
+2.0,cache_limit0,allocated,2147483664,2,2517912320,269949,
+2.0,cache_limit0,del,16,2,370428672,399036,0.035684084

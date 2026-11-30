@@ -1,0 +1,86 @@
+{
+  "name": "20261128T020133Z_1a_analysis",
+  "params": {
+    "paths": [
+      "pressure_score/results"
+    ],
+    "k": 5.0,
+    "harm": "p99",
+    "abs_us": 1000.0,
+    "horizon": 3.0,
+    "lead": 2.0,
+    "fa": 0.05,
+    "far": 10.0,
+    "include_invalid": false,
+    "max_timelines": 12,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results"
+  },
+  "commit": "4ec05917d7e9091db60b5a752f1fbed62786534b",
+  "runs_found": 41,
+  "runs_used": 40,
+  "calm_rows": 9147,
+  "onsets": 45,
+  "label": "y_3",
+  "selected": [
+    "compress",
+    "decompress"
+  ],
+  "compare": [
+    {
+      "model": "old score (original)",
+      "false_alarm": 0.0603,
+      "auc": 0.6733,
+      "events": 45,
+      "early_recall": 0.0444,
+      "median_lead_s": 3.125
+    },
+    {
+      "model": "old score (avail fixed)",
+      "false_alarm": 0.0603,
+      "auc": 0.6733,
+      "events": 45,
+      "early_recall": 0.0444,
+      "median_lead_s": 3.125
+    },
+    {
+      "model": "select then fit (nested)",
+      "false_alarm": 0.127,
+      "auc": 0.5504,
+      "events": 45,
+      "early_recall": 0.1111,
+      "median_lead_s": 3.2499
+    },
+    {
+      "model": "best single: compress",
+      "false_alarm": 0.085,
+      "auc": 0.5729,
+      "events": 45,
+      "early_recall": 0.2667,
+      "median_lead_s": 5.8735
+    },
+    {
+      "model": "selected on all data: compress+decompress (optimistic)",
+      "false_alarm": 0.0955,
+      "auc": 0.5468,
+      "events": 45,
+      "early_recall": 0.2889,
+      "median_lead_s": 4.7471
+    },
+    {
+      "model": "all signals",
+      "false_alarm": 0.1995,
+      "auc": 0.5792,
+      "events": 45,
+      "early_recall": 0.2667,
+      "median_lead_s": 3.9985
+    },
+    {
+      "model": "all signals, trees",
+      "false_alarm": 0.3333,
+      "auc": 0.6877,
+      "events": 45,
+      "early_recall": 0.4444,
+      "median_lead_s": 4.3729
+    }
+  ]
+}

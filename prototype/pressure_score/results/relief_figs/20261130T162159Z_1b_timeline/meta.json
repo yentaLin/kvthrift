@@ -1,0 +1,13 @@
+{
+  "experiment": "1b_timeline",
+  "runs": [
+    "20261130T161206Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold1024_appramp2048at50close60_ret2x4096b100_thinkwildchat_r1"
+  ],
+  "slo": {
+    "k_ttft": 2.0,
+    "base_s": 0.5,
+    "tpot_ms": 160.0,
+    "abs_ttft_s": 2.0,
+    "abs_tpot_ms": 200.0
+  }
+}

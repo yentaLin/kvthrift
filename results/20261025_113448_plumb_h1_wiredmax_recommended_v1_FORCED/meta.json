@@ -1,0 +1,181 @@
+{
+  "timestamp": "2026-10-25T11:35:16",
+  "argv": [
+    "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/bench/phase2_h1_victim.py",
+    "--model",
+    "mlx-community/Llama-3.2-1B-Instruct-4bit",
+    "--victim-gib",
+    "1",
+    "--n",
+    "512",
+    "--decode-steps",
+    "4",
+    "--idle-s",
+    "5",
+    "--infer-s",
+    "15",
+    "--after-s",
+    "5",
+    "--name",
+    "plumb_h1",
+    "--force"
+  ],
+  "args": {
+    "model": "mlx-community/Llama-3.2-1B-Instruct-4bit",
+    "wired_limit": "max_recommended",
+    "victim_gib": 1.0,
+    "touch_mib_s": 64.0,
+    "n": 512,
+    "decode_steps": 4,
+    "idle_s": 5.0,
+    "infer_s": 15.0,
+    "after_s": 5.0,
+    "prefill_step": 2048,
+    "max_swap_gb": 8.0,
+    "max_swapout_gb": 10.0,
+    "sampler_hz": 10.0,
+    "seed": 0,
+    "name": "plumb_h1",
+    "force": true
+  },
+  "git_sha": "a73323571b341d14f212c7d2478a4423df35dd9d",
+  "git_dirty": true,
+  "python": "3.12.13 (main, Mar 10 2026, 18:18:07) [Clang 21.1.4 ]",
+  "mlx": "0.32.4",
+  "mlx_lm": "0.32.0",
+  "device_info": {
+    "device_name": "Apple M1",
+    "max_recommended_working_set_size": "12713115648",
+    "memory_size": "17179869184",
+    "architecture": "applegpu_g13g",
+    "max_buffer_length": "9534832640",
+    "resource_limit": "499000"
+  },
+  "macos": "26.6.2",
+  "machine": "arm64",
+  "page_size": 16384,
+  "pmset_batt": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=33620067)\t100%; charged; 0:00 remaining present: true",
+  "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+  "low_power_mode": false,
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "HF_HOME": null,
+    "HF_HUB_CACHE": null,
+    "TRANSFORMERS_OFFLINE": null,
+    "TOKENIZERS_PARALLELISM": null,
+    "OMP_NUM_THREADS": null,
+    "PYTHONHASHSEED": null,
+    "TMPDIR": "/var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T/",
+    "MLX_DISABLE_COMPILE": null,
+    "MLX_MAX_MB_PER_BUFFER": null,
+    "MLX_MAX_OPS_PER_BUFFER": null,
+    "MLX_METAL_FAST_SYNCH": null,
+    "MLX_METAL_GPU_ARCH": null,
+    "MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS": null,
+    "MLX_RESIDENCY_DEBUG": null,
+    "MLX_RESIDENCY_SET_MAX_PCT": null,
+    "MLX_SDPA_BLOCKS": null,
+    "MLX_SDPA_PAD_HEAD_DIM": null,
+    "MLX_SDPA_VJP_BK": null,
+    "MLX_SDPA_VJP_BLOCK": null,
+    "MLX_SDPA_VJP_BQ": null,
+    "MLX_SDPA_VJP_FALLBACK": null,
+    "MLX_BFS_MAX_WIDTH": null,
+    "MLX_CONV_UNFOLD_TILE_ROWS": null,
+    "MLX_CONV_WINOGRAD": null,
+    "MLX_CONV_WINOGRAD_TILE_BATCH": null,
+    "MLX_CONV_WINOGRAD_WORKING_SET": null
+  },
+  "run_class": "forced",
+  "preflight": {
+    "timestamp": "2026-10-25T11:34:48",
+    "ok": false,
+    "cold_required": false,
+    "models": [
+      "mlx-community/Llama-3.2-1B-Instruct-4bit"
+    ],
+    "swap_gating": true,
+    "thresholds": {
+      "swap_used_max_bytes": 524288000,
+      "disk_free_min_bytes": 20000000000,
+      "pressure_level": 1
+    },
+    "checks": {
+      "git_clean": {
+        "status": "FAIL",
+        "detail": "2 dirty path(s) at a733235: bench/diag_cold_decode.py, bench/phase3_mlx_memory.py"
+      },
+      "ac_power": {
+        "status": "PASS",
+        "detail": "AC Power"
+      },
+      "swap": {
+        "status": "FAIL",
+        "detail": "used 5722 MiB (limit 500), total 6144 MiB"
+      },
+      "pressure": {
+        "status": "FAIL",
+        "detail": "kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=51%"
+      },
+      "purge_available": {
+        "status": "INFO",
+        "detail": "passwordless purge not configured (not required: no cold reads)"
+      },
+      "model:mlx-community/Llama-3.2-1B-Instruct-4bit": {
+        "status": "PASS",
+        "detail": "snapshot 08231374, 1/1 weight file(s), 0.70 GB"
+      },
+      "disk": {
+        "status": "PASS",
+        "detail": "repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 453 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 453 GB free"
+      },
+      "thermal": {
+        "status": "INFO",
+        "detail": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "low_power_mode": {
+        "status": "INFO",
+        "detail": "off"
+      },
+      "vm_counters": {
+        "status": "INFO",
+        "detail": "swapins=2269204 swapouts=3472479 compressor_pages=349461 wired_pages=136810"
+      }
+    },
+    "text": "FAIL git_clean        2 dirty path(s) at a733235: bench/diag_cold_decode.py, bench/phase3_mlx_memory.py\nPASS ac_power         AC Power\nFAIL swap             used 5722 MiB (limit 500), total 6144 MiB\nFAIL pressure         kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=51%\nINFO purge_available  passwordless purge not configured (not required: no cold reads)\nPASS model:mlx-community/Llama-3.2-1B-Instruct-4bit snapshot 08231374, 1/1 weight file(s), 0.70 GB\nPASS disk             repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 453 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 453 GB free\nINFO thermal          Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded\nINFO low_power_mode   off\nINFO vm_counters      swapins=2269204 swapouts=3472479 compressor_pages=349461 wired_pages=136810\nPREFLIGHT FAIL",
+    "forced": true,
+    "run_class": "forced"
+  },
+  "model": "mlx-community/Llama-3.2-1B-Instruct-4bit",
+  "victim": {
+    "gib": 1.0,
+    "touch_mib_s": 64.0,
+    "mode": "active"
+  },
+  "victim_hold_row": {
+    "t_ns": 202638997800125,
+    "state": "hold",
+    "target_bytes": 1073741824,
+    "allocated_bytes": 1073741824,
+    "touched_bytes": 6701056,
+    "footprint": 1293471360,
+    "pressure_level": 2,
+    "swap_used": 6000214016,
+    "swapouts_since_start_bytes": 0,
+    "compressor_pages": 397080,
+    "uncompressed_in_compressor_pages": 1474546,
+    "pid_pageins": 0,
+    "touch_pages": 409,
+    "touch_ms": 0.410375,
+    "touch_p50_us": 0.25,
+    "touch_p99_us": 0.709,
+    "touch_max_us": 9.417,
+    "reason": ""
+  },
+  "wired_limit": {
+    "policy": "max_recommended",
+    "limit_bytes": 12713115648,
+    "previous_bytes": 0
+  },
+  "snapshot": "/Users/linyanda/.cache/huggingface/hub/models--mlx-community--Llama-3.2-1B-Instruct-4bit/snapshots/08231374eeacb049a0eade7922910865b8fce912"
+}

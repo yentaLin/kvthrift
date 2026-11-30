@@ -1,0 +1,88 @@
+{
+  "name": "20261128T020049Z_1a_analysis",
+  "params": {
+    "paths": [
+      "pressure_score/results"
+    ],
+    "k": 5.0,
+    "harm": "abs",
+    "abs_us": 1000.0,
+    "horizon": 3.0,
+    "lead": 2.0,
+    "fa": 0.05,
+    "far": 10.0,
+    "include_invalid": false,
+    "max_timelines": 12,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results"
+  },
+  "commit": "97a97dcfb065e8f76a9761826f9d941b9b74ed15",
+  "runs_found": 41,
+  "runs_used": 40,
+  "calm_rows": 9627,
+  "onsets": 31,
+  "label": "y_3",
+  "selected": [
+    "avail",
+    "swap_used",
+    "free",
+    "swapout"
+  ],
+  "compare": [
+    {
+      "model": "old score (original)",
+      "false_alarm": 0.05,
+      "auc": 0.6105,
+      "events": 31,
+      "early_recall": 0.0968,
+      "median_lead_s": 3.75
+    },
+    {
+      "model": "old score (avail fixed)",
+      "false_alarm": 0.05,
+      "auc": 0.6105,
+      "events": 31,
+      "early_recall": 0.0968,
+      "median_lead_s": 3.75
+    },
+    {
+      "model": "select then fit (nested)",
+      "false_alarm": 0.0895,
+      "auc": 0.7172,
+      "events": 31,
+      "early_recall": 0.2903,
+      "median_lead_s": 3.7499
+    },
+    {
+      "model": "best single: avail",
+      "false_alarm": 0.048,
+      "auc": 0.567,
+      "events": 31,
+      "early_recall": 0.2903,
+      "median_lead_s": 3.7499
+    },
+    {
+      "model": "selected on all data: avail+swap_used+free+swapout (optimistic)",
+      "false_alarm": 0.1437,
+      "auc": 0.7242,
+      "events": 31,
+      "early_recall": 0.4194,
+      "median_lead_s": 4.2454
+    },
+    {
+      "model": "all signals",
+      "false_alarm": 0.0955,
+      "auc": 0.7513,
+      "events": 31,
+      "early_recall": 0.2903,
+      "median_lead_s": 4.0
+    },
+    {
+      "model": "all signals, trees",
+      "false_alarm": 0.3206,
+      "auc": 0.7516,
+      "events": 31,
+      "early_recall": 0.4516,
+      "median_lead_s": 3.2463
+    }
+  ]
+}

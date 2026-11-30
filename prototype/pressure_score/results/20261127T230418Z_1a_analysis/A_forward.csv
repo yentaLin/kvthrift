@@ -1,0 +1,12 @@
+step,added,signals,false_alarm,auc,events,early_recall,median_lead_s
+1,avail,avail,0.13443396226415094,0.9362983553393561,2,1.0,13.750971645999996
+2,compressor,avail+compressor,0.0699685534591195,0.9370801482511003,2,1.0,9.99856760450001
+3,decompress,avail+compressor+decompress,0.049528301886792456,0.9447822561964327,2,1.0,8.503445500000012
+4,free,avail+compressor+decompress+free,0.049528301886792456,0.9487491313412092,2,1.0,9.376052833500012
+5,swapout,avail+compressor+decompress+free+swapout,0.049528301886792456,0.9487491313412092,2,1.0,9.376052833500012
+6,swapin,avail+compressor+decompress+free+swapout+swapin,0.049528301886792456,0.9487491313412092,2,1.0,9.376052833500012
+7,swap_used,avail+compressor+decompress+free+swapout+swapin+swap_used,0.049528301886792456,0.9487491313412092,2,1.0,9.376052833500012
+8,level,avail+compressor+decompress+free+swapout+swapin+swap_used+level,0.049528301886792456,0.9487491313412092,2,1.0,9.376052833500012
+9,pagein,avail+compressor+decompress+free+swapout+swapin+swap_used+level+pagein,0.07154088050314465,0.8978167709057217,2,1.0,8.62605010450001
+10,comp_ratio,avail+compressor+decompress+free+swapout+swapin+swap_used+level+pagein+comp_ratio,0.12106918238993711,0.8788800092656938,2,1.0,16.12358631299999
+11,compress,avail+compressor+decompress+free+swapout+swapin+swap_used+level+pagein+comp_ratio+compress,0.12735849056603774,0.8463053046096826,2,0.5,26.499993707999977

@@ -1,0 +1,128 @@
+{
+  "per_n": {
+    "64": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 112.111208
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 20.188187499999998,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      }
+    },
+    "256": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 370.2394795
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 19.344562500000002,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      }
+    }
+  },
+  "run_class": "forced",
+  "validity_counts": {
+    "valid": 0,
+    "invalid": 8,
+    "unknown": 0
+  },
+  "prep_failed": 0,
+  "invalid_reason_counts": {
+    "pressure": 8
+  },
+  "thermal_nonnominal_rows": 0,
+  "thermal_max": {
+    "thermal_pressure_start": 0,
+    "thermal_pressure_end": 0,
+    "thermal_state_start": 0,
+    "thermal_state_end": 0
+  },
+  "end_state": {
+    "timestamp": "2026-10-25T11:31:18",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 2,
+    "swap": {
+      "total": 6442450944,
+      "avail": 597753856,
+      "used": 5844697088
+    },
+    "vm": {
+      "free_count": 10073,
+      "active_count": 176213,
+      "inactive_count": 170892,
+      "wire_count": 216083,
+      "zero_fill_count": 677428841,
+      "reactivations": 422888067,
+      "pageins": 39207993,
+      "pageouts": 699271,
+      "faults": 1443853028,
+      "cow_faults": 13975766,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 39258189,
+      "purgeable_count": 128,
+      "speculative_count": 5011,
+      "decompressions": 470455353,
+      "compressions": 522614533,
+      "swapins": 2268922,
+      "swapouts": 3462987,
+      "compressor_page_count": 426674,
+      "throttled_count": 0,
+      "external_page_count": 124052,
+      "internal_page_count": 228064,
+      "total_uncompressed_pages_in_compressor": 1538896
+    }
+  },
+  "failures": [],
+  "write_bytes_total": 5587286
+}

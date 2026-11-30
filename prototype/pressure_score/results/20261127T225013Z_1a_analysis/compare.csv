@@ -1,0 +1,8 @@
+model,false_alarm,auc,events,early_recall,median_lead_s
+old score (original),0.0,0.8075168107588857,1,0.0,
+old score (avail fixed),0.0,0.8075168107588857,1,0.0,
+select then fit (nested),,,1,0.0,
+best single: swapout,,,1,0.0,
+selected on all data: swapout (optimistic),,,1,0.0,
+all signals,,,1,0.0,
+"all signals, trees",,,1,0.0,

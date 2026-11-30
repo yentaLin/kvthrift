@@ -1,0 +1,24 @@
+{
+  "experiment": "1a_policy_compare",
+  "paths": [
+    "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results/screen/20261129T203737Z_dynamic_quick"
+  ],
+  "runs": [
+    "20261129T203737Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold512_appramp1024at100x2_thinkwildchat_r1",
+    "20261129T203850Z_1a_real_llm_Llama-3.1-8B_dynamic_s1_v64random_cold512_appramp1024at100x2_thinkwildchat_r1"
+  ],
+  "not_paired_invalid": [
+    "20261129T203850Z_1a_real_llm_Llama-3.1-8B_dynamic_s1_v64random_cold512_appramp1024at100x2_thinkwildchat_r1"
+  ],
+  "skipped_unreadable": [],
+  "groups": [
+    [
+      "1",
+      "1",
+      "app ramp 1024 MiB at 100 MiB/s, think wildchat, 2 episodes, protect 15 s, active 4",
+      [
+        "watermark"
+      ]
+    ]
+  ]
+}

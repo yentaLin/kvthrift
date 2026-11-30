@@ -28,12 +28,21 @@ class PressureSignal:
     swapout_bps: float = 0.0
     compress_pps: float = 0.0    # pages per second entering the compressor
     decompress_pps: float = 0.0  # pages per second leaving it: some program is paying to get its memory back
-    avail_frac: float = 1.0      # (free + inactive + speculative) / total
+    avail_frac: float = 1.0      # (free + inactive) / total; free_count already includes speculative pages
     swap_used: int = 0
     footprint: int = 0
     score: float = 0.0           # 0 (idle) .. 1 (critical)
     background: object = None    # BackgroundSignal when a BackgroundMonitor is attached
     flow: float = 0.0            # 0..1, the part of the score that comes from rates (see flow_score)
+
+
+def available_pages(vm: dict) -> int:
+    """Pages that can be handed out without compressing or swapping: free + inactive.
+
+    XNU reports free_count = vm_page_free_count + speculative_count (osfmk/kern/host.c,
+    vm_stats), so speculative pages are already in free_count.  Until 2026-11-27 this sum also
+    added speculative_count, which counted those pages twice and overstated the headroom."""
+    return vm["free_count"] + vm["inactive_count"]
 
 
 def flow_score(swapout_bps: float, compress_pps: float, decompress_pps: float = 0.0,
@@ -82,7 +91,7 @@ class PressureMonitor:
         now, vm = self.clock(), osmem.vm_stats()
         sig = PressureSignal(t=now, level=osmem.pressure_level(), swap_used=osmem.swap_used(),
                              footprint=osmem.footprint())
-        sig.avail_frac = (vm["free_count"] + vm["inactive_count"] + vm["speculative_count"]) * osmem.PAGE / self._total
+        sig.avail_frac = available_pages(vm) * osmem.PAGE / self._total
         if self._prev is not None:
             t0, vm0 = self._prev
             dt = max(1e-3, now - t0)

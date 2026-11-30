@@ -1,0 +1,90 @@
+{
+  "run_class": "forced",
+  "failures": [],
+  "per_n": {
+    "256": {
+      "recompute": {
+        "used": 0,
+        "total": 1,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "kv_ready_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "e2e_first_token_ms": null,
+        "kv_eval_majflt": null,
+        "decode1_majflt": null,
+        "decode1_minflt": null
+      },
+      "warm": {
+        "used": 0,
+        "total": 1,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "kv_ready_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "e2e_first_token_ms": null,
+        "kv_eval_majflt": null,
+        "decode1_majflt": null,
+        "decode1_minflt": null
+      },
+      "warm_idle": {
+        "used": 0,
+        "total": 1,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "kv_ready_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "e2e_first_token_ms": null,
+        "kv_eval_majflt": null,
+        "decode1_majflt": null,
+        "decode1_minflt": null
+      }
+    }
+  },
+  "validity_counts": {
+    "valid": 0,
+    "invalid": 3,
+    "unknown": 0
+  },
+  "end_state": {
+    "timestamp": "2026-10-25T11:32:00",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 2,
+    "swap": {
+      "total": 6442450944,
+      "avail": 597753856,
+      "used": 5844697088
+    },
+    "vm": {
+      "free_count": 30707,
+      "active_count": 175178,
+      "inactive_count": 165513,
+      "wire_count": 200002,
+      "zero_fill_count": 678522792,
+      "reactivations": 423110109,
+      "pageins": 39239817,
+      "pageouts": 699335,
+      "faults": 1444787287,
+      "cow_faults": 13998673,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 39262891,
+      "purgeable_count": 52,
+      "speculative_count": 9124,
+      "decompressions": 470720575,
+      "compressions": 522908415,
+      "swapins": 2268950,
+      "swapouts": 3462987,
+      "compressor_page_count": 428478,
+      "throttled_count": 0,
+      "external_page_count": 135397,
+      "internal_page_count": 214418,
+      "total_uncompressed_pages_in_compressor": 1544621
+    }
+  },
+  "write_bytes_total": 8391478
+}

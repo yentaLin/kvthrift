@@ -1,0 +1,156 @@
+{
+  "run_class": "formal",
+  "hog_exit_code": 0,
+  "hog_final": {
+    "t_ns": 816619523291,
+    "state": "done",
+    "target_bytes": 0,
+    "allocated_bytes": 0,
+    "touched_bytes": 0,
+    "footprint": 217990592,
+    "pressure_level": 2,
+    "swap_used": 669057024,
+    "swapouts_since_start_bytes": 75104256,
+    "compressor_pages": 536358,
+    "uncompressed_in_compressor_pages": 835497,
+    "pid_pageins": 0,
+    "touch_pages": null,
+    "touch_ms": null,
+    "touch_p50_us": null,
+    "touch_p99_us": null,
+    "touch_max_us": null,
+    "reason": ""
+  },
+  "steps": [
+    {
+      "target_gib": 0.5,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 1860.78125,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.699042211001096,
+      "hog_footprint_mib": 720.14306640625
+    },
+    {
+      "target_gib": 1.0,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 2821.5,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.591939400070818,
+      "hog_footprint_mib": 1232.40966796875
+    },
+    {
+      "target_gib": 1.5,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 2818.125,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.5888770232106164,
+      "hog_footprint_mib": 1744.66064453125
+    },
+    {
+      "target_gib": 2.0,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 2817.609375,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.5884478818417183,
+      "hog_footprint_mib": 2256.91162109375
+    },
+    {
+      "target_gib": 2.5,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 2817.578125,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.5883850590566626,
+      "hog_footprint_mib": 2769.16259765625
+    },
+    {
+      "target_gib": 3.0,
+      "samples": 49,
+      "pressure_min": 1,
+      "pressure_max": 1,
+      "compressor_growth_mib": 3076.4375,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.6023910846838443,
+      "hog_footprint_mib": 3281.41357421875
+    },
+    {
+      "target_gib": 3.5,
+      "samples": 49,
+      "pressure_min": 2,
+      "pressure_max": 2,
+      "compressor_growth_mib": 4814.1875,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 566.4375,
+      "compression_ratio": 1.514289211186586,
+      "hog_footprint_mib": 3793.66455078125
+    },
+    {
+      "target_gib": 4.0,
+      "samples": 49,
+      "pressure_min": 2,
+      "pressure_max": 2,
+      "compressor_growth_mib": 5024.28125,
+      "swapout_mib_s": 0.0,
+      "swap_used_mib": 638.0625,
+      "compression_ratio": 1.557722640475205,
+      "hog_footprint_mib": 4305.91552734375
+    }
+  ],
+  "suggested": {
+    "L1_gib": 3.0,
+    "L2_gib": 3.5,
+    "rule": "L1 = largest step at pressure 1, swapout below the settle limit, compressor +256 MiB; L2 = smallest step held at pressure 2"
+  },
+  "end_state": {
+    "timestamp": "2026-10-28T23:22:33",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 2,
+    "swap": {
+      "total": 1073741824,
+      "avail": 404684800,
+      "used": 669057024
+    },
+    "vm": {
+      "free_count": 4319,
+      "active_count": 178172,
+      "inactive_count": 176750,
+      "wire_count": 104308,
+      "zero_fill_count": 6984994,
+      "reactivations": 939471,
+      "pageins": 2695208,
+      "pageouts": 5902,
+      "faults": 9169989,
+      "cow_faults": 312278,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 51686,
+      "purgeable_count": 2,
+      "speculative_count": 386,
+      "decompressions": 916020,
+      "compressions": 2048068,
+      "swapins": 5001,
+      "swapouts": 45444,
+      "compressor_page_count": 536358,
+      "throttled_count": 0,
+      "external_page_count": 75515,
+      "internal_page_count": 279793,
+      "total_uncompressed_pages_in_compressor": 835497
+    }
+  }
+}

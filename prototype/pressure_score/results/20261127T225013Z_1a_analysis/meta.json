@@ -1,0 +1,84 @@
+{
+  "name": "20261127T225013Z_1a_analysis",
+  "params": {
+    "paths": [
+      "pressure_score/results"
+    ],
+    "k": 5.0,
+    "harm": "p99",
+    "horizon": 3.0,
+    "lead": 2.0,
+    "fa": 0.05,
+    "far": 10.0,
+    "include_invalid": false,
+    "max_timelines": 12,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results"
+  },
+  "commit": "ac6dcb7842611f35407bb9258c7c0576e1688a21",
+  "runs_found": 1,
+  "runs_used": 1,
+  "calm_rows": 371,
+  "onsets": 1,
+  "label": "y_3",
+  "selected": [
+    "swapout"
+  ],
+  "compare": [
+    {
+      "model": "old score (original)",
+      "false_alarm": 0.0,
+      "auc": 0.8075,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "old score (avail fixed)",
+      "false_alarm": 0.0,
+      "auc": 0.8075,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "select then fit (nested)",
+      "false_alarm": NaN,
+      "auc": NaN,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "best single: swapout",
+      "false_alarm": NaN,
+      "auc": NaN,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "selected on all data: swapout (optimistic)",
+      "false_alarm": NaN,
+      "auc": NaN,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "all signals",
+      "false_alarm": NaN,
+      "auc": NaN,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    },
+    {
+      "model": "all signals, trees",
+      "false_alarm": NaN,
+      "auc": NaN,
+      "events": 1,
+      "early_recall": 0.0,
+      "median_lead_s": NaN
+    }
+  ]
+}

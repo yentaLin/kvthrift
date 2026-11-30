@@ -1,0 +1,113 @@
+{
+  "run_class": "formal",
+  "preflight": {
+    "timestamp": "2026-10-29T17:29:40",
+    "ok": true,
+    "cold_required": false,
+    "models": [],
+    "swap_gating": false,
+    "thresholds": {
+      "swap_used_max_bytes": 524288000,
+      "disk_free_min_bytes": 20000000000,
+      "pressure_level": 1
+    },
+    "checks": {
+      "git_clean": {
+        "status": "PASS",
+        "detail": "HEAD 0e9e1d2"
+      },
+      "ac_power": {
+        "status": "PASS",
+        "detail": "AC Power"
+      },
+      "swap": {
+        "status": "INFO",
+        "detail": "used 556 MiB (limit 500), total 1024 MiB (not gating)"
+      },
+      "pressure": {
+        "status": "PASS",
+        "detail": "kern.memorystatus_vm_pressure_level=1 (need 1); kern.memorystatus_level=67%"
+      },
+      "purge_available": {
+        "status": "INFO",
+        "detail": "sudo -n purge allowed (not required: no cold reads)"
+      },
+      "models": {
+        "status": "SKIP",
+        "detail": "no --model requested"
+      },
+      "disk": {
+        "status": "PASS",
+        "detail": "repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 466 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 466 GB free"
+      },
+      "thermal": {
+        "status": "INFO",
+        "detail": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "low_power_mode": {
+        "status": "INFO",
+        "detail": "off"
+      },
+      "vm_counters": {
+        "status": "INFO",
+        "detail": "swapins=3418 swapouts=38652 compressor_pages=230144 wired_pages=98353"
+      }
+    },
+    "text": "PASS git_clean        HEAD 0e9e1d2\nPASS ac_power         AC Power\nINFO swap             used 556 MiB (limit 500), total 1024 MiB (not gating)\nPASS pressure         kern.memorystatus_vm_pressure_level=1 (need 1); kern.memorystatus_level=67%\nINFO purge_available  sudo -n purge allowed (not required: no cold reads)\nSKIP models           no --model requested\nPASS disk             repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 466 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 466 GB free\nINFO thermal          Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded\nINFO low_power_mode   off\nINFO vm_counters      swapins=3418 swapouts=38652 compressor_pages=230144 wired_pages=98353\nPREFLIGHT PASS",
+    "forced": false,
+    "run_class": "formal"
+  },
+  "args": {
+    "url": "http://127.0.0.1:8000",
+    "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+    "offload": "on",
+    "server_cmd": "vllm serve 8B --max-model-len 4096 --num-gpu-blocks-override 512 --kv-offloading-size 1 fs:~/kvprof_store 20GiB",
+    "data": "[PosixPath('data/wildchat/data/train-00000-of-00014.parquet')]",
+    "synthetic": "None",
+    "rates": "[0.05, 0.1, 0.2]",
+    "duration_s": "180.0",
+    "think_s": "5.0",
+    "max_turns": "4",
+    "max_tokens": "64",
+    "max_conversations": "2000",
+    "max_prompt_chars": "12000",
+    "slo_ttft_ms": "2000.0",
+    "slo_tpot_ms": "200.0",
+    "timeout_s": "600.0",
+    "seed": "0",
+    "name": "phase1c_load",
+    "force": "False"
+  },
+  "vllm_metal_sha": "dafa052ff3a02374a7f5e94b8afb4f796885ccc9",
+  "sessions_available": 1892,
+  "models_endpoint": {
+    "object": "list",
+    "data": [
+      {
+        "id": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+        "object": "model",
+        "created": 1793309381,
+        "owned_by": "vllm",
+        "root": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+        "parent": null,
+        "max_model_len": 4096,
+        "permission": [
+          {
+            "id": "modelperm-992bc5d1d2d81e4e",
+            "object": "model_permission",
+            "created": 1793309381,
+            "allow_create_engine": false,
+            "allow_sampling": true,
+            "allow_logprobs": true,
+            "allow_search_indices": false,
+            "allow_view": true,
+            "allow_fine_tuning": false,
+            "organization": "*",
+            "group": null,
+            "is_blocking": false
+          }
+        ]
+      }
+    ]
+  }
+}

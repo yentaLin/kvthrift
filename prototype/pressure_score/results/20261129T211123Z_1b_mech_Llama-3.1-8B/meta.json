@@ -1,0 +1,79 @@
+{
+  "experiment": "1b_mech",
+  "settings": {
+    "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+    "contexts": 6,
+    "kv_mib": 1536.0,
+    "app_mib": 2560,
+    "app_rate_mibps": 100.0,
+    "episodes": 4,
+    "hold_s": 15.0,
+    "off_s": 25.0,
+    "restore_delay_s": 5.0,
+    "settle_s": 20.0,
+    "check_s": 1.0,
+    "batch_mib": 192.0,
+    "reclaim_mibps": 600.0,
+    "r_floor_mibps": 50.0,
+    "reserve_mib": 1024.0,
+    "transient_mib": 512.0,
+    "floor_frac": 0.1,
+    "max_swapout_mib": 1024.0,
+    "max_write_gb": 5.0,
+    "seed": 1,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results",
+    "allow_battery": false
+  },
+  "abba": [
+    "watermark",
+    "dynamic",
+    "dynamic",
+    "watermark"
+  ],
+  "commit": "35c87d302f53a7d1a99bef398b4aee579cca5b79",
+  "dirty": false,
+  "start_state": {
+    "t_wall": 1795986683.599433,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 3849.578125,
+    "inactive_mib": 3816.390625,
+    "speculative_mib": 1130.28125,
+    "available_mib": 7665.96875,
+    "compressor_mib": 1570.03125,
+    "swapouts": 0
+  },
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "valid": true,
+  "prefill_s": 99.23333699999989,
+  "kv_mib": 1536.0,
+  "after_load_state": {
+    "t_wall": 1795986791.793906,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 64.609375,
+    "inactive_mib": 5339.375,
+    "speculative_mib": 2.109375,
+    "available_mib": 5403.984375,
+    "compressor_mib": 2035.78125,
+    "swapouts": 0
+  },
+  "abort_reason": "swapped out 1086 MiB > 1024 MiB",
+  "abort_t_mono": 1333.713228958,
+  "t_end": 1333.71326575,
+  "kv_store_bytes": 1411645440,
+  "end_state": {
+    "t_wall": 1795986967.4650261,
+    "pressure_level": 2,
+    "swap_used_mib": 1086.1875,
+    "free_mib": 3299.078125,
+    "inactive_mib": 2152.515625,
+    "speculative_mib": 3.140625,
+    "available_mib": 5451.59375,
+    "compressor_mib": 6985.171875,
+    "swapouts": 69516
+  }
+}

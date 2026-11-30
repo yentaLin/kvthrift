@@ -1,0 +1,799 @@
+{
+  "per_n": {
+    "256": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 1971.794291,
+          "p90": 1971.9706661999999,
+          "min": 1969.650708,
+          "max": 1972.067333,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 2057.720416,
+          "p90": 2058.9502832,
+          "min": 2056.365208,
+          "max": 2059.3785,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 86.482292,
+          "p90": 87.634375,
+          "min": 85.178292,
+          "max": 88.247625,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 80.881417,
+          "p90": 81.3232586,
+          "min": 79.518042,
+          "max": 81.397959,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 2057.720416
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 6.228542,
+          "p90": 7.499108400000001,
+          "min": 3.416166,
+          "max": 8.287708,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 85.066584,
+          "p90": 91.83431639999999,
+          "min": 84.087083,
+          "max": 94.96775,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 80.039916,
+          "p90": 85.49522520000001,
+          "min": 78.236291,
+          "max": 86.680042,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 75.007334,
+          "p90": 75.8048504,
+          "min": 72.954292,
+          "max": 76.311334,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 1.547709,
+          "p90": 2.1255582,
+          "min": 0.929792,
+          "max": 2.507125,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 4.675334,
+          "p90": 5.3757498,
+          "min": 2.463291,
+          "max": 5.780583,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 85.066584,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      },
+      "cold": {
+        "condition": "cold_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 29.853292,
+          "p90": 30.9759166,
+          "min": 27.97975,
+          "max": 31.316667,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 126.028834,
+          "p90": 126.7078748,
+          "min": 120.236833,
+          "max": 127.076708,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 95.689834,
+          "p90": 98.1460916,
+          "min": 90.383541,
+          "max": 99.096958,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 79.643833,
+          "p90": 80.3585912,
+          "min": 76.408792,
+          "max": 80.456458,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 5.3415,
+          "p90": 5.9180171999999995,
+          "min": 4.716042,
+          "max": 6.281834,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 24.481,
+          "p90": 25.0879078,
+          "min": 23.114084,
+          "max": 25.123291,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 126.028834,
+        "resident_before_min": 0.0,
+        "resident_before_max": 0.0
+      },
+      "recompute_postpurge": {
+        "condition": "recompute_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 1989.239416,
+          "p90": 1991.0868002,
+          "min": 1985.598959,
+          "max": 1991.200417,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 2077.872542,
+          "p90": 2079.529866,
+          "min": 2073.718459,
+          "max": 2079.797666,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 88.1195,
+          "p90": 89.6196664,
+          "min": 86.672125,
+          "max": 90.55825,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 79.126583,
+          "p90": 81.37857460000001,
+          "min": 78.411875,
+          "max": 82.702791,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 2077.872542
+      },
+      "recompute_last": {
+        "condition": "recompute_last_logits",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 1842.026375,
+          "p90": 1842.7194672,
+          "min": 1841.503834,
+          "max": 1842.837084,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 1928.80625,
+          "p90": 1931.8849336,
+          "min": 1926.5545,
+          "max": 1933.67175,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 86.367625,
+          "p90": 89.7444082,
+          "min": 85.050666,
+          "max": 91.645375,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 80.029583,
+          "p90": 84.3852996,
+          "min": 78.488375,
+          "max": 86.417166,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 1928.80625
+      },
+      "purge_effect_on_recompute": {
+        "kv_ready_ms": {
+          "recompute_median": 1971.794291,
+          "postpurge_median": 1989.239416,
+          "ratio": 1.008847335180767
+        },
+        "e2e_first_token_ms": {
+          "recompute_median": 2057.720416,
+          "postpurge_median": 2077.872542,
+          "ratio": 1.0097934227814942
+        }
+      }
+    },
+    "1024": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 7946.498959,
+          "p90": 7949.4521668,
+          "min": 7942.635167,
+          "max": 7950.476,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 8037.616709,
+          "p90": 8039.9540086,
+          "min": 8035.038292,
+          "max": 8039.981459,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 92.065042,
+          "p90": 94.7466248,
+          "min": 87.046209,
+          "max": 96.308958,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 81.889709,
+          "p90": 82.5723582,
+          "min": 81.041,
+          "max": 82.707875,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 8037.616709
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 11.976125,
+          "p90": 15.1818582,
+          "min": 7.629,
+          "max": 15.424875,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 98.913042,
+          "p90": 100.6200248,
+          "min": 95.470541,
+          "max": 100.808958,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 85.384083,
+          "p90": 88.97814199999999,
+          "min": 83.539708,
+          "max": 91.284042,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 77.852041,
+          "p90": 80.4160248,
+          "min": 76.945667,
+          "max": 81.835458,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 1.451833,
+          "p90": 1.831391,
+          "min": 0.934167,
+          "max": 1.838041,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 10.557708,
+          "p90": 13.353792200000001,
+          "min": 6.694833,
+          "max": 13.603459,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 98.913042,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      },
+      "cold": {
+        "condition": "cold_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 38.255333,
+          "p90": 42.8101752,
+          "min": 36.369667,
+          "max": 44.778792,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 139.595125,
+          "p90": 151.3152254,
+          "min": 136.506167,
+          "max": 157.772709,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 101.339792,
+          "p90": 109.9000834,
+          "min": 97.990541,
+          "max": 112.993917,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 80.779667,
+          "p90": 87.9434914,
+          "min": 79.528292,
+          "max": 88.588125,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 5.270209,
+          "p90": 6.550850199999999,
+          "min": 4.460167,
+          "max": 7.399417,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 33.0575,
+          "p90": 36.259325000000004,
+          "min": 31.099458,
+          "max": 37.379375,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 139.595125,
+        "resident_before_min": 0.0,
+        "resident_before_max": 0.0
+      },
+      "recompute_postpurge": {
+        "condition": "recompute_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 7959.961084,
+          "p90": 7963.1070834,
+          "min": 7959.237917,
+          "max": 7963.858083,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 8056.515417,
+          "p90": 8060.1125752,
+          "min": 8055.136875,
+          "max": 8060.409292,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 96.551209,
+          "p90": 97.3391496,
+          "min": 95.898958,
+          "max": 97.686916,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 81.109792,
+          "p90": 81.8953336,
+          "min": 79.316375,
+          "max": 82.34025,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 8056.515417
+      },
+      "recompute_last": {
+        "condition": "recompute_last_logits",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 7417.046333,
+          "p90": 7418.5924162,
+          "min": 7409.806833,
+          "max": 7418.733583,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 7510.416625,
+          "p90": 7511.4642582,
+          "min": 7502.948708,
+          "max": 7511.684625,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 93.141875,
+          "p90": 93.3437588,
+          "min": 91.587166,
+          "max": 93.370292,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 81.367416,
+          "p90": 83.5315336,
+          "min": 80.002125,
+          "max": 84.542584,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 7510.416625
+      },
+      "purge_effect_on_recompute": {
+        "kv_ready_ms": {
+          "recompute_median": 7946.498959,
+          "postpurge_median": 7959.961084,
+          "ratio": 1.0016940951064686
+        },
+        "e2e_first_token_ms": {
+          "recompute_median": 8037.616709,
+          "postpurge_median": 8056.515417,
+          "ratio": 1.0023512825610157
+        }
+      }
+    },
+    "2048": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 16161.319,
+          "p90": 16162.6814664,
+          "min": 16154.262625,
+          "max": 16163.508666,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 16258.649084,
+          "p90": 16260.0274668,
+          "min": 16250.272375,
+          "max": 16260.903,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 97.2735,
+          "p90": 98.13890880000001,
+          "min": 92.506667,
+          "max": 98.635292,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 82.906125,
+          "p90": 85.133108,
+          "min": 82.604458,
+          "max": 86.205458,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 16258.649084
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 17.762459,
+          "p90": 18.404675,
+          "min": 17.479041,
+          "max": 18.515875,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 106.847125,
+          "p90": 111.0816,
+          "min": 104.493833,
+          "max": 112.09625,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 89.096042,
+          "p90": 92.676925,
+          "min": 87.014792,
+          "max": 93.580375,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 79.552458,
+          "p90": 81.1529332,
+          "min": 78.364917,
+          "max": 82.11175,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 1.229,
+          "p90": 1.5259082,
+          "min": 0.911875,
+          "max": 1.578625,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 16.567166,
+          "p90": 17.249941800000002,
+          "min": 16.183834,
+          "max": 17.555875,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 106.847125,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      },
+      "cold": {
+        "condition": "cold_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 63.745209,
+          "p90": 67.2635334,
+          "min": 63.422375,
+          "max": 68.471667,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 173.202875,
+          "p90": 182.6330086,
+          "min": 170.183584,
+          "max": 187.933459,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 107.751542,
+          "p90": 118.3342586,
+          "min": 106.210666,
+          "max": 124.393959,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 82.285208,
+          "p90": 84.492475,
+          "min": 80.268875,
+          "max": 85.498625,
+          "count": 5
+        },
+        "load_returned_ms": {
+          "median": 6.702875,
+          "p90": 7.9428920000000005,
+          "min": 6.058959,
+          "max": 8.724542,
+          "count": 5
+        },
+        "kv_eval_ms": {
+          "median": 57.68625,
+          "p90": 59.3476582,
+          "min": 56.769083,
+          "max": 59.747125,
+          "count": 5
+        },
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 173.202875,
+        "resident_before_min": 0.0,
+        "resident_before_max": 0.0
+      },
+      "recompute_postpurge": {
+        "condition": "recompute_after_global_purge",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 16175.41475,
+          "p90": 16182.9953578,
+          "min": 16171.917916,
+          "max": 16185.763541,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 16277.202875,
+          "p90": 16283.2601664,
+          "min": 16271.51975,
+          "max": 16284.94175,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 101.054583,
+          "p90": 101.8520748,
+          "min": 99.178209,
+          "max": 101.894708,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 83.628042,
+          "p90": 85.7221666,
+          "min": 81.951333,
+          "max": 86.544583,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 16277.202875
+      },
+      "recompute_last": {
+        "condition": "recompute_last_logits",
+        "used": 5,
+        "total": 5,
+        "not_valid": 0,
+        "prep_failed": 0,
+        "kv_ready_ms": {
+          "median": 15089.969875,
+          "p90": 15102.5159582,
+          "min": 15085.44925,
+          "max": 15110.351875,
+          "count": 5
+        },
+        "e2e_first_token_ms": {
+          "median": 15188.432,
+          "p90": 15198.0719332,
+          "min": 15183.571417,
+          "max": 15203.81925,
+          "count": 5
+        },
+        "decode1_ms": {
+          "median": 97.669917,
+          "p90": 99.5703834,
+          "min": 93.467375,
+          "max": 99.629917,
+          "count": 5
+        },
+        "decode2_ms": {
+          "median": 82.43425,
+          "p90": 83.6262828,
+          "min": 81.334875,
+          "max": 83.760916,
+          "count": 5
+        },
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "partial_restore_ms": null,
+        "partial_prefill_ms": null,
+        "e2e_first_token_ms_median_all_rows": 15188.432
+      },
+      "purge_effect_on_recompute": {
+        "kv_ready_ms": {
+          "recompute_median": 16161.319,
+          "postpurge_median": 16175.41475,
+          "ratio": 1.000872190568109
+        },
+        "e2e_first_token_ms": {
+          "recompute_median": 16258.649084,
+          "postpurge_median": 16277.202875,
+          "ratio": 1.0011411643676016
+        }
+      }
+    }
+  },
+  "run_class": "formal",
+  "validity_counts": {
+    "valid": 75,
+    "invalid": 0,
+    "unknown": 0
+  },
+  "prep_failed": 0,
+  "invalid_reason_counts": {},
+  "thermal_nonnominal_rows": 0,
+  "thermal_max": {
+    "thermal_pressure_start": 0,
+    "thermal_pressure_end": 0,
+    "thermal_state_start": 0,
+    "thermal_state_end": 0
+  },
+  "end_state": {
+    "timestamp": "2026-10-30T00:32:30",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 1,
+    "swap": {
+      "total": 0,
+      "avail": 0,
+      "used": 0
+    },
+    "vm": {
+      "free_count": 288494,
+      "active_count": 122540,
+      "inactive_count": 132130,
+      "wire_count": 404800,
+      "zero_fill_count": 6121018,
+      "reactivations": 95194,
+      "pageins": 2124403,
+      "pageouts": 1844,
+      "faults": 6089564,
+      "cow_faults": 231991,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 16803,
+      "purgeable_count": 4346,
+      "speculative_count": 10625,
+      "decompressions": 114900,
+      "compressions": 309303,
+      "swapins": 0,
+      "swapouts": 0,
+      "compressor_page_count": 51859,
+      "throttled_count": 0,
+      "external_page_count": 26156,
+      "internal_page_count": 239139,
+      "total_uncompressed_pages_in_compressor": 157743
+    }
+  },
+  "failures": [],
+  "write_bytes_total": 231788094
+}

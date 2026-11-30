@@ -1,0 +1,1 @@
+{"name":"20261128T172502Z_1a_avail_plus_x","what":"avail + X table, same settings as 20261128T020049Z_1a_analysis (harm abs 1 ms, y_3, lead 2 s, FA 5%, far 10 s, leave-one-shape-out)","commit":"2942aa5","scripts":["avail_plus_x.py","plot_avail_plus_x.py"]}

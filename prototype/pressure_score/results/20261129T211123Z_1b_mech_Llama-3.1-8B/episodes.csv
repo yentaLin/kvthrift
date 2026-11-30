@@ -1,0 +1,4 @@
+episode,mode,complete,s_below_line,min_avail_mib,swap_written_mib,checks,checks_with_rate,kv_released_mib,extra_asked_batches,extra_released_mib,ssd_written_mib,first_release_after_s,first_below_after_s
+0,watermark,True,0.0,2746.0,172.0,42,17,1344.0,0,0.0,1344.0,7.05,
+1,dynamic,True,0.0,2702.0,474.0,42,7,769.0,1,193.0,1.0,19.09,
+2,dynamic,False,0.0,2726.0,440.0,24,5,576.0,1,192.0,0.0,23.44,

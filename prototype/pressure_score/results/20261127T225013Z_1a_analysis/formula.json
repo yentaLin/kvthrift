@@ -1,0 +1,50 @@
+{
+  "signals": [
+    "swapout"
+  ],
+  "features": [
+    {
+      "name": "swapout__rate",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.0,
+      "std": 1.0,
+      "coef": 0.0
+    },
+    {
+      "name": "swapout__ma1",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.0,
+      "std": 1.0,
+      "coef": 0.0
+    },
+    {
+      "name": "swapout__ma3",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.0,
+      "std": 1.0,
+      "coef": 0.0
+    }
+  ],
+  "intercept": 0.0,
+  "threshold": 0.5000000000000001,
+  "recipe": [
+    "x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+    "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+    "z = (x - mean) / std",
+    "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+    "alarm when score >= threshold"
+  ],
+  "fitted_on": {
+    "calm_rows": 359,
+    "runs": 1,
+    "label": "y_3",
+    "class_weight": "balanced",
+    "C": 1.0
+  },
+  "threshold_rule": "lowest score at which <= 5% of far negatives (no onset within 10 s, observed) alarm",
+  "sklearn": "1.9.1",
+  "reproduction_max_abs_diff": 0.0
+}
