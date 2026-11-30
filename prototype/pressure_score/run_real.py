@@ -206,7 +206,9 @@ def main():
     if not ok:
         print("warning:", meta["invalid_reasons"][0], "- the run is kept but marked valid: false")
 
-    env = {**os.environ, "PYTHONPATH": PROTOTYPE}
+    # models are already in the local Hugging Face cache: never ask the Hub (with no network, vllm serve
+    # otherwise retries its file listing for minutes before it loads anything)
+    env = {**os.environ, "PYTHONPATH": PROTOTYPE, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     py = sys.executable
     victim = sampler = engine = app = server = None
     # SIGTERM (e.g. a closed terminal) must still reach the finally below, which stops the server
@@ -231,7 +233,7 @@ def main():
             meta.update(server_cmd=cmd, vllm_metal_sha=subprocess.run(
                 ["git", "-C", os.path.join(PROTOTYPE, "..", "..", "vllm-metal"), "rev-parse", "HEAD"],
                 capture_output=True, text=True).stdout.strip())
-            server = subprocess.Popen(shlex.split(cmd), cwd=run, start_new_session=True,      # own process group
+            server = subprocess.Popen(shlex.split(cmd), cwd=run, start_new_session=True, env=env,   # own process group
                                       stdout=open(os.path.join(run, "vllm_server.log"), "w"), stderr=subprocess.STDOUT)
             engine = subprocess.Popen([py, "-m", "pressure_score.vllm_load", "--url", f"http://127.0.0.1:{a.vllm_port}",
                                        "--server-pid", str(server.pid), "--model", a.model, "--seed", str(a.seed),

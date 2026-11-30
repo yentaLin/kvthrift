@@ -575,6 +575,8 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 4. **配對鍵**：原本只用 seed 與一段設定文字，可能把不同模型、不同受害程式設定的執行配在一起，同一組裡相同策略的第二次執行還會被默默覆蓋。現在以完整的工作量（模型、對話數、思考時間與抽法、app、受害程式、窗口、swap 上限、是否清 cache 等）分組；策略標籤包含它自己的參數（例如 `dynamic[tiers,weights,protect 5 s,T 0.25/token]`、`vllm-metal[kv 16384 tok]`），只在 app 開關多次時才把維持與關閉時間算進工作量；同一組重複的執行只保留第一次並列出。重跑全部既有執行：7.13 的 mzcache vs watermark 數字不變，新 controller（7.14）現在也會自動和正式輪配對。
 5. **server 子程序**：關閉時對整個 process group 送 SIGTERM，之後用 `pgrep -g` 確認，殘留的逐一 SIGKILL，結果記在 meta 的 `server_left_running`（應為空）；run_real 收到 SIGTERM 也會走到清理；啟動前若 port 已被佔用（上一次留下的 server）就拒絕執行。1B smoke：`server_left_running: []`，結束後沒有 vllm 程序。
 
+**第一次 8B 執行失敗（2026-11-30，`…045706Z…vllm-metal_s1…`）**：沒有網路時，`vllm serve` 啟動後一直重試向 Hugging Face 查模型的檔案列表，600 秒內沒有開始載入模型，client 等不到 `/health` 而結束（沒有 llm.csv，`compare_policy` 不會讀到它；server 已被正確關掉）。修正：run_real 啟動的所有程序都設 `HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`（模型都已在本機快取）。1B smoke：server log 中 0 次連線 Hugging Face，正常完成。
+
 ### 7.16 LLM 服務指標（2026-11-30，用既有的執行重算，沒有新實驗）
 
 報表（`compare_policy`）新增 LLM 服務端的指標，兩個引擎用同樣的邊界計算（7.15 審查修正 3）：
