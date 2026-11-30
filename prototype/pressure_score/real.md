@@ -686,12 +686,12 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 - 它的 TPOT 比我們的引擎慢約 25 ms（client 端串流量測，包含 HTTP），TTFT 與 goodput 在這段時間內相近。
 - **判定（7.15）**：seed 1 中 watermark 低於 F + R 的秒數與 swap 都比 vllm-metal 少；**需要 seed 2 才能判定**。
 
-**vllm-metal seed 2**（\`…063024Z…vllm-metal_s2…\`，起始 swap 0，commit 5689603，\`server_left_running: []\`）：第 233 秒因 swap 寫出 2118 MiB 停止。共同時間 233 秒內與 watermark 比：app 開啟後低於 F + R 52.7 vs 8.0 秒，swap 寫出 1970 vs 136 MiB，TPOT 104.4 vs 80.6 ms，ttft_user 中位數 4.05 vs 4.27 秒，goodput 10.29 vs 9.01 輪/分。**判定（7.15）成立**：兩個 seed 中 watermark 低於 F + R 的秒數與 swap 寫出都比純 vllm-metal 少（26.5 → 2.5、52.7 → 8.0 秒；859 → 0、1970 → 136 MiB）。
+**vllm-metal seed 2**（`…063024Z…vllm-metal_s2…`，起始 swap 0，commit 5689603，`server_left_running: []`）：第 233 秒因 swap 寫出 2118 MiB 停止。共同時間 233 秒內與 watermark 比：app 開啟後低於 F + R 52.7 vs 8.0 秒，swap 寫出 1970 vs 136 MiB，TPOT 104.4 vs 80.6 ms，ttft_user 中位數 4.05 vs 4.27 秒，goodput 10.29 vs 9.01 輪/分。**判定（7.15）成立**：兩個 seed 中 watermark 低於 F + R 的秒數與 swap 寫出都比純 vllm-metal 少（26.5 → 2.5、52.7 → 8.0 秒；859 → 0、1970 → 136 MiB）。
 
-**圖**（\`pressure_score/fig_compare4.py\`，\`results/20261130T145756Z_1b_fig_compare4/\`，每張圖的數字都在同一資料夾的 CSV）：
-- \`fig1_llm_serving.png\`：四種策略的 TTFT、TPOT、throughput、goodput（長條 = 兩個 seed 的平均，點 = 各 seed，各自整次執行）。
-- \`fig2_memory_seed1.png\`、\`fig2_memory_seed2.png\`：avail 與累計 swap 隨時間的變化（x–y），標出 F + R、app 開啟、各次停止。swap 從 sampler 的第一列算起（和安全機制相同，包含基準期）；watermark 在停止時 avail 跳高，是引擎結束、記憶體還給系統。
-- \`fig3_time_to_stop.png\`：每次執行在第幾秒、因為什麼停止。watermark 的停止原因從 llm_stderr.log 讀出（舊版 meta 的結束訊息寫的是錯的「conversations used up?」）。
+**圖**（`pressure_score/fig_compare4.py`，`results/20261130T145756Z_1b_fig_compare4/`，每張圖的數字都在同一資料夾的 CSV）：
+- `fig1_llm_serving.png`：四種策略的 TTFT、TPOT、throughput、goodput（長條 = 兩個 seed 的平均，點 = 各 seed，各自整次執行）。
+- `fig2_memory_seed1.png`、`fig2_memory_seed2.png`：avail 與累計 swap 隨時間的變化（x–y），標出 F + R、app 開啟、各次停止。swap 從 sampler 的第一列算起（和安全機制相同，包含基準期）；watermark 在停止時 avail 跳高，是引擎結束、記憶體還給系統。
+- `fig3_time_to_stop.png`：每次執行在第幾秒、因為什麼停止。watermark 的停止原因從 llm_stderr.log 讀出（舊版 meta 的結束訊息寫的是錯的「conversations used up?」）。
 
 圖上看得到的一點：**純 vllm-metal 在 app 開啟前 avail 就只有約 1.3–2 GB，一直低於 F + R**，而且在基準期就寫了 150–660 MiB 的 swap。它在開始服務前就保留了固定的 KV pool，加上自己的程序負擔，所以同樣的負載一開始就比其他策略緊。
 
