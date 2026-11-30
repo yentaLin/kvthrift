@@ -118,15 +118,20 @@ class BatchController:
               "shortfall_mib", "cannot_keep_up", "reason", "release_mib", "freed_mib", "written_mib", "release_s",
               "released_ctxs", "level", "need_full_mib", "weights_loaded_mib", "weights_unloaded_mib",
               "weights_out_mib", "unload_s", "weights_blocked", "weights_reloaded_mib", "resumed_without_room",
+              "stored_cells", "stored_clean_cells", "dropped_cols", "write_price_s_per_gib",
               "transient_mib", "weights_deferred_mib"]
 
-    def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0, **kw):
+    def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0,
+                 victim_order: str = "lru", admission: str = "always", survival=None, write_budget=None, **kw):
         from mzmac.thrift.policy import ThriftPolicy
         from .run_control import SamplerTail
         self.eng, self.tail = eng, SamplerTail(signals)
         self.rule = None                          # built at the first check (needs total RAM from the sampler)
         self.kw, self.policy_name = kw, policy
-        self.policy = ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru",
+        # how much and when: our rule (batch_rule).  Which KV block and what to do with it: lru + always
+        # store (the default), or KVThrift's block value (victim_order / admission "value", real.md 7.17)
+        self.policy = ThriftPolicy(0, budget="fixed", admission=admission, victim_order=victim_order,
+                                   survival=survival, write_budget=write_budget,
                                    protect_s=protect_s if protect_s > 0 else None)
         self.policy.attach(eng)
         self.last_release = {}                    # ctx_id -> time.monotonic() of the last release that hit it
@@ -186,6 +191,8 @@ class BatchController:
             st = self.policy.release(self.eng, int(out["release_mib"] * 2**20), time.time(), exclude=frozenset(exclude))
             out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
                        release_s=time.perf_counter() - t0)
+            out.update(stored_cells=st.stored, stored_clean_cells=st.stored_clean, dropped_cols=st.dropped_cols,
+                       write_price_s_per_gib=self.policy.write_budget.shadow_price() * 2**30)
             if out.get("extra_batches"):          # what the trend actually freed beyond the watermark's share
                 out["extra_released_mib"] = max(0.0, out["freed_mib"] - out["base_release_mib"])
             hit = [cid for cid, c in kv.contexts.items() if kv.resident_bytes(c) < before.get(cid, 0)]
@@ -361,6 +368,28 @@ class MzController:
             self.check("idle")
 
 
+def kvthrift_parts(a) -> dict:
+    """KVThrift's return model and write budget for value-based block choice (real.md 7.17).
+
+    The return model is fitted to the gaps this replay actually uses: the WildChat gaps ("eval" half,
+    as make_think) times --think-scale, clipped to [--think-min-s, --think-max-s]; the share of
+    conversations that end comes from the same file.  The horizon H is the KVThrift default (1800 s
+    of real time) times the same scale.  The write budget holds --max-write-gb for this run (the
+    agent replay did the same), so writing gets dearer as the run's SSD cap comes closer."""
+    if a.victim_order != "value" and a.admission != "value":
+        return {}
+    import json
+    from mzmac.thrift.survival import SurvivalModel
+    from mzmac.thrift.write_budget import WriteBudget
+    g = json.load(open(GAPS))["eval"]
+    scale = a.think_scale if a.think == "wildchat" else 1.0
+    lo, hi = (a.think_min_s, a.think_max_s) if a.think == "wildchat" else (0.0, float("inf"))
+    m = SurvivalModel(horizon_s=1800.0 * scale, min_samples=1)
+    m.gaps = sorted(min(hi, max(lo, x * scale)) for x in g["gaps"])
+    m.n_ended = g["n_ended"]
+    return {"survival": m, "write_budget": WriteBudget(bytes_per_day=a.max_write_gb * 1e9)}
+
+
 def make_think(a):
     """Think time after a turn: 0, --think-s, or a scaled WildChat gap, as think(conversation, turn).
 
@@ -435,6 +464,10 @@ def main():
     ap.add_argument("--protect-s", type=float, default=0.0, help="batch policies: do not release conversations used this recently")
     ap.add_argument("--r-slopes", type=int, default=3, help="batch policies: median of this many safe-point slopes")
     ap.add_argument("--tiers", action="store_true", help="batch policies: levels 2 and 3 (batch_rule.py)")
+    ap.add_argument("--victim-order", choices=["lru", "value"], default="lru",
+                    help="batch policies: which KV block goes first; value = KVThrift's block value (real.md 7.17)")
+    ap.add_argument("--admission", choices=["always", "value"], default="always",
+                    help="batch policies: always write to the SSD, or KVThrift's value: store if V > 0, else drop")
     ap.add_argument("--mz-step-warn", type=float, default=0.15, help="mzcache: share of the full KV owed at warning")
     ap.add_argument("--mz-step-critical", type=float, default=0.25, help="mzcache: share owed at critical")
     ap.add_argument("--allow-weights", action="store_true", help="level 3 may unload weight layers (needs --tiers)")
@@ -487,7 +520,8 @@ def main():
                                    transient_per_token_mib=a.transient_per_token_mib,
                                    batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
                                    protect_s=a.protect_s, slopes=a.r_slopes, tiers=a.tiers,
-                                   allow_weights=a.allow_weights)
+                                   allow_weights=a.allow_weights, victim_order=a.victim_order, admission=a.admission,
+                                   **kvthrift_parts(a))
         elif a.policy == "mzcache":
             rule = MzController(eng, a.signals, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
                                 step_warn=a.mz_step_warn, step_critical=a.mz_step_critical)

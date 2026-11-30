@@ -140,6 +140,8 @@ def main():
     ap.add_argument("--protect-s", type=float, default=0.0)
     ap.add_argument("--r-slopes", type=int, default=3)
     ap.add_argument("--tiers", action="store_true")
+    ap.add_argument("--victim-order", choices=["lru", "value"], default="lru")
+    ap.add_argument("--admission", choices=["always", "value"], default="always")
     ap.add_argument("--allow-weights", action="store_true")
     ap.add_argument("--resume-wait-s", type=float, default=30.0)
     ap.add_argument("--batch-mib", type=float, default=192.0)
@@ -259,6 +261,7 @@ def main():
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
                                    "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes),
                                    "--resume-wait-s", str(a.resume_wait_s),
+                                   "--victim-order", a.victim_order, "--admission", a.admission,
                                    "--transient-per-token-mib", str(a.transient_per_token_mib),
                                    "--mz-step-warn", str(a.mz_step_warn), "--mz-step-critical", str(a.mz_step_critical)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else []),

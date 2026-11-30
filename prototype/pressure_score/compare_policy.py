@@ -114,13 +114,18 @@ def policy_label(s) -> str:
     p = s.get("policy", "none")
     extra = []
     if p in ("none", "mzcache", "vllm-metal"):      # our controller's own options do not apply to these
-        s = {k: v for k, v in s.items() if k not in ("tiers", "allow_weights", "protect_s", "transient_per_token_mib")}
+        s = {k: v for k, v in s.items() if k not in ("tiers", "allow_weights", "protect_s", "transient_per_token_mib",
+                                                     "victim_order", "admission")}
     if s.get("tiers"):
         extra.append("tiers")
     if s.get("allow_weights"):
         extra.append("weights")
     if s.get("protect_s"):
         extra.append(f"protect {s['protect_s']:g} s")
+    if s.get("victim_order", "lru") != "lru":
+        extra.append(f"order {s['victim_order']}")
+    if s.get("admission", "always") != "always":
+        extra.append(f"admission {s['admission']}")
     if s.get("transient_per_token_mib"):
         extra.append(f"T {s['transient_per_token_mib']:g}/token")
     for k, d in (("reserve_mib", 1024.0), ("floor_frac", 0.10), ("transient_mib", 512.0), ("batch_mib", 192.0)):

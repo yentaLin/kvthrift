@@ -613,6 +613,39 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 - **讀回的回合比較慢**：watermark 中需要從 SSD 讀回 KV 的回合，`ttft_user` 中位數 4.06 / 3.88 秒，沒有讀回的 2.68 / 3.49 秒。但讀回的多半是比較久沒用、也比較長的對話，兩者的 prompt 長度不同，這個差距不能全部歸給讀回。
 - 能撐多久仍是最大的差別：none 和 mzcache 在約 240–263 秒就因 swap 上限停止，watermark 約 480–500 秒（7.9、7.13）。
 
+### 7.17 我們的量 + KVThrift 的 block 評分（2026-11-30，執行前寫下）
+
+**分工**：
+- **放多少、什麼時候放**：我們的 watermark（M = avail − F − R − N ≤ 0 就放 ceil(−M ÷ Q) 批，只在安全點檢查），不變。
+- **放哪個 block、放成什麼**：改用 KVThrift 的 block 評分（`--victim-order value --admission value`）。到目前為止都是 LRU、一律寫 SSD。
+
+**KVThrift 的評分**（`ThriftPolicy.candidates`，沿用 main 的程式）：
+
+    V = p × (c − r) − W
+    p：這個 block 被用到的機率 = 1 − ∏(1 − p_c)，p_c = 對話 c 在 H 秒內回來的機率（存活模型）
+    c：重算成本 = α × n + β × n × (start + n/2)          （裝置 profile）
+    r：讀回成本 = 讀 SSD 的時間                          （裝置 profile）
+    W：寫入成本 = 寫入時間 + λ × 要寫的 bytes，λ = 4 秒/GiB ÷ 剩餘寫入額度比例
+    V > 0 → 寫 SSD（損失 p × r + W）；V ≤ 0 → 直接丟掉（損失 p × c，回來時重算）；已有完整 SSD 備份 → 直接放掉
+    排序：每釋放 1 byte 的預期損失（損失 ÷ 常駐 bytes）由小到大
+
+**和這個負載對齊的兩個調整**（記錄在 `llm_load.kvthrift_parts`）：
+- **存活模型**用這次重播實際使用的思考時間分布擬合：WildChat 回覆間隔（eval 那一半）× 0.1、限制在 2–60 秒；結束的比例 π0 來自同一份資料。視窗 H = KVThrift 預設的 1800 秒 × 0.1 = 180 秒。原本的模型是用真實的間隔，和我們縮短 10 倍的思考時間不一致。
+- **寫入額度** = 這次執行的 `--max-write-gb`（5 GB，agent replay 也這樣設）：越接近 SSD 寫入上限，寫入越貴，越傾向丟掉而不是寫入。
+
+KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保護、三級、T 依長度都不開，其他與正式輪相同。
+
+**預期**：在這個負載下，對話閒置越久、已經結束的機率越高，所以依回訪機率的排序大致會接近 LRU；8B 的重算成本（256 token 約 2 秒）遠大於讀回（約 0.03 秒），所以一開始幾乎都會寫 SSD。最可能出現差別的是**接近寫入上限時**：寫入變貴，開始改成丟掉，SSD 寫入減少，但回來時要重算。正式輪 watermark 的兩次都在約 480 秒碰到 5 GB 寫入上限，這正是要測的地方。
+
+**1B plumbing**（強迫一直在水位以下）：70 次檢查都有釋放，寫入 240 個 cell、96 個已有備份直接放掉、0 個丟掉，寫入價格最高 4.07 秒/GiB；回來時讀回 48 MiB，沒有重算。
+
+**執行**：與正式輪（7.8）完全相同的設定，`--policy watermark --victim-order value --admission value --think-draw sequence` × seed 1、2，各自重開機，輸出到 `results/policy_1b`，報表會自動和 watermark（LRU）、none、mzcache、vllm-metal 配對（標籤為 `watermark[order value,admission value]`）。
+
+**事先寫下的判定**（與 watermark 比，共同時間）：
+1. **主要**：兩個 seed 中，SSD 寫入（`ssd_written_mib`）比 watermark 少，而且 app 開啟後低於 F + R 的秒數與 swap 寫出不超過 watermark 的 120%。
+2. **代價**：記錄重算的 token 數、`ttft_user` 中位數、goodput；整次執行是否撐過 watermark 碰到寫入上限的時間（約 480 秒）。
+3. 「放掉後 30 秒內又讀回」的量（反覆釋放）只描述。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
