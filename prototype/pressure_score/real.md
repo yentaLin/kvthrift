@@ -750,6 +750,12 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 
 **1B plumbing**（強迫一直在水位以下，app 256 MiB、維持 8 秒後關閉）：watermark 與 watermark-drop 都完整跑完；KV 的位置分別顯示為「在 SSD」與「被丟掉」，app 依序長滿、維持、關閉；`timeline.py` 產生圖與三段的指標。
 
+**正式比較前的量測修正（2026-11-30，任何正式執行之前）**：
+- 回合依**送出請求的時間**（t_start）分段，不再用完成時間；圖上的點也畫在送出時間。原本一個在 app 開啟前送出、開啟後才完成的長回合會被算進「壓力中」。恢復時間也以送出時間計。
+- vLLM-Metal 的回合標成「來源未知」（unknown），不再標成「KV 都在記憶體」：client 看不到 vLLM 有沒有保留、驅逐或重算。
+- phases.csv 每段加上：釋放次數、要求釋放量、**實際釋放量**、其中寫入 SSD 的量、卸載的權重、低於 F + R 的秒數、該段 swap 寫出。watermark 與 drop 共用同一個規則，但 store 可以逐 cell 停在目標附近，drop 以整個 column 為單位，所以實際放的量可能不同；判定 2 要對照實際釋放量一起讀。
+- `compare_policy` 的配對鍵加入 `app_close`，單次開啟且會關閉時也納入維持時間：「一直開著」和「維持 60 秒後關閉」不再被配成同一組。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

@@ -93,18 +93,20 @@ def run_frames(d):
 
 
 WORKLOAD_KEYS = ["model", "active", "max_conv_tokens", "think", "think_s", "think_scale", "think_min_s", "think_max_s",
-                 "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_hold_s", "app_off_s",
+                 "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_close", "app_hold_s", "app_off_s",
                  "victim", "victim_mib", "victim_data", "cold_mib", "cold_every_s", "baseline_s", "window_s",
                  "recovery_s", "max_swapout_mib", "clear_cache"]
-DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
+DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "app_close": False, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
 
 
 def workload(s) -> tuple:
     """Everything that defines what the machine is asked to do, minus the policy: runs pair only when
     all of it matches (two models, or two victims, never land in one group)."""
     w = {k: s.get(k, DEFAULTS.get(k)) for k in WORKLOAD_KEYS}
-    if (w["app_episodes"] or 1) <= 1:         # hold / off only mean something when the app opens more than once
-        w["app_hold_s"] = w["app_off_s"] = None
+    if (w["app_episodes"] or 1) <= 1:         # off only means something when the app opens more than once,
+        w["app_off_s"] = None                 # hold only then or when the single episode closes (--app-close)
+        if not w["app_close"]:
+            w["app_hold_s"] = None
     return tuple(w.items())
 
 

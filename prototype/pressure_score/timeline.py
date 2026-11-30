@@ -8,14 +8,22 @@ Rows (shared time axis, seconds since the LLM workload started; shaded: the othe
     memory     available memory and the other app's memory (GiB)
     KV         where the conversations' KV is: in memory / only on the SSD / dropped (GiB, stacked)
     TTFT       every turn (marker: its KV was all in memory / read back from the SSD / partly
-               recomputed) and a rolling median
+               recomputed / unknown) and a rolling median
     TPOT       every turn and a rolling median
-Runs of vLLM-Metal have no KV row data (the client cannot see vLLM's blocks).
+Runs of vLLM-Metal have no KV row data and their turns are "unknown": the client cannot see whether
+vLLM kept, evicted or recomputed a conversation's blocks.
+
+A turn belongs to the phase in which its request was sent (t_start), not the one in which it
+finished: a long turn sent before the app opened stays a "before" turn.  Turns are plotted at
+their request time too.
 
 Per phase (before the app opens / while it is open / after it closed) phases.csv gives turns, TTFT
-and TPOT medians, goodput (compare_policy's SLO), KV read back, tokens recomputed, and the recovery
-time: seconds after the app closed until the rolling median TTFT (5 turns) is back within 20 % of
-its median before the app opened.
+and TPOT medians, goodput (compare_policy's SLO), KV read back, tokens recomputed, what the
+controller asked to release and what it actually released (freed, of which written to the SSD;
+drop releases whole columns, store stops near the target, so the two differ), weights unloaded,
+seconds below floor + reserve and swap written in the phase, and the recovery time: seconds after
+the app closed until the rolling median TTFT (5 turns, by request time) is back within 20 % of its
+median before the app opened.
 
 Writes results/<UTC>_1b_timeline/ (timeline.pdf/.png, phases.csv, turns.csv, kv.csv, meta.json).
 """
@@ -33,7 +41,8 @@ from .paper_figs import COL2, paper_style, save
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"in memory": "#2a78d6", "on SSD": "#eb6834", "dropped": "#1baf7a"}
-TURN_KIND = {"in memory": ("o", "#52514e"), "read back": ("s", "#eb6834"), "recomputed": ("^", "#1baf7a")}
+TURN_KIND = {"in memory": ("o", "#52514e"), "read back": ("s", "#eb6834"), "recomputed": ("^", "#1baf7a"),
+             "unknown": ("D", "#9b9890")}
 NAMES = {"watermark": "Watermark (ours)", "watermark[admission never]": "Watermark, drop",
          "watermark[order value,admission value]": "Watermark + KVThrift (ours)", "mzcache": "mzCache-style",
          "vllm-metal[kv 16384 tok]": "vLLM-Metal", "none": "No release"}
@@ -48,27 +57,33 @@ def load(d):
     l = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= t1)].copy()
     if "error" in l:
         l = l[l["error"].fillna("").astype(str) == ""]
-    l["t"] = l["t_mono"] - t0
+    l["t"] = l["t_start"] - t0                # phase and plot position: when the request was sent
+    l["t_done"] = l["t_mono"] - t0
     l["ttft_user"] = (l["t_mono"] - l["t_start"]) - (l["total_s"] - l["ttft_s"])
     l["tpot_ms"] = (l["tpot_s"] if "tpot_s" in l else (l["total_s"] - l["ttft_s"]) / (l["new_tokens"] - 1).clip(lower=1)) * 1e3
     rec = l["recomputed_tokens"].fillna(0) if "recomputed_tokens" in l else pd.Series(0, index=l.index)
     rd = l["restore_read_mib"].fillna(0) if "restore_read_mib" in l else pd.Series(0, index=l.index)
     l["kind"] = np.where(rec > 0, "recomputed", np.where(rd > 0, "read back", "in memory"))
+    if s.get("engine") == "vllm" or "restore_read_mib" not in l:
+        l["kind"] = "unknown"                 # no restore / recompute fields: the source is not observable
     if "conv" in l:
         llm_sorted = llm.sort_values("t_mono")
         n_new = (llm_sorted["prompt_tokens"] - llm_sorted.groupby("conv")["prompt_tokens"].shift(1)).fillna(llm_sorted["prompt_tokens"])
         l["n_new"] = n_new.reindex(l.index)
     # KV state over time: after each controller check and after each turn
     kv = []
+    ck = pd.DataFrame()
     cp = os.path.join(d, "checks.csv")
-    if os.path.exists(cp):
+    if os.path.exists(cp) and os.path.getsize(cp):
         ck = pd.read_csv(cp)
+        ck = ck[(ck["t_mono"] >= t0) & (ck["t_mono"] <= t1)].copy()
+        ck["t"] = ck["t_mono"] - t0
         if "kv_full_mib" in ck:
             ck = ck[(ck["t_mono"] >= t0) & (ck["t_mono"] <= t1)]
             kv.append(pd.DataFrame({"t": ck["t_mono"] - t0, "resident": ck["kv_resident_after_mib"],
                                     "stored": ck["kv_stored_mib"], "dropped": ck["kv_dropped_mib"]}))
     if "kv_full_mib" in l:
-        kv.append(pd.DataFrame({"t": l["t"], "resident": l["kv_resident_mib"], "stored": l["kv_stored_mib"],
+        kv.append(pd.DataFrame({"t": l["t_done"], "resident": l["kv_resident_mib"], "stored": l["kv_stored_mib"],
                                 "dropped": l["kv_dropped_mib"]}))
     kv = pd.concat(kv).sort_values("t") if kv else pd.DataFrame(columns=["t", "resident", "stored", "dropped"])
     app = pd.DataFrame()
@@ -77,7 +92,11 @@ def load(d):
         app = pd.read_csv(ap_)
         app["t"] = app["t_mono"] - t0
     w = sig[(sig["t_mono"] >= t0) & (sig["t_mono"] <= t1)]
-    return {"meta": meta, "s": s, "label": policy_label(s), "t_open": t_open, "t_close": t_close,
+    sigt = pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"], "swapout_mib": w["swapout_mib"]})
+    line = s.get("floor_frac", 0.10) * total + s.get("reserve_mib", 1024.0)
+    dt = float(np.median(np.diff(sig["t_mono"])))
+    return {"checks": ck, "sig": sigt, "line_mib": line, "dt": dt,
+            "meta": meta, "s": s, "label": policy_label(s), "t_open": t_open, "t_close": t_close,
             "end": t1 - t0, "turns": l, "kv": kv, "app": app, "avail": pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"]})}
 
 
@@ -94,6 +113,13 @@ def phases(r) -> list:
             continue
         x = l[(l["t"] >= a) & (l["t"] < b)]
         g = good[x.index]
+        ck = r["checks"]
+        c = ck[(ck["t"] >= a) & (ck["t"] < b)] if len(ck) else ck
+        if len(c) and "freed_mib" in c:
+            c = c[c["freed_mib"].fillna(0) > 0]    # the checks that released: what was asked of them vs freed
+        col = lambda k: round(float(c[k].fillna(0).sum()), 1) if len(c) and k in c else 0.0
+        sg = r["sig"][(r["sig"]["t"] >= a) & (r["sig"]["t"] < b)]
+        sw = round(float(sg["swapout_mib"].iloc[-1] - sg["swapout_mib"].iloc[0]), 0) if len(sg) > 1 else 0.0
         out.append({"run": os.path.basename(r["meta"]["name"]) if "name" in r["meta"] else "", "strategy": NAMES.get(r["label"], r["label"]),
                     "seed": s.get("seed"), "phase": name, "seconds": round(b - a, 1), "turns": len(x),
                     "ttft_median_s": round(float(x["ttft_user"].median()), 2) if len(x) else np.nan,
@@ -103,7 +129,12 @@ def phases(r) -> list:
                     "read_back_mib": round(float(x["restore_read_mib"].sum()), 0) if "restore_read_mib" in x else np.nan,
                     "recomputed_tokens": int(x["recomputed_tokens"].sum()) if "recomputed_tokens" in x else 0,
                     "turns_read_back": int((x["kind"] == "read back").sum()),
-                    "turns_recomputed": int((x["kind"] == "recomputed").sum())})
+                    "turns_recomputed": int((x["kind"] == "recomputed").sum()),
+                    "releases": len(c),
+                    "release_asked_mib": col("release_mib"), "released_mib": col("freed_mib"),
+                    "written_ssd_mib": col("written_mib"), "weights_unloaded_mib": col("weights_unloaded_mib"),
+                    "s_below_reserve": round(float((sg["avail_mib"] < r["line_mib"]).sum() * r["dt"]), 1),
+                    "swap_written_mib": sw})
     if np.isfinite(r["t_close"]) and np.isfinite(base):
         after = l[l["t"] >= r["t_close"]].sort_values("t")
         roll = after["ttft_user"].rolling(5, min_periods=3).median()
