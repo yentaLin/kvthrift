@@ -130,6 +130,8 @@ def main():
                          "left idle, sent a follow-up --return-delay-s after the app closed (needs --app-close)")
     ap.add_argument("--return-tokens", type=int, default=4096)
     ap.add_argument("--return-delay-s", type=float, default=5.0)
+    ap.add_argument("--return-build-s", type=float, default=0.0,
+                    help="seconds into the pressure window when the long conversations are built (real.md 7.21)")
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none")
     ap.add_argument("--engine", choices=["mzmac", "vllm"], default="mzmac",
                     help="vllm: a `vllm serve` (vllm-metal) server replays the same WildChat turns (vllm_load.py); "
@@ -200,6 +202,7 @@ def main():
         vtag += f"x{a.app_episodes}" if a.app_episodes > 1 else ""
         vtag += f"close{a.app_hold_s:g}" if a.app_close else ""
         vtag += f"_ret{a.return_convs}x{a.return_tokens}" if a.return_convs else ""
+        vtag += f"b{a.return_build_s:g}" if a.return_convs and a.return_build_s else ""
     if a.think != "none":
         vtag += f"_think{a.think}"
     name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
@@ -256,7 +259,7 @@ def main():
                                        "--think-draw", a.think_draw,
                                        "--load-timeout-s", str(a.load_timeout_s), "--out", os.path.join(run, "llm.csv")]
                                       + ["--return-convs", str(a.return_convs), "--return-tokens", str(a.return_tokens),
-                                    "--return-delay-s", str(a.return_delay_s), "--app-events", os.path.join(run, "app_events.csv")],
+                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")],
                                       cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         else:
@@ -279,7 +282,7 @@ def main():
                                    "--mz-step-warn", str(a.mz_step_warn), "--mz-step-critical", str(a.mz_step_critical)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else [])
                                   + ["--return-convs", str(a.return_convs), "--return-tokens", str(a.return_tokens),
-                                    "--return-delay-s", str(a.return_delay_s), "--app-events", os.path.join(run, "app_events.csv")],
+                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()

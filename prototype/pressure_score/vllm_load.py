@@ -110,6 +110,7 @@ def main():
     ap.add_argument("--return-tokens", type=int, default=4096)
     ap.add_argument("--return-delay-s", type=float, default=5.0)
     ap.add_argument("--app-events", default=None)
+    ap.add_argument("--return-build-s", type=float, default=0.0)
     a = ap.parse_args()
 
     stop = {"now": False}
@@ -141,13 +142,17 @@ def main():
                         "t_start": t_start, "wait_s": t_start - t_wait, "think_s": think_s, "role": role})
             f.flush()
 
-        for k, (h, first, _) in enumerate(directed):    # directed returns (returns.py): built first, then idle
-            if stop["now"]:
-                break
-            run_turn(CONV_BASE + k, h, 0, first, ROLE_PREFILL, time.monotonic(), 0.0)
-        pending = list(enumerate(directed))
+        t_go = time.monotonic()
+        unbuilt, pending = list(enumerate(directed)), []    # directed returns (returns.py)
         active, nxt = [], 0
         while not stop["now"]:
+            if unbuilt and time.monotonic() >= t_go + a.return_build_s:
+                for k, (h, first, _) in unbuilt:
+                    if stop["now"]:
+                        break
+                    run_turn(CONV_BASE + k, h, 0, first, ROLE_PREFILL, time.monotonic(), 0.0)
+                pending, unbuilt = unbuilt, []
+                continue
             if pending and watch.due(a.return_delay_s):
                 for k, (h, _, back) in pending:
                     if stop["now"]:
@@ -164,7 +169,7 @@ def main():
             c = min(active, key=lambda x: x["ready"])
             active.remove(c)
             t_wait = c.pop("t_wait", None) or time.monotonic()
-            until = min(c["ready"], time.monotonic() + 1.0) if pending else c["ready"]
+            until = min(c["ready"], time.monotonic() + 1.0) if pending or unbuilt else c["ready"]
             while not stop["now"] and time.monotonic() < until:
                 time.sleep(max(0.0, min(0.1, until - time.monotonic())))
             if stop["now"]:
