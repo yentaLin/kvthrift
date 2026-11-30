@@ -1,0 +1,6 @@
+run,shape,method,target_frac,victim_mib,victim_data,rep,valid,complete,abort_reason,n_instances,rows,stale_frac,base_p99_us,onsets,swap_at_start_mib,invalid_reasons,used,why
+20261127T224734Z_1a_control_ramp_zero-one_f1_v1024mixed_r1,ramp,zero-one,1.0,1024.0,mixed,1.0,True,True,,29.0,402.0,0.11940298507462686,21.043799999999997,1.0,0.0,,True,
+20261127T225013Z_1a_analysis,,,,,,,,,,,,,,,,,False,error: [Errno 2] No such file or directory: 'pressure_score/results/20261127T225013Z_1a_analysis/signals.csv'
+20261127T225102Z_1a_control_ramp_zero-one_f1_v1024mixed_r1,ramp,zero-one,1.0,1024.0,mixed,1.0,True,True,,39.0,403.0,0.10173697270471464,12.408699999999975,1.0,0.0,,True,
+20261127T225410Z_1a_control_none_zero-one_f1_v1024mixed_r1,none,zero-one,1.0,1024.0,mixed,1.0,True,True,,0.0,401.0,0.12718204488778054,11.549200000000003,0.0,0.0,,True,
+20261127T225805Z_1a_control_cpu_zero-one_f1_v1024mixed_r1,cpu,zero-one,1.0,1024.0,mixed,1.0,True,True,,0.0,401.0,0.09226932668329177,13.26030000000002,0.0,0.0,,True,

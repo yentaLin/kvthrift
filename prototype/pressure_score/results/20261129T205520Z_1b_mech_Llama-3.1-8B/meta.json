@@ -1,0 +1,76 @@
+{
+  "experiment": "1b_mech",
+  "settings": {
+    "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+    "contexts": 6,
+    "kv_mib": 1536.0,
+    "app_mib": 1024,
+    "app_rate_mibps": 100.0,
+    "episodes": 4,
+    "hold_s": 15.0,
+    "off_s": 25.0,
+    "settle_s": 20.0,
+    "check_s": 1.0,
+    "batch_mib": 192.0,
+    "reclaim_mibps": 600.0,
+    "r_floor_mibps": 50.0,
+    "reserve_mib": 1024.0,
+    "transient_mib": 512.0,
+    "floor_frac": 0.1,
+    "max_swapout_mib": 1024.0,
+    "max_write_gb": 5.0,
+    "seed": 1,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results",
+    "allow_battery": false
+  },
+  "abba": [
+    "watermark",
+    "dynamic",
+    "dynamic",
+    "watermark"
+  ],
+  "commit": "d7198cdbd3f945338bd7ad65092c7a8406693c9c",
+  "dirty": false,
+  "start_state": {
+    "t_wall": 1795985720.943996,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 319.71875,
+    "inactive_mib": 6367.625,
+    "speculative_mib": 255.125,
+    "available_mib": 6687.34375,
+    "compressor_mib": 853.328125,
+    "swapouts": 0
+  },
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "valid": true,
+  "prefill_s": 98.36393025000001,
+  "kv_mib": 1536.0,
+  "after_load_state": {
+    "t_wall": 1795985829.095038,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 406.6875,
+    "inactive_mib": 4403.046875,
+    "speculative_mib": 0.375,
+    "available_mib": 4809.734375,
+    "compressor_mib": 3532.0625,
+    "swapouts": 0
+  },
+  "t_end": 428.952870916,
+  "kv_store_bytes": 1210843136,
+  "end_state": {
+    "t_wall": 1795986062.831966,
+    "pressure_level": 1,
+    "swap_used_mib": 0.0,
+    "free_mib": 1765.25,
+    "inactive_mib": 5171.765625,
+    "speculative_mib": 272.34375,
+    "available_mib": 6937.015625,
+    "compressor_mib": 2456.9375,
+    "swapouts": 0
+  }
+}

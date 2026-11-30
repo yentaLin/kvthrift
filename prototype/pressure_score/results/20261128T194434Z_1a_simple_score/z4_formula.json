@@ -1,0 +1,26 @@
+{
+  "score": "mean of -(x - mean) / std over the features below (missing features skipped)",
+  "features": {
+    "avail__now": {
+      "mean": 0.5552232537841797,
+      "std": 0.16070616716376376
+    },
+    "free__now": {
+      "mean": 0.30597394592285154,
+      "std": 0.2317049391042079
+    },
+    "free__d1": {
+      "mean": -0.004716675008138021,
+      "std": 0.041150508018580896
+    },
+    "free__d3": {
+      "mean": -0.008630230611165364,
+      "std": 0.06575220778395055
+    }
+  },
+  "threshold": 0.7729721305231868,
+  "fitted_on": {
+    "calm_rows": 9375,
+    "runs": 40
+  }
+}

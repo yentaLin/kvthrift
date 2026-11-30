@@ -1,0 +1,64 @@
+{
+  "run_class": "formal",
+  "hog_exit_code": 0,
+  "poll_samples": 12018,
+  "transitions": 2,
+  "events": 0,
+  "events_per_minute": 0.0,
+  "matched": 0,
+  "missed": 2,
+  "unsolicited": 0,
+  "latency_ms_median": null,
+  "latency_ms_max": null,
+  "detail": {
+    "matched": [],
+    "missed": [
+      {
+        "t_ns": 321081345583,
+        "level": 2
+      },
+      {
+        "t_ns": 332369627750,
+        "level": 1
+      }
+    ],
+    "unsolicited": []
+  },
+  "end_state": {
+    "timestamp": "2026-10-29T23:57:25",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 1,
+    "swap": {
+      "total": 1073741824,
+      "avail": 801636352,
+      "used": 272105472
+    },
+    "vm": {
+      "free_count": 649740,
+      "active_count": 62271,
+      "inactive_count": 133638,
+      "wire_count": 92354,
+      "zero_fill_count": 4646355,
+      "reactivations": 723073,
+      "pageins": 857483,
+      "pageouts": 3776,
+      "faults": 6143697,
+      "cow_faults": 213873,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 31970,
+      "purgeable_count": 424,
+      "speculative_count": 6129,
+      "decompressions": 151288,
+      "compressions": 1013079,
+      "swapins": 235,
+      "swapouts": 16608,
+      "compressor_page_count": 61890,
+      "throttled_count": 0,
+      "external_page_count": 140761,
+      "internal_page_count": 61277,
+      "total_uncompressed_pages_in_compressor": 235901
+    }
+  }
+}

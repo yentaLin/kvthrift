@@ -1,0 +1,13 @@
+labels,shape,runs,events
+old,ramp,14,9
+old,saw,6,6
+old,step,8,8
+old,burst,6,8
+old,cpu,3,0
+old,none,3,0
+new,ramp,14,8
+new,saw,6,6
+new,step,8,8
+new,burst,6,6
+new,cpu,3,0
+new,none,3,0

@@ -1,0 +1,3 @@
+strategy,seed,conv_hash,s_after_close,kind,prompt_tokens,ttft_s,tpot_ms,read_back_mib,recomputed_tokens,stall_s,found_resident_mib,found_ssd_mib,found_dropped_mib,released_before_open_mib,released_while_open_mib,released_after_close_mib,n_releases,resident_at_open_mib,window_min_avail_mib,window_s_below_reserve,window_swap_written_mib,prefill_ttft_s,run
+Watermark (ours),1,leval:natural_question:9,7.2,read back,4086,2.474,87.5,480.0,0.0,0.009,0.0,509.8,0.0,509.8,0.0,0.0,1,0.0,2662.0,0.2,0.0,37.46,
+Watermark (ours),1,leval:narrative_qa:18,11.0,read back,4123,2.99,86.0,480.0,0.0,0.007,0.0,512.1,0.0,512.1,0.0,0.0,1,0.0,2662.0,0.2,0.0,34.005,

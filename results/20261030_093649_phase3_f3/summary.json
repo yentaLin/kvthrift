@@ -1,0 +1,91 @@
+{
+  "run_class": "formal",
+  "hog_exit_code": 0,
+  "poll_samples": 10133,
+  "transitions": 2,
+  "helpers": {
+    "hold_0_mib": {
+      "events": 0,
+      "events_per_minute": 0.0,
+      "matched": 0,
+      "missed": 2,
+      "unsolicited": 0,
+      "latency_ms_median": null,
+      "latency_ms_max": null,
+      "detail": {
+        "matched": [],
+        "missed": [
+          {
+            "t_ns": 177774640208,
+            "level": 2
+          },
+          {
+            "t_ns": 188962023583,
+            "level": 1
+          }
+        ],
+        "unsolicited": []
+      }
+    },
+    "hold_2048_mib": {
+      "events": 0,
+      "events_per_minute": 0.0,
+      "matched": 0,
+      "missed": 2,
+      "unsolicited": 0,
+      "latency_ms_median": null,
+      "latency_ms_max": null,
+      "detail": {
+        "matched": [],
+        "missed": [
+          {
+            "t_ns": 177774640208,
+            "level": 2
+          },
+          {
+            "t_ns": 188962023583,
+            "level": 1
+          }
+        ],
+        "unsolicited": []
+      }
+    }
+  },
+  "end_state": {
+    "timestamp": "2026-10-30T09:38:54",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 1,
+    "swap": {
+      "total": 1073741824,
+      "avail": 891420672,
+      "used": 182321152
+    },
+    "vm": {
+      "free_count": 535774,
+      "active_count": 73839,
+      "inactive_count": 120136,
+      "wire_count": 85535,
+      "zero_fill_count": 2620546,
+      "reactivations": 703376,
+      "pageins": 671425,
+      "pageouts": 3284,
+      "faults": 4475192,
+      "cow_faults": 162910,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 34883,
+      "purgeable_count": 206,
+      "speculative_count": 17362,
+      "decompressions": 82809,
+      "compressions": 869890,
+      "swapins": 304,
+      "swapouts": 16176,
+      "compressor_page_count": 184554,
+      "throttled_count": 0,
+      "external_page_count": 139994,
+      "internal_page_count": 71343,
+      "total_uncompressed_pages_in_compressor": 342579
+    }
+  }
+}

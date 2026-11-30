@@ -1,0 +1,79 @@
+{
+  "experiment": "1b_mech",
+  "settings": {
+    "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+    "compare": "tiers",
+    "resume_wait_s": 20.0,
+    "contexts": 6,
+    "kv_mib": 1536.0,
+    "app_mib": 2560,
+    "app_rate_mibps": 100.0,
+    "episodes": 4,
+    "hold_s": 15.0,
+    "off_s": 25.0,
+    "restore_delay_s": 5.0,
+    "settle_s": 20.0,
+    "check_s": 1.0,
+    "batch_mib": 192.0,
+    "reclaim_mibps": 600.0,
+    "r_floor_mibps": 50.0,
+    "reserve_mib": 1024.0,
+    "transient_mib": 512.0,
+    "floor_frac": 0.1,
+    "max_swapout_mib": 1024.0,
+    "max_write_gb": 5.0,
+    "seed": 1,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results",
+    "allow_battery": false
+  },
+  "abba": [
+    "dynamic",
+    "tiers",
+    "tiers",
+    "dynamic"
+  ],
+  "commit": "a353b61036faf61e4e3dcde773ade171ffbc8391",
+  "dirty": false,
+  "start_state": {
+    "t_wall": 1795988538.2434921,
+    "pressure_level": 1,
+    "swap_used_mib": 974.1875,
+    "free_mib": 3763.078125,
+    "inactive_mib": 4436.296875,
+    "speculative_mib": 565.140625,
+    "available_mib": 8199.375,
+    "compressor_mib": 922.484375,
+    "swapouts": 69516
+  },
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "valid": true,
+  "prefill_s": 100.92389720900019,
+  "kv_mib": 1536.0,
+  "after_load_state": {
+    "t_wall": 1795988644.8348548,
+    "pressure_level": 1,
+    "swap_used_mib": 966.1875,
+    "free_mib": 64.34375,
+    "inactive_mib": 5703.53125,
+    "speculative_mib": 8.515625,
+    "available_mib": 5767.875,
+    "compressor_mib": 1337.609375,
+    "swapouts": 69516
+  },
+  "t_end": 3299.39229775,
+  "kv_store_bytes": 1614020608,
+  "end_state": {
+    "t_wall": 1795988933.397068,
+    "pressure_level": 1,
+    "swap_used_mib": 1377.1875,
+    "free_mib": 2504.671875,
+    "inactive_mib": 3173.125,
+    "speculative_mib": 29.046875,
+    "available_mib": 5677.796875,
+    "compressor_mib": 1394.28125,
+    "swapouts": 98384
+  }
+}

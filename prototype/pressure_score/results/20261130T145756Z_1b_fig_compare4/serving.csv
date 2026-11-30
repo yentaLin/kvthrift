@@ -1,0 +1,9 @@
+strategy,seed,run,window_s,ttft_user_median_s,tpot_median_ms,turns_per_min,output_tok_per_s,goodput_turns_per_min,slo_attainment
+Pure vllm-metal,1,20261130T051658Z_1a_real_llm_Llama-3.1-8B_vllm-metal_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1,206.8,4.2,103.6,9.57,2.55,9.28,0.97
+Pure vllm-metal,2,20261130T063024Z_1a_real_llm_Llama-3.1-8B_vllm-metal_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1,233.2,4.05,104.4,10.29,2.74,10.29,1.0
+mzCache-style,1,20261129T225702Z_1a_real_llm_Llama-3.1-8B_mzcache_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1,263.3,4.75,81.3,9.11,2.43,8.2,0.9
+mzCache-style,2,20261129T230449Z_1a_real_llm_Llama-3.1-8B_mzcache_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1,241.6,4.3,82.3,9.19,2.45,8.94,0.973
+Watermark (ours),1,20261129T145618Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1,481.2,3.3,79.5,10.22,2.73,9.35,0.915
+Watermark (ours),2,20261129T185119Z_1a_real_llm_Llama-3.1-8B_watermark_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1,495.7,3.63,79.3,10.77,2.87,10.05,0.933
+Watermark + KVThrift scoring,1,20261130T054555Z_1a_real_llm_Llama-3.1-8B_watermark_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1,553.5,3.47,78.1,9.54,2.54,8.24,0.864
+Watermark + KVThrift scoring,2,20261130T055816Z_1a_real_llm_Llama-3.1-8B_watermark_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1,545.5,3.76,78.7,10.23,2.71,9.24,0.903

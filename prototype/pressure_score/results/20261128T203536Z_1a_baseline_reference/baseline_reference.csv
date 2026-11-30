@@ -1,0 +1,5 @@
+data,reference,flagged,events,early_recall,false_alarm,auc,ramp,saw,step,burst,none,cpu,baseline_phase_alarm,pressure_phase_alarm
+control (held out by shape),global,9,28,0.32142857142857145,0.04441792627950146,0.7429182775515124,"4/8, FA 3.5%","5/6, FA 0.7%","0/8, FA 19.3%","0/6, FA 0.0%","0/0, FA 0.0%","0/0, FA 0.0%",,
+control (held out by shape),own,9,28,0.32142857142857145,0.04852824184566428,0.7938539827961804,"4/8, FA 3.4%","5/6, FA 3.9%","0/8, FA 20.9%","0/6, FA 0.0%","0/0, FA 0.0%","0/0, FA 0.0%",,
+"real (WildChat on 8B, 3 runs, 0 onsets)",global,0,0,,0.4547112462006079,,,,,,,,0.06666666666666667,0.5416931890515595
+"real (WildChat on 8B, 3 runs, 0 onsets)",own,0,0,,0.0,,,,,,,,0.0,0.0

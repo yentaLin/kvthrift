@@ -1,0 +1,7 @@
+held_out,selected,why,false_alarm,auc,events,early_recall,median_lead_s
+burst,free+swap_used+avail+compressor,,0.0,0.7467672413793103,8,0.125,2.004552667000098
+cpu,avail+compressor+free,,0.0,,0,,
+none,avail+swap_used+free+level,,0.0,,0,,
+ramp,free+avail,,0.07459893048128342,0.662476005020488,9,0.4444444444444444,4.2499777295002445
+saw,comp_ratio+avail+free+swapout,,0.32160804020100503,0.676387305556577,6,0.6666666666666666,11.371986083500019
+step,avail+free,,0.20568720379146918,0.6013099930442847,8,0.0,

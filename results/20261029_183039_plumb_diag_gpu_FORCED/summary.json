@@ -1,0 +1,69 @@
+{
+  "minutes": [
+    {
+      "minute": 35,
+      "probes": 4,
+      "prefill_ms_tok": 1.75,
+      "decode_ms": 15.7,
+      "matmul_tflops": 2.24,
+      "copy_gbs": 18.1,
+      "others_gpu_share": 0.366,
+      "top_others": {
+        "iconservicesagen": 0.151,
+        "Claude": 0.129,
+        "runningboardd": 0.086
+      }
+    },
+    {
+      "minute": 36,
+      "probes": 4,
+      "prefill_ms_tok": 1.75,
+      "decode_ms": 15.6,
+      "matmul_tflops": 2.24,
+      "copy_gbs": 18.1,
+      "others_gpu_share": 0.324,
+      "top_others": {
+        "iconservicesagen": 0.127,
+        "Claude": 0.107,
+        "runningboardd": 0.09
+      }
+    }
+  ],
+  "end_state": {
+    "timestamp": "2026-10-29T18:31:33",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 1,
+    "swap": {
+      "total": 0,
+      "avail": 0,
+      "used": 0
+    },
+    "vm": {
+      "free_count": 104532,
+      "active_count": 440138,
+      "inactive_count": 263298,
+      "wire_count": 99521,
+      "zero_fill_count": 13803872,
+      "reactivations": 1079415,
+      "pageins": 1524437,
+      "pageouts": 5628,
+      "faults": 10084968,
+      "cow_faults": 356507,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 132321,
+      "purgeable_count": 10480,
+      "speculative_count": 62930,
+      "decompressions": 1449908,
+      "compressions": 2348076,
+      "swapins": 0,
+      "swapouts": 0,
+      "compressor_page_count": 92489,
+      "throttled_count": 0,
+      "external_page_count": 294040,
+      "internal_page_count": 472326,
+      "total_uncompressed_pages_in_compressor": 227208
+    }
+  }
+}

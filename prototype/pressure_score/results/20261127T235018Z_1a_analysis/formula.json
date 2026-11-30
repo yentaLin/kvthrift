@@ -1,0 +1,125 @@
+{
+  "signals": [
+    "avail",
+    "compressor",
+    "swapin",
+    "pagein"
+  ],
+  "features": [
+    {
+      "name": "avail__now",
+      "log1p": false,
+      "fill_if_missing": 0.54022216796875,
+      "mean": 0.5304935120788961,
+      "std": 0.1449579827828698,
+      "coef": -0.9298919342659422
+    },
+    {
+      "name": "avail__d1",
+      "log1p": false,
+      "fill_if_missing": -0.00011157989501953125,
+      "mean": 0.00037472118493436617,
+      "std": 0.023315481990394557,
+      "coef": 0.19481138986464072
+    },
+    {
+      "name": "avail__d3",
+      "log1p": false,
+      "fill_if_missing": -0.00045013427734375,
+      "mean": 0.0015744298010835968,
+      "std": 0.04486935525963878,
+      "coef": 1.016956743388863
+    },
+    {
+      "name": "compressor__now",
+      "log1p": false,
+      "fill_if_missing": 0.06971073150634766,
+      "mean": 0.08667642778458298,
+      "std": 0.07984840239127489,
+      "coef": 0.23611625131458566
+    },
+    {
+      "name": "compressor__d1",
+      "log1p": false,
+      "fill_if_missing": 0.0,
+      "mean": 0.00024347092239568137,
+      "std": 0.011262662260901083,
+      "coef": 0.4666897146790938
+    },
+    {
+      "name": "compressor__d3",
+      "log1p": false,
+      "fill_if_missing": -1.9073486328125e-06,
+      "mean": 0.00014953829519507805,
+      "std": 0.02309391959592393,
+      "coef": 1.2545533250684067
+    },
+    {
+      "name": "swapin__rate",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.002470021673920024,
+      "std": 0.09822379632394607,
+      "coef": 0.07428715256459487
+    },
+    {
+      "name": "swapin__ma1",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.006010489017263794,
+      "std": 0.14792813602494823,
+      "coef": 0.12217112469479531
+    },
+    {
+      "name": "swapin__ma3",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.005786471241201053,
+      "std": 0.14162421461151808,
+      "coef": 0.12307199860749336
+    },
+    {
+      "name": "pagein__rate",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 0.8521703994618626,
+      "std": 2.011988353808097,
+      "coef": -0.3318646342714236
+    },
+    {
+      "name": "pagein__ma1",
+      "log1p": true,
+      "fill_if_missing": 0.0,
+      "mean": 1.4508841431625876,
+      "std": 2.093672162117735,
+      "coef": -0.24648615592901127
+    },
+    {
+      "name": "pagein__ma3",
+      "log1p": true,
+      "fill_if_missing": 1.2144478048637446,
+      "mean": 1.788291687928324,
+      "std": 2.0720600519187604,
+      "coef": 0.4143248564091529
+    }
+  ],
+  "intercept": -1.0305982544665342,
+  "threshold": 0.7421511370621152,
+  "recipe": [
+    "x = feature value (features.py); if log1p: x = log1p(max(x, 0))",
+    "if x is missing: x = fill_if_missing (median of the training rows, after log1p)",
+    "z = (x - mean) / std",
+    "score = 1 / (1 + exp(-(intercept + sum(coef * z))))",
+    "alarm when score >= threshold"
+  ],
+  "fitted_on": {
+    "calm_rows": 2999,
+    "runs": 9,
+    "label": "y_3",
+    "class_weight": "balanced",
+    "C": 1.0
+  },
+  "threshold_rule": "lowest score at which <= 5% of far negatives (no onset within 10 s, observed) alarm",
+  "sklearn": "1.9.1",
+  "reproduction_max_abs_diff": 3.3306690738754696e-16
+}

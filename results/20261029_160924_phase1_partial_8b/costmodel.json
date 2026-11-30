@@ -1,0 +1,765 @@
+{
+  "run_dir": "20261029_160924_phase1_partial_8b",
+  "model": "mlx-community/Llama-3.1-8B-Instruct-4bit",
+  "snapshot": "/Users/linyanda/.cache/huggingface/hub/models--mlx-community--Llama-3.1-8B-Instruct-4bit/snapshots/90215b22ec18e72f623dde2ea7af4097025160e2",
+  "kv_dtype": [
+    "mlx.core.float16"
+  ],
+  "versions": {
+    "mlx": "0.32.4",
+    "mlx_lm": "0.32.0",
+    "git_sha": "3adcff87e81e75ef8c9b83ea19299a4d6b318249"
+  },
+  "run_class": "formal",
+  "exploratory": false,
+  "debug_model": false,
+  "conditions": {
+    "recompute": "recompute",
+    "recompute_postpurge": "recompute_after_global_purge",
+    "warm": "warm_page_cache",
+    "cold": "cold_after_global_purge"
+  },
+  "fit_method": "OLS on individual rows with validity == valid and prep_ok",
+  "thresholds": {
+    "r2_min": 0.98,
+    "per_n_median_rel_residual_max": 0.15
+  },
+  "sample_counts": {
+    "recompute": {
+      "256": {
+        "used": 5,
+        "total": 5
+      },
+      "1024": {
+        "used": 5,
+        "total": 5
+      },
+      "2048": {
+        "used": 5,
+        "total": 5
+      }
+    },
+    "recompute_postpurge": {
+      "256": {
+        "used": 5,
+        "total": 5
+      },
+      "1024": {
+        "used": 5,
+        "total": 5
+      },
+      "2048": {
+        "used": 5,
+        "total": 5
+      }
+    },
+    "warm": {
+      "256": {
+        "used": 5,
+        "total": 5
+      },
+      "1024": {
+        "used": 5,
+        "total": 5
+      },
+      "2048": {
+        "used": 5,
+        "total": 5
+      }
+    },
+    "cold": {
+      "256": {
+        "used": 5,
+        "total": 5
+      },
+      "1024": {
+        "used": 5,
+        "total": 5
+      },
+      "2048": {
+        "used": 5,
+        "total": 5
+      }
+    }
+  },
+  "excluded_rows": 0,
+  "models": {
+    "recompute": {
+      "kv_ready_ms": {
+        "status": "insufficient_data",
+        "reason": "3 distinct N; need >= 4 for a quadratic fit with residual degrees of freedom"
+      },
+      "e2e_first_token_ms": {
+        "status": "insufficient_data",
+        "reason": "3 distinct N; need >= 4 for a quadratic fit with residual degrees of freedom"
+      }
+    },
+    "recompute_postpurge": {
+      "kv_ready_ms": {
+        "status": "insufficient_data",
+        "reason": "3 distinct N; need >= 4 for a quadratic fit with residual degrees of freedom"
+      },
+      "e2e_first_token_ms": {
+        "status": "insufficient_data",
+        "reason": "3 distinct N; need >= 4 for a quadratic fit with residual degrees of freedom"
+      }
+    },
+    "warm": {
+      "kv_ready_ms": {
+        "status": "ok",
+        "coef": [
+          2.6067628864864836,
+          0.013162766448479728
+        ],
+        "se": [
+          1.146562991227009,
+          0.0008619380880570214
+        ],
+        "r2": 0.9471989736723273,
+        "mae_ms": 1.6563049751351349,
+        "rmse_ms": 2.281299570540075,
+        "max_abs_residual_ms": 6.658558427027035,
+        "n_points": 15,
+        "distinct_n": [
+          256,
+          1024,
+          2048
+        ],
+        "residual_dof": 13,
+        "per_n": [
+          {
+            "n": 256,
+            "count": 5,
+            "median_ms": 5.924292,
+            "fit_ms": 5.976431097297294,
+            "median_residual_ms": -0.05213909729729327,
+            "median_rel_residual": -0.008724119202323273
+          },
+          {
+            "n": 1024,
+            "count": 5,
+            "median_ms": 16.765083,
+            "fit_ms": 16.085435729729724,
+            "median_residual_ms": 0.6796472702702765,
+            "median_rel_residual": 0.04225233818280261
+          },
+          {
+            "n": 2048,
+            "count": 5,
+            "median_ms": 27.836708,
+            "fit_ms": 29.564108572972966,
+            "median_residual_ms": -1.7274005729729645,
+            "median_rel_residual": -0.05842897541487608
+          }
+        ],
+        "form": "linear",
+        "coefficients": {
+          "d": {
+            "value": 2.6067628864864836,
+            "se": 1.146562991227009,
+            "unit": "ms"
+          },
+          "e": {
+            "value": 0.013162766448479728,
+            "se": 0.0008619380880570214,
+            "unit": "ms/token"
+          }
+        },
+        "measured_range_n": [
+          256,
+          2048
+        ],
+        "flags": [
+          "note: R^2 0.9472 < 0.98 (expected when the slope is small relative to row scatter; judge by per-N residuals)"
+        ],
+        "reliable": true
+      },
+      "e2e_first_token_ms": {
+        "status": "ok",
+        "coef": [
+          95.84509392702708,
+          0.0179358003061655
+        ],
+        "se": [
+          6.893838268604304,
+          0.005182499192875699
+        ],
+        "r2": 0.47952977050797496,
+        "mae_ms": 8.847397757837825,
+        "rmse_ms": 13.716568912371205,
+        "max_abs_residual_ms": 43.973096045945994,
+        "n_points": 15,
+        "distinct_n": [
+          256,
+          1024,
+          2048
+        ],
+        "residual_dof": 13,
+        "per_n": [
+          {
+            "n": 256,
+            "count": 5,
+            "median_ms": 101.977333,
+            "fit_ms": 100.43665880540544,
+            "median_residual_ms": 1.5406741945945583,
+            "median_rel_residual": 0.015339759535207081
+          },
+          {
+            "n": 1024,
+            "count": 5,
+            "median_ms": 109.577708,
+            "fit_ms": 114.21135344054055,
+            "median_residual_ms": -4.633645440540548,
+            "median_rel_residual": -0.040570795292718995
+          },
+          {
+            "n": 2048,
+            "count": 5,
+            "median_ms": 122.219375,
+            "fit_ms": 132.57761295405402,
+            "median_residual_ms": -10.358237954054019,
+            "median_rel_residual": -0.0781296157266292
+          }
+        ],
+        "form": "linear",
+        "coefficients": {
+          "d": {
+            "value": 95.84509392702708,
+            "se": 6.893838268604304,
+            "unit": "ms"
+          },
+          "e": {
+            "value": 0.0179358003061655,
+            "se": 0.005182499192875699,
+            "unit": "ms/token"
+          }
+        },
+        "measured_range_n": [
+          256,
+          2048
+        ],
+        "flags": [
+          "note: R^2 0.4795 < 0.98 (expected when the slope is small relative to row scatter; judge by per-N residuals)"
+        ],
+        "reliable": true
+      }
+    },
+    "cold": {
+      "kv_ready_ms": {
+        "status": "ok",
+        "coef": [
+          20.055001378378382,
+          0.036977515223817564
+        ],
+        "se": [
+          2.1179932946519253,
+          0.0015922187484494032
+        ],
+        "r2": 0.9764641613353529,
+        "mae_ms": 3.6439995019819813,
+        "rmse_ms": 4.214140200291488,
+        "max_abs_residual_ms": 7.108004724324321,
+        "n_points": 15,
+        "distinct_n": [
+          256,
+          1024,
+          2048
+        ],
+        "residual_dof": 13,
+        "per_n": [
+          {
+            "n": 256,
+            "count": 5,
+            "median_ms": 27.530708,
+            "fit_ms": 29.52124527567568,
+            "median_residual_ms": -1.9905372756756776,
+            "median_rel_residual": -0.06742728015324613
+          },
+          {
+            "n": 1024,
+            "count": 5,
+            "median_ms": 62.762917,
+            "fit_ms": 57.919976967567564,
+            "median_residual_ms": 4.842940032432438,
+            "median_rel_residual": 0.08361432939008684
+          },
+          {
+            "n": 2048,
+            "count": 5,
+            "median_ms": 94.677583,
+            "fit_ms": 95.78495255675675,
+            "median_residual_ms": -1.1073695567567512,
+            "median_rel_residual": -0.01156099707937514
+          }
+        ],
+        "form": "linear",
+        "coefficients": {
+          "d": {
+            "value": 20.055001378378382,
+            "se": 2.1179932946519253,
+            "unit": "ms"
+          },
+          "e": {
+            "value": 0.036977515223817564,
+            "se": 0.0015922187484494032,
+            "unit": "ms/token"
+          }
+        },
+        "measured_range_n": [
+          256,
+          2048
+        ],
+        "flags": [
+          "note: R^2 0.9765 < 0.98 (expected when the slope is small relative to row scatter; judge by per-N residuals)"
+        ],
+        "reliable": true
+      },
+      "e2e_first_token_ms": {
+        "status": "ok",
+        "coef": [
+          141.3989281837838,
+          0.037007681925675634
+        ],
+        "se": [
+          5.129932038154699,
+          0.0038564682853556957
+        ],
+        "r2": 0.8762944520616882,
+        "mae_ms": 8.512848271711722,
+        "rmse_ms": 10.206950551419828,
+        "max_abs_residual_ms": 22.310044475675653,
+        "n_points": 15,
+        "distinct_n": [
+          256,
+          1024,
+          2048
+        ],
+        "residual_dof": 13,
+        "per_n": [
+          {
+            "n": 256,
+            "count": 5,
+            "median_ms": 148.120917,
+            "fit_ms": 150.87289475675675,
+            "median_residual_ms": -2.7519777567567587,
+            "median_rel_residual": -0.018240372209955977
+          },
+          {
+            "n": 1024,
+            "count": 5,
+            "median_ms": 187.615459,
+            "fit_ms": 179.29479447567564,
+            "median_residual_ms": 8.320664524324343,
+            "median_rel_residual": 0.0464077306240655
+          },
+          {
+            "n": 2048,
+            "count": 5,
+            "median_ms": 219.883875,
+            "fit_ms": 217.1906607675675,
+            "median_residual_ms": 2.6932142324324957,
+            "median_rel_residual": 0.012400230391649815
+          }
+        ],
+        "form": "linear",
+        "coefficients": {
+          "d": {
+            "value": 141.3989281837838,
+            "se": 5.129932038154699,
+            "unit": "ms"
+          },
+          "e": {
+            "value": 0.037007681925675634,
+            "se": 0.0038564682853556957,
+            "unit": "ms/token"
+          }
+        },
+        "measured_range_n": [
+          256,
+          2048
+        ],
+        "flags": [
+          "note: R^2 0.8763 < 0.98 (expected when the slope is small relative to row scatter; judge by per-N residuals)"
+        ],
+        "reliable": true
+      }
+    }
+  },
+  "crossover": {
+    "kv_ready_ms:recompute_vs_warm": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2362.687583,
+            "restore_median_ms": 5.924292,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 9144.849292,
+            "restore_median_ms": 16.765083,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16227.416709,
+            "restore_median_ms": 27.836708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "kv_ready_ms:recompute_vs_cold": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2362.687583,
+            "restore_median_ms": 27.530708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 9144.849292,
+            "restore_median_ms": 62.762917,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16227.416709,
+            "restore_median_ms": 94.677583,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "kv_ready_ms:recompute_postpurge_vs_warm": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2395.72975,
+            "restore_median_ms": 5.924292,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 8614.3205,
+            "restore_median_ms": 16.765083,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16253.840417,
+            "restore_median_ms": 27.836708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "kv_ready_ms:recompute_postpurge_vs_cold": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2395.72975,
+            "restore_median_ms": 27.530708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 8614.3205,
+            "restore_median_ms": 62.762917,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16253.840417,
+            "restore_median_ms": 94.677583,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "e2e_first_token_ms:recompute_vs_warm": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2462.634291,
+            "restore_median_ms": 101.977333,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 9241.170333,
+            "restore_median_ms": 109.577708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16327.643292,
+            "restore_median_ms": 122.219375,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "e2e_first_token_ms:recompute_vs_cold": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2462.634291,
+            "restore_median_ms": 148.120917,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 9241.170333,
+            "restore_median_ms": 187.615459,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16327.643292,
+            "restore_median_ms": 219.883875,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "e2e_first_token_ms:recompute_postpurge_vs_warm": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2496.587625,
+            "restore_median_ms": 101.977333,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 8711.13,
+            "restore_median_ms": 109.577708,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16353.972375,
+            "restore_median_ms": 122.219375,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    },
+    "e2e_first_token_ms:recompute_postpurge_vs_cold": {
+      "observed": {
+        "status": "restore faster at every measured N with data",
+        "points": [
+          {
+            "n": 256,
+            "recompute_median_ms": 2496.587625,
+            "restore_median_ms": 148.120917,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 1024,
+            "recompute_median_ms": 8711.13,
+            "restore_median_ms": 187.615459,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          },
+          {
+            "n": 2048,
+            "recompute_median_ms": 16353.972375,
+            "restore_median_ms": 219.883875,
+            "restore_faster_all_obs": true,
+            "recompute_faster_all_obs": false
+          }
+        ]
+      },
+      "fitted_interpolation": {
+        "status": "not available (missing fit)"
+      }
+    }
+  },
+  "prefill_step": 2048,
+  "main_fit_range": "N <= 2048",
+  "long_segment": {
+    "recompute": {
+      "kv_ready_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      },
+      "e2e_first_token_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      }
+    },
+    "recompute_postpurge": {
+      "kv_ready_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      },
+      "e2e_first_token_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      }
+    },
+    "warm": {
+      "kv_ready_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      },
+      "e2e_first_token_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      }
+    },
+    "cold": {
+      "kv_ready_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      },
+      "e2e_first_token_ms": {
+        "status": "no rows",
+        "observed_medians_ms": {}
+      }
+    }
+  },
+  "raw_read": {},
+  "partial": {
+    "partial75_cold": {
+      "256": {
+        "e2e_first_token_ms": 764.291333,
+        "kv_ready_ms": 668.815667,
+        "partial_prefill_ms": 638.264375,
+        "used": 5,
+        "k": 192
+      },
+      "1024": {
+        "e2e_first_token_ms": 2588.285292,
+        "kv_ready_ms": 2490.935625,
+        "partial_prefill_ms": 2433.274791,
+        "used": 5,
+        "k": 768
+      },
+      "2048": {
+        "e2e_first_token_ms": 4395.280208,
+        "kv_ready_ms": 4292.616458,
+        "partial_prefill_ms": 4214.032708,
+        "used": 5,
+        "k": 1536
+      }
+    },
+    "partial50_cold": {
+      "256": {
+        "e2e_first_token_ms": 1325.8315,
+        "kv_ready_ms": 1226.861917,
+        "partial_prefill_ms": 1211.095458,
+        "used": 5,
+        "k": 128
+      },
+      "1024": {
+        "e2e_first_token_ms": 4986.597959,
+        "kv_ready_ms": 4880.37275,
+        "partial_prefill_ms": 4842.703875,
+        "used": 5,
+        "k": 512
+      },
+      "2048": {
+        "e2e_first_token_ms": 8472.357792,
+        "kv_ready_ms": 8367.114417,
+        "partial_prefill_ms": 8311.716333,
+        "used": 5,
+        "k": 1024
+      }
+    },
+    "partial25_cold": {
+      "256": {
+        "e2e_first_token_ms": 1921.10675,
+        "kv_ready_ms": 1826.193416,
+        "partial_prefill_ms": 1802.597625,
+        "used": 5,
+        "k": 64
+      },
+      "1024": {
+        "e2e_first_token_ms": 6826.540041,
+        "kv_ready_ms": 6721.429291,
+        "partial_prefill_ms": 6687.001791,
+        "used": 5,
+        "k": 256
+      },
+      "2048": {
+        "e2e_first_token_ms": 12461.457083,
+        "kv_ready_ms": 12358.580042,
+        "partial_prefill_ms": 12315.657042,
+        "used": 5,
+        "k": 512
+      }
+    }
+  },
+  "kv_write_ms_reference_pass": {
+    "256": 46.168375,
+    "1024": 153.704833,
+    "2048": 208.337542
+  },
+  "caveats": [
+    "cold_after_global_purge: purge drops the whole unified buffer cache, not only the KV file; stricter than a cache where only the KV file is cold.",
+    "KV write cost (reference pass, F_NOCACHE + F_FULLFSYNC) is excluded from the restore latencies; kv_write_ms_reference_pass is listed for information only.",
+    "Prefill computes lm_head logits for all N positions (meta.logits_policy). The model describes this mlx_lm implementation; serving-engine validation pending.",
+    "Restore at N not a multiple of KVCache.step pays a cache expansion copy in decode1 (in e2e_first_token_ms, not in kv_ready_ms); recompute pays its padding inside kv_ready_ms."
+  ]
+}

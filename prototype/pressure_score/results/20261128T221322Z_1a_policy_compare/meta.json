@@ -1,0 +1,22 @@
+{
+  "experiment": "1a_policy_compare",
+  "paths": [
+    "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results/policy"
+  ],
+  "runs": [
+    "20261128T213515Z_1a_real_llm_Llama-3.1-8B_none_s1_v64mixed_cold1024_r1",
+    "20261128T214236Z_1a_real_llm_Llama-3.1-8B_deficit_s1_v64mixed_cold1024_r1",
+    "20261128T215555Z_1a_real_llm_Llama-3.1-8B_deficit_s2_v64mixed_cold1024_r1",
+    "20261128T220818Z_1a_real_llm_Llama-3.1-8B_none_s2_v64mixed_cold1024_r1"
+  ],
+  "pairs": [
+    [
+      "1",
+      "1"
+    ],
+    [
+      "2",
+      "1"
+    ]
+  ]
+}

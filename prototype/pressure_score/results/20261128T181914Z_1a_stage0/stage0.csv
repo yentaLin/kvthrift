@@ -1,0 +1,13 @@
+run,shape,target_frac,n_instances,swap_start_mib,swap_end_mib,swap_written_mib,safety_stop,stop_s_into_pressure,onsets,first_onset_s_into_pressure,complete,qualifies,growth_mib
+20261128T180747Z_1a_control_burst_random_f0.7_v1024mixed_r1,burst,0.7,32,871.4375,807.375,0.0,,,0,,True,False,-64.0625
+20261128T180525Z_1a_control_burst_random_f0.8_v1024mixed_r1,burst,0.8,37,919.6875,897.125,1137.1875,swapped out 1137 MiB > 1024 MiB since the run started,23.75532583400002,1,2.246662000000015,True,False,-22.5625
+20261128T175755Z_1a_control_burst_random_f0.9_v1024mixed_r1,burst,0.9,25,0.0,0.0,0.0,,,1,1.2467918330000316,True,True,0.0
+20261128T180943Z_1a_control_ramp_random_f0.7_v1024mixed_r1,ramp,0.7,32,807.375,799.3125,0.0,,,0,,True,False,-8.0625
+20261128T181729Z_1a_control_ramp_random_f0.8_v1024mixed_r1,ramp,0.8,37,784.375,824.6875,649.375,,,1,45.24721341700001,True,True,40.3125
+20261128T180339Z_1a_control_ramp_random_f0.9_v1024mixed_r1,ramp,0.9,40,699.8125,935.6875,1047.125,swapped out 1028 MiB > 1024 MiB since the run started,49.00531004100003,1,41.74217179100003,True,False,235.875
+20261128T175951Z_1a_control_saw_random_f0.7_v1024mixed_r1,saw,0.7,28,0.0,0.0,0.0,,,1,22.996681792000004,True,True,0.0
+20261128T181336Z_1a_control_saw_random_f0.8_v1024mixed_r1,saw,0.8,36,767.3125,759.3125,0.0,,,2,24.24574937500006,True,True,-8.0
+20261128T180148Z_1a_control_saw_random_f0.9_v1024mixed_r1,saw,0.9,37,0.0,747.8125,1043.8125,swapped out 1044 MiB > 1024 MiB since the run started,55.396538499999906,1,19.49458545799996,True,False,747.8125
+20261128T181139Z_1a_control_step_random_f0.7_v1024mixed_r1,step,0.7,32,799.3125,767.3125,0.0,,,0,,True,False,-32.0
+20261128T181532Z_1a_control_step_random_f0.8_v1024mixed_r1,step,0.8,37,759.3125,800.375,665.875,,,1,2.2472437500000524,True,True,41.0625
+20261128T180646Z_1a_control_step_random_f0.9_v1024mixed_r1,step,0.9,41,897.125,951.5,1235.6875,swapped out 1205 MiB > 1024 MiB since the run started,4.00533945799998,1,1.9981722080000281,True,False,54.375

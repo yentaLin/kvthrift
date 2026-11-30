@@ -1,0 +1,189 @@
+{
+  "per_n": {
+    "16": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 68.53510399999999
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 16.658667,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      },
+      "recompute_last": {
+        "condition": "recompute_last_logits",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 61.4864375
+      },
+      "raw_warm": {
+        "condition": "raw_read_warm",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": null
+      }
+    },
+    "256": {
+      "recompute": {
+        "condition": "recompute",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 371.179875
+      },
+      "warm": {
+        "condition": "warm_page_cache",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 18.525958000000003,
+        "resident_before_min": 1.0,
+        "resident_before_max": 1.0
+      },
+      "recompute_last": {
+        "condition": "recompute_last_logits",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": 300.48452050000003
+      },
+      "raw_warm": {
+        "condition": "raw_read_warm",
+        "used": 0,
+        "total": 2,
+        "not_valid": 2,
+        "prep_failed": 0,
+        "kv_ready_ms": null,
+        "e2e_first_token_ms": null,
+        "decode1_ms": null,
+        "decode2_ms": null,
+        "load_returned_ms": null,
+        "kv_eval_ms": null,
+        "raw_read_ms": null,
+        "e2e_first_token_ms_median_all_rows": null
+      }
+    }
+  },
+  "run_class": "forced",
+  "validity_counts": {
+    "valid": 0,
+    "invalid": 16,
+    "unknown": 0
+  },
+  "prep_failed": 0,
+  "invalid_reason_counts": {
+    "pressure": 16,
+    "swapin": 1
+  },
+  "thermal_nonnominal_rows": 0,
+  "thermal_max": {
+    "thermal_pressure_start": 0,
+    "thermal_pressure_end": 0,
+    "thermal_state_start": 0,
+    "thermal_state_end": 0
+  },
+  "end_state": {
+    "timestamp": "2026-10-25T11:30:48",
+    "pmset_therm": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+    "power_source": "AC Power",
+    "pressure_level": 2,
+    "swap": {
+      "total": 6442450944,
+      "avail": 597753856,
+      "used": 5844697088
+    },
+    "vm": {
+      "free_count": 15087,
+      "active_count": 161438,
+      "inactive_count": 149315,
+      "wire_count": 215300,
+      "zero_fill_count": 676987847,
+      "reactivations": 422784724,
+      "pageins": 39185658,
+      "pageouts": 698449,
+      "faults": 1443197217,
+      "cow_faults": 13956967,
+      "lookups": 0,
+      "hits": 0,
+      "purges": 39253934,
+      "purgeable_count": 0,
+      "speculative_count": 10997,
+      "decompressions": 470275975,
+      "compressions": 522483756,
+      "swapins": 2268898,
+      "swapouts": 3462987,
+      "compressor_page_count": 458792,
+      "throttled_count": 0,
+      "external_page_count": 154047,
+      "internal_page_count": 167703,
+      "total_uncompressed_pages_in_compressor": 1596750
+    }
+  },
+  "failures": [],
+  "write_bytes_total": 8918535
+}

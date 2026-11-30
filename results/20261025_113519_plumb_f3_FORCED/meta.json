@@ -1,0 +1,78 @@
+{
+  "args": {
+    "staircase": [
+      0.25,
+      1.0,
+      0.5
+    ],
+    "stop_after_warn_steps": 2,
+    "allow_critical": false,
+    "max_swap_gb": 8.0,
+    "max_swapout_gb": 10.0,
+    "before_s": 2.0,
+    "after_s": 3.0,
+    "poll_hz": 100.0,
+    "match_window_s": 10.0,
+    "sampler_hz": 10.0,
+    "name": "plumb_f3",
+    "force": true
+  },
+  "preflight": {
+    "timestamp": "2026-10-25T11:35:18",
+    "ok": false,
+    "cold_required": false,
+    "models": [],
+    "swap_gating": true,
+    "thresholds": {
+      "swap_used_max_bytes": 524288000,
+      "disk_free_min_bytes": 20000000000,
+      "pressure_level": 1
+    },
+    "checks": {
+      "git_clean": {
+        "status": "FAIL",
+        "detail": "2 dirty path(s) at a733235: bench/diag_cold_decode.py, bench/phase3_mlx_memory.py"
+      },
+      "ac_power": {
+        "status": "PASS",
+        "detail": "AC Power"
+      },
+      "swap": {
+        "status": "FAIL",
+        "detail": "used 6693 MiB (limit 500), total 7168 MiB"
+      },
+      "pressure": {
+        "status": "FAIL",
+        "detail": "kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=45%"
+      },
+      "purge_available": {
+        "status": "INFO",
+        "detail": "passwordless purge not configured (not required: no cold reads)"
+      },
+      "models": {
+        "status": "SKIP",
+        "detail": "no --model requested"
+      },
+      "disk": {
+        "status": "PASS",
+        "detail": "repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 452 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 452 GB free"
+      },
+      "thermal": {
+        "status": "INFO",
+        "detail": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded"
+      },
+      "low_power_mode": {
+        "status": "INFO",
+        "detail": "off"
+      },
+      "vm_counters": {
+        "status": "INFO",
+        "detail": "swapins=2270459 swapouts=3536115 compressor_pages=396256 wired_pages=147486"
+      }
+    },
+    "text": "FAIL git_clean        2 dirty path(s) at a733235: bench/diag_cold_decode.py, bench/phase3_mlx_memory.py\nPASS ac_power         AC Power\nFAIL swap             used 6693 MiB (limit 500), total 7168 MiB\nFAIL pressure         kern.memorystatus_vm_pressure_level=2 (need 1); kern.memorystatus_level=45%\nINFO purge_available  passwordless purge not configured (not required: no cold reads)\nSKIP models           no --model requested\nPASS disk             repo /Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling: 452 GB free, tmp /var/folders/hz/ym4lr2956psfq7c_hy3020fm0000gn/T: 452 GB free\nINFO thermal          Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded\nINFO low_power_mode   off\nINFO vm_counters      swapins=2270459 swapouts=3536115 compressor_pages=396256 wired_pages=147486\nPREFLIGHT FAIL",
+    "forced": true,
+    "run_class": "forced"
+  },
+  "helper": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/tools/bin/pressure_events"
+}

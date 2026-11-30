@@ -1,0 +1,22 @@
+{
+  "experiment": "1a_stage0",
+  "runs": [
+    "20261128T175755Z_1a_control_burst_random_f0.9_v1024mixed_r1",
+    "20261128T175951Z_1a_control_saw_random_f0.7_v1024mixed_r1",
+    "20261128T180148Z_1a_control_saw_random_f0.9_v1024mixed_r1",
+    "20261128T180339Z_1a_control_ramp_random_f0.9_v1024mixed_r1",
+    "20261128T180525Z_1a_control_burst_random_f0.8_v1024mixed_r1",
+    "20261128T180646Z_1a_control_step_random_f0.9_v1024mixed_r1",
+    "20261128T180747Z_1a_control_burst_random_f0.7_v1024mixed_r1",
+    "20261128T180943Z_1a_control_ramp_random_f0.7_v1024mixed_r1",
+    "20261128T181139Z_1a_control_step_random_f0.7_v1024mixed_r1",
+    "20261128T181336Z_1a_control_saw_random_f0.8_v1024mixed_r1",
+    "20261128T181532Z_1a_control_step_random_f0.8_v1024mixed_r1",
+    "20261128T181729Z_1a_control_ramp_random_f0.8_v1024mixed_r1"
+  ],
+  "recommended": {
+    "sudden": null,
+    "gradual": 0.8
+  },
+  "block_growth_mib": null
+}

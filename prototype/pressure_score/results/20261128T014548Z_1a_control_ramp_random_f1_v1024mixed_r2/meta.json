@@ -1,0 +1,306 @@
+{
+  "name": "20261128T014548Z_1a_control_ramp_random_f1_v1024mixed_r2",
+  "experiment": "1a_control",
+  "settings": {
+    "shape": "ramp",
+    "method": "random",
+    "target_frac": 1.0,
+    "victim_mib": 1024,
+    "victim_data": "mixed",
+    "rep": 2,
+    "baseline_s": 20.0,
+    "window_s": 60.0,
+    "recovery_s": 20.0,
+    "max_swapout_mib": 1024.0,
+    "valid_swap_gib": 4.0,
+    "out_root": "/Users/linyanda/Developer/CMU/llmsys/Project/profile/kv-profiling/prototype/pressure_score/results",
+    "allow_battery": false
+  },
+  "commit": "c53912e396158e5d759d6dfbd63d13c9bd90a435",
+  "dirty": false,
+  "boot": "0E96E43E-FD9C-491E-880A-63CC1057EFCD",
+  "machine": {
+    "total_mib": 16384.0,
+    "page_size": 16384
+  },
+  "start_state": {
+    "t_wall": 1795830348.535038,
+    "pressure_level": 1,
+    "swap_used_mib": 1660.125,
+    "free_mib": 11008.234375,
+    "inactive_mib": 1844.875,
+    "speculative_mib": 16.1875,
+    "available_mib": 12853.109375,
+    "compressor_mib": 85.21875,
+    "swapouts": 2437775
+  },
+  "instance_mib": 256,
+  "valid": true,
+  "invalid_reasons": [
+    "pressure window stopped early: swapped out 1025 MiB > 1024 MiB since the run started"
+  ],
+  "victim_pid": 3087,
+  "window_state": {
+    "t_wall": 1795830369.254813,
+    "pressure_level": 1,
+    "swap_used_mib": 1644.125,
+    "free_mib": 9932.109375,
+    "inactive_mib": 2070.53125,
+    "speculative_mib": 19.125,
+    "available_mib": 12002.640625,
+    "compressor_mib": 93.8125,
+    "swapouts": 2437775
+  },
+  "n_instances": 47,
+  "target_mib": 12032,
+  "schedule": [
+    [
+      0.0,
+      "start",
+      0
+    ],
+    [
+      1.0638297872340425,
+      "start",
+      1
+    ],
+    [
+      2.127659574468085,
+      "start",
+      2
+    ],
+    [
+      3.1914893617021276,
+      "start",
+      3
+    ],
+    [
+      4.25531914893617,
+      "start",
+      4
+    ],
+    [
+      5.319148936170213,
+      "start",
+      5
+    ],
+    [
+      6.382978723404255,
+      "start",
+      6
+    ],
+    [
+      7.446808510638298,
+      "start",
+      7
+    ],
+    [
+      8.51063829787234,
+      "start",
+      8
+    ],
+    [
+      9.574468085106384,
+      "start",
+      9
+    ],
+    [
+      10.638297872340425,
+      "start",
+      10
+    ],
+    [
+      11.702127659574469,
+      "start",
+      11
+    ],
+    [
+      12.76595744680851,
+      "start",
+      12
+    ],
+    [
+      13.829787234042554,
+      "start",
+      13
+    ],
+    [
+      14.893617021276595,
+      "start",
+      14
+    ],
+    [
+      15.957446808510639,
+      "start",
+      15
+    ],
+    [
+      17.02127659574468,
+      "start",
+      16
+    ],
+    [
+      18.085106382978722,
+      "start",
+      17
+    ],
+    [
+      19.148936170212767,
+      "start",
+      18
+    ],
+    [
+      20.21276595744681,
+      "start",
+      19
+    ],
+    [
+      21.27659574468085,
+      "start",
+      20
+    ],
+    [
+      22.340425531914892,
+      "start",
+      21
+    ],
+    [
+      23.404255319148938,
+      "start",
+      22
+    ],
+    [
+      24.46808510638298,
+      "start",
+      23
+    ],
+    [
+      25.53191489361702,
+      "start",
+      24
+    ],
+    [
+      26.595744680851062,
+      "start",
+      25
+    ],
+    [
+      27.659574468085108,
+      "start",
+      26
+    ],
+    [
+      28.72340425531915,
+      "start",
+      27
+    ],
+    [
+      29.78723404255319,
+      "start",
+      28
+    ],
+    [
+      30.851063829787233,
+      "start",
+      29
+    ],
+    [
+      31.914893617021278,
+      "start",
+      30
+    ],
+    [
+      32.97872340425532,
+      "start",
+      31
+    ],
+    [
+      34.04255319148936,
+      "start",
+      32
+    ],
+    [
+      35.1063829787234,
+      "start",
+      33
+    ],
+    [
+      36.170212765957444,
+      "start",
+      34
+    ],
+    [
+      37.234042553191486,
+      "start",
+      35
+    ],
+    [
+      38.297872340425535,
+      "start",
+      36
+    ],
+    [
+      39.361702127659576,
+      "start",
+      37
+    ],
+    [
+      40.42553191489362,
+      "start",
+      38
+    ],
+    [
+      41.48936170212766,
+      "start",
+      39
+    ],
+    [
+      42.5531914893617,
+      "start",
+      40
+    ],
+    [
+      43.61702127659574,
+      "start",
+      41
+    ],
+    [
+      44.680851063829785,
+      "start",
+      42
+    ],
+    [
+      45.744680851063826,
+      "start",
+      43
+    ],
+    [
+      46.808510638297875,
+      "start",
+      44
+    ],
+    [
+      47.87234042553192,
+      "start",
+      45
+    ],
+    [
+      48.93617021276596,
+      "start",
+      46
+    ]
+  ],
+  "abort_reason": "swapped out 1025 MiB > 1024 MiB since the run started",
+  "end_state": {
+    "t_wall": 1795830438.986922,
+    "pressure_level": 1,
+    "swap_used_mib": 1753.875,
+    "free_mib": 10889.859375,
+    "inactive_mib": 1815.21875,
+    "speculative_mib": 28.09375,
+    "available_mib": 12705.078125,
+    "compressor_mib": 54.9375,
+    "swapouts": 2503355
+  },
+  "complete": true
+}

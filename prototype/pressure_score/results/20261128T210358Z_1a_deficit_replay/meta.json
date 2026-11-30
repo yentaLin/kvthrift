@@ -1,0 +1,15 @@
+{
+  "name": "20261128T210358Z_1a_deficit_replay",
+  "what": "offline replay of the MiB-deficit rule on the real runs",
+  "floor_frac": 0.1,
+  "reserves_mib": [
+    512,
+    1024
+  ],
+  "transients_mib": [
+    256,
+    512
+  ],
+  "t0_s": 10.0,
+  "kv_mib_per_token": 0.125
+}

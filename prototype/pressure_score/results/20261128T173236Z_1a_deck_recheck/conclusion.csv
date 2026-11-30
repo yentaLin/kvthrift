@@ -1,0 +1,3 @@
+labels,step+burst events,step+burst avail hits,step+burst old hits,swap<=1GiB events,swap<=1GiB avail hits,swap<=1GiB old hits,net extra avail hits,net extra from swap>1GiB runs
+old,16,0,0,7,3,3,6,6
+new,14,0,0,6,2,2,7,7
