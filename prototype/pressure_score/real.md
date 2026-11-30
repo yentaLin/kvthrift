@@ -778,6 +778,14 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 
 **1B plumbing**（app 256 MiB、R = 7000 MiB 強迫釋放、N = 2、L = 1024）：兩段對話在開頭建立，app 關閉後 5.4、6.2 秒回訪，兩者都從 SSD 讀回 24 MiB、沒有重算，TTFT 0.57、0.42 秒（建立時 1.2 秒）。
 
+**補上的觀測（2026-11-30，校準前）**：
+- **逐對話釋放歷程** `releases.csv`：包住策略的釋放呼叫（watermark 系列包 `release`，mzCache 式包 `maintain`），每次釋放對每段被改動的對話寫一列：時間、對話、這次釋放的量（其中寫入 SSD、丟棄各多少），以及之後的常駐／SSD／丟棄／全部 KV。只有 MLX 引擎有；vLLM-Metal 看不到。
+- **每個回合開始前，這段對話的 KV 狀態**（llm.csv 的 `conv_resident_mib`、`conv_stored_mib`、`conv_dropped_mib`、`conv_full_mib`）：回訪要從 SSD 讀回或重算的量。
+- returns.csv 加上：app 開啟前、開啟期間、關閉後各被釋放多少，app 開啟時還常駐多少，回訪時在 SSD／被丟掉多少；以及回訪期間（第一個回訪送出到最後一個結束後 10 秒）的最低可用記憶體、低於 F + R 的秒數、swap 寫出。
+- **已知限制，先量不改**：watermark 在請求前只把新 token 的 KV 加 T 算進需求，沒有算回訪要放回 RAM 的舊 KV（讀回或重算都一樣）。8B 每段最多約 512 MiB。這次先用上面的回訪期間指標看它會不會造成第二次掉到水位以下；若會，再考慮把 `conv_stored_mib + conv_dropped_mib` 加進需求（屬於方法變更，另外預先登記）。
+- **校準判定補充**：兩段長對話的 `resident_at_open_mib` 要接近全部（app 開啟前沒被放出去），`released_while_open_mib > 0`。否則「是外部 app 造成這次 offload」不成立，要調整設定（例如 `--active` 調低）。
+- 1B plumbing（drop、強迫釋放）：兩段長對話在建立後就被整段丟掉（31.9、31.2 MiB），回訪各重算 768 tokens，TTFT 1.41、1.25 秒；store 那次是讀回 24 MiB、TTFT 0.57、0.42 秒。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。

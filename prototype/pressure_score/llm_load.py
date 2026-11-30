@@ -50,7 +50,8 @@ FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", 
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
           "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s",
-          "kv_full_mib", "kv_stored_mib", "kv_dropped_mib", "role"]
+          "kv_full_mib", "kv_stored_mib", "kv_dropped_mib", "role",
+          "conv_resident_mib", "conv_stored_mib", "conv_dropped_mib", "conv_full_mib"]
 GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
 
 
@@ -67,6 +68,62 @@ def kv_state_mib(kv) -> dict:
             elif e.state == KVState.DROPPED:
                 dropped += cell
     return {"kv_full_mib": kv.full_bytes() / 2**20, "kv_stored_mib": stored / 2**20, "kv_dropped_mib": dropped / 2**20}
+
+
+def ctx_state_mib(kv, ctx) -> dict:
+    """One conversation's KV: resident (RAW or compressed), only on the SSD, dropped, and all of it
+    (shared columns count for every conversation that holds them)."""
+    from mzmac.types import KVState
+    res = stored = dropped = full = 0
+    for col in ctx.columns:
+        cell = kv.cell_bytes(col.n)
+        for i, e in enumerate(col.entries):
+            full += cell
+            if e.state == KVState.STORED:
+                stored += cell
+            elif e.state == KVState.DROPPED:
+                dropped += cell
+            else:
+                res += kv.cell_resident_bytes(col, i)
+    return {"resident_mib": res / 2**20, "stored_mib": stored / 2**20, "dropped_mib": dropped / 2**20,
+            "full_mib": full / 2**20}
+
+
+class ReleaseLog:
+    """Per-conversation release history (real.md 7.21): wraps the policy call that releases KV and
+    writes one row per conversation it changed to releases.csv:
+        t_mono, ctx, freed_mib, to_ssd_mib, dropped_mib (what this call did to it),
+        resident_mib, stored_mib, dropped_total_mib, full_mib (its state afterwards)
+    The checks log only how many conversations a release touched; this says which, when and how much."""
+
+    FIELDS = ["t_mono", "ctx", "freed_mib", "to_ssd_mib", "dropped_mib", "resident_mib", "stored_mib",
+              "dropped_total_mib", "full_mib"]
+
+    def __init__(self, eng, policy, method: str, path: str):
+        self.eng, self.f = eng, open(path, "w", newline="")
+        self.w = csv.DictWriter(self.f, fieldnames=self.FIELDS)
+        self.w.writeheader()
+        self.f.flush()
+        orig = getattr(policy, method)
+
+        def wrapped(*args, **kw):
+            kv = self.eng.kv
+            before = {cid: ctx_state_mib(kv, c) for cid, c in kv.contexts.items()}
+            out = orig(*args, **kw)
+            t = time.monotonic()
+            for cid, c in kv.contexts.items():
+                b, a = before.get(cid), ctx_state_mib(kv, c)
+                if b is None or a["resident_mib"] >= b["resident_mib"] - 1e-6:
+                    continue
+                self.w.writerow({"t_mono": t, "ctx": cid, "freed_mib": b["resident_mib"] - a["resident_mib"],
+                                 "to_ssd_mib": max(0.0, a["stored_mib"] - b["stored_mib"]),
+                                 "dropped_mib": max(0.0, a["dropped_mib"] - b["dropped_mib"]),
+                                 "resident_mib": a["resident_mib"], "stored_mib": a["stored_mib"],
+                                 "dropped_total_mib": a["dropped_mib"], "full_mib": a["full_mib"]})
+            self.f.flush()
+            return out
+
+        setattr(policy, method, wrapped)          # instance attribute: the policy's own calls go through it
 
 
 class DeficitRule:
@@ -556,6 +613,9 @@ def main():
             rule = DeficitRule(eng, a.signals, a.policy, a.reserve_mib, a.transient_mib, a.floor_frac)
         else:
             rule = None
+        if getattr(rule, "policy", None) is not None:
+            ReleaseLog(eng, rule.policy, "maintain" if isinstance(rule, MzController) else "release",
+                       os.path.join(os.path.dirname(a.out), "releases.csv"))
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
@@ -564,6 +624,9 @@ def main():
             def run_turn(i, h, turn, toks, role, wait_s, think_s):
                 t_start = time.monotonic()
                 pre = rule.before(f"c{i}", toks) if rule else {}
+                ctx = eng.kv.contexts.get(f"c{i}")     # what this turn finds: resident, on the SSD, dropped
+                conv = ({f"conv_{k}": v for k, v in ctx_state_mib(eng.kv, ctx).items()} if ctx is not None else
+                        {"conv_resident_mib": 0.0, "conv_stored_mib": 0.0, "conv_dropped_mib": 0.0, "conv_full_mib": 0.0})
                 r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=a.gen_tokens)
                 t_clear = time.perf_counter()
                 if a.clear_cache:
@@ -577,7 +640,7 @@ def main():
                             "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
                             "kv_resident_mib": eng.kv.resident_bytes() / 2**20, **kv_state_mib(eng.kv),
                             "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s,
-                            "role": role})
+                            "role": role, **conv})
                 f.flush()
                 if hasattr(rule, "after"):
                     rule.after(r)

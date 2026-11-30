@@ -102,24 +102,51 @@ def load(d):
     sigt = pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"], "swapout_mib": w["swapout_mib"]})
     line = s.get("floor_frac", 0.10) * total + s.get("reserve_mib", 1024.0)
     dt = float(np.median(np.diff(sig["t_mono"])))
+    rl = pd.DataFrame()
+    rp = os.path.join(d, "releases.csv")
+    if os.path.exists(rp) and os.path.getsize(rp):
+        rl = pd.read_csv(rp)
+        rl["t"] = rl["t_mono"] - t0
     allsig = pd.DataFrame({"t": sig["t_mono"] - t0, "sw": sig["swapout_mib"]}).sort_values("t")
     swap_at = lambda x: float(np.interp(x, allsig["t"], allsig["sw"]))   # cumulative swap written at time x
-    return {"checks": ck, "sig": sigt, "swap_at": swap_at, "line_mib": line, "dt": dt,
+    return {"releases": rl, "checks": ck, "sig": sigt, "swap_at": swap_at, "line_mib": line, "dt": dt,
             "meta": meta, "s": s, "label": policy_label(s), "t_open": t_open, "t_close": t_close,
             "end": t1 - t0, "turns": l, "kv": kv, "app": app, "avail": pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"]})}
 
 
 def returns(r) -> list:
+    """One row per directed return: what it found and cost, when its KV was released (releases.csv),
+    and what bringing it back did to memory (from its request to 10 s after the last return ended)."""
     l, out = r["turns"], []
     pre = l[l["role"] == "prefill"].set_index("conv")
-    for _, x in l[l["role"] == "return"].sort_values("t").iterrows():
+    back = l[l["role"] == "return"].sort_values("t")
+    rl, op, cl = r["releases"], r["t_open"], r["t_close"]
+    if len(back):                             # the return window, shared by the returns of one run
+        a, b = back["t"].min(), back["t_done"].max() + 10.0
+        sg = r["sig"][(r["sig"]["t"] >= a) & (r["sig"]["t"] <= b)]
+        win = {"window_min_avail_mib": round(float(sg["avail_mib"].min()), 0) if len(sg) else np.nan,
+               "window_s_below_reserve": round(float((sg["avail_mib"] < r["line_mib"]).sum() * r["dt"]), 1),
+               "window_swap_written_mib": round(r["swap_at"](b) - r["swap_at"](a), 0)}
+    for _, x in back.iterrows():
         get = lambda k: float(x[k]) if k in x and pd.notna(x[k]) else np.nan
+        h = rl[rl["ctx"] == f"c{int(x['conv'])}"] if len(rl) else rl
+        part = lambda lo, hi: round(float(h.loc[(h["t"] >= lo) & (h["t"] < hi), "freed_mib"].sum()), 1) if len(h) else 0.0
+        at_open = h[h["t"] < op] if len(h) and np.isfinite(op) else pd.DataFrame()
+        rel = {"released_before_open_mib": part(-np.inf, op) if np.isfinite(op) else np.nan,
+               "released_while_open_mib": part(op, cl) if np.isfinite(op) and np.isfinite(cl) else np.nan,
+               "released_after_close_mib": part(cl, x["t"]) if np.isfinite(cl) else np.nan,
+               "n_releases": len(h[h["t"] < x["t"]]) if len(h) else 0,
+               # no release before the app opened: all of it was still in memory (full does not change)
+               "resident_at_open_mib": round(float(at_open["resident_mib"].iloc[-1]), 1) if len(at_open) else
+               round(get("conv_full_mib"), 1)}
         out.append({"strategy": NAMES.get(r["label"], r["label"]), "seed": r["s"].get("seed"), "conv_hash": x["conv_hash"],
                     "s_after_close": round(x["t"] - r["t_close"], 1) if np.isfinite(r["t_close"]) else np.nan,
                     "kind": x["kind"], "prompt_tokens": int(x["prompt_tokens"]) if pd.notna(x.get("prompt_tokens")) else np.nan,
                     "ttft_s": round(x["ttft_user"], 3), "tpot_ms": round(x["tpot_ms"], 1),
                     "read_back_mib": round(get("restore_read_mib"), 1), "recomputed_tokens": get("recomputed_tokens"),
                     "stall_s": round(get("stall_s"), 3),
+                    "found_resident_mib": round(get("conv_resident_mib"), 1), "found_ssd_mib": round(get("conv_stored_mib"), 1),
+                    "found_dropped_mib": round(get("conv_dropped_mib"), 1), **rel, **win,
                     "prefill_ttft_s": round(float(pre.loc[x["conv"], "ttft_user"]), 3) if x["conv"] in pre.index else np.nan})
     return out
 
