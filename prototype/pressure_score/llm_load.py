@@ -362,15 +362,23 @@ class MzController:
 
 
 def make_think(a):
-    """Think time after a turn: 0, --think-s, or a scaled WildChat gap (seeded)."""
+    """Think time after a turn: 0, --think-s, or a scaled WildChat gap, as think(conversation, turn).
+
+    --think-draw per-turn (default since 2026-11-30): the gap of (seed, conversation, turn) is fixed,
+    so the same turn waits the same time in every run, whichever engine or policy serves it.
+    --think-draw sequence: one seeded stream drawn in the order turns finish (the formal 1b runs
+    and earlier); a turn's think time then depends on the order, which depends on service times."""
     if a.think == "none":
-        return lambda: 0.0
+        return lambda conv, turn: 0.0
     if a.think == "fixed":
-        return lambda: a.think_s
+        return lambda conv, turn: a.think_s
     import json
     gaps = json.load(open(GAPS))["eval"]["gaps"]
-    rng = random.Random(a.seed)
-    return lambda: min(a.think_max_s, max(a.think_min_s, rng.choice(gaps) * a.think_scale))
+    clip = lambda g: min(a.think_max_s, max(a.think_min_s, g * a.think_scale))
+    if getattr(a, "think_draw", "per-turn") == "sequence":
+        rng = random.Random(a.seed)
+        return lambda conv, turn: clip(rng.choice(gaps))
+    return lambda conv, turn: clip(random.Random(f"{a.seed}:{conv}:{turn}").choice(gaps))
 
 
 def pick_conversations(path: str, n: int, seed: int, min_turns: int, min_chars: int) -> list:
@@ -447,6 +455,7 @@ def main():
     ap.add_argument("--think-scale", type=float, default=0.1, help="--think wildchat: gap multiplier")
     ap.add_argument("--think-min-s", type=float, default=2.0)
     ap.add_argument("--think-max-s", type=float, default=60.0)
+    ap.add_argument("--think-draw", choices=["per-turn", "sequence"], default="per-turn")
     ap.add_argument("--check-s", type=float, default=1.0, help="idle check interval during --think-s")
     ap.add_argument("--checks", default=None, help="watermark / ttx: one row per check (default: next to --out)")
     a = ap.parse_args()
@@ -531,7 +540,7 @@ def main():
                 f.flush()
                 if hasattr(rule, "after"):
                     rule.after(r)
-                c["think"] = think()
+                c["think"] = think(c["i"], c["turn"])
                 c["ready"] = time.monotonic() + c["think"]
                 c["turn"] += 1
                 if c["turn"] < len(c["prompts"]):

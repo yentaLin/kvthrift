@@ -561,12 +561,19 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 
 **1B smoke test**：第一次發現兩個問題並修正：(1) 新版 transformers 的 `apply_chat_template` 回傳 dict，client 原本把兩個 key 當成兩個 prompt 送出（prompt 6 token、生成 32 token），改成取 `input_ids`；修正後第一輪 prompt 234 token，與我們的引擎相同，每輪生成 16 個 token。(2) KV pool 改用 block 數固定，server log 確認 `num_gpu_blocks_override=1024`、16384 token。結束後沒有殘留的 vllm 程序；`compare_policy` 能讀這個策略的輸出。
 
-**執行**：與正式輪（7.8）完全相同的設定，`--engine vllm` × seed 1、2，各自重開機，輸出到 `results/policy_1b`，與 none、watermark、mzcache 自動配對。
+**執行**：與正式輪（7.8）完全相同的設定，`--engine vllm --think-draw sequence` × seed 1、2，各自重開機，輸出到 `results/policy_1b`，與 none、watermark、mzcache 自動配對（見下方審查後的修正 1）。
 
 **事先寫下的判定**：
 1. **watermark 比純 vllm-metal 好**：兩個 seed 中，watermark 在 app 開啟後低於 F + R 的秒數與 swap 寫出都比 vllm-metal 少。
 2. **引擎差別**：vllm-metal vs none 的首 token 延遲、TPOT、完成的輪數，只描述，不判定。
 3. 其他指標（受害程式與另一個 app 的延遲、恢復期的慢存取）只描述。
+
+**審查後的修正（執行前，2026-11-30）**：
+1. **相同 seed 的工作量**：思考時間原本是一條依「回合結束的先後」抽的亂數序列，所以同一輪拿到的思考時間取決於順序，而順序取決於引擎的服務時間。新增 `--think-draw per-turn`（新的預設）：每個（seed、對話、回合）的思考時間固定，不論哪個引擎或策略都一樣。這仍是閉迴路的工作量（思考時間從上一輪結束才開始算），所以引擎快慢仍會改變交錯順序與窗口內完成的輪數；報表在共同時間內比較，並列出完成的輪數與處理的 prompt token 數（`prompt_tokens_served`）。正式輪（7.8）與 mzcache（7.13）都是舊的 `sequence` 方式，所以**這一輪 vllm-metal 用 `--think-draw sequence`**，才能和它們配對；之後的新一輪都用 per-turn。
+2. **失敗的請求**：vllm client 的請求失敗時，原本仍被算進完成的輪數與延遲。現在只算 `error` 為空的列，另外列出 `failed_requests`。
+3. **計時邊界**：兩個引擎的 `ttft_s` 量法不同（引擎內 vs client 端），`total_s` 也不同。新增兩個引擎邊界一致的欄位：`e2e = t_mono − t_start`（從回合在重播迴圈開始，包含我們的 controller 在請求前的釋放，到最後一個 token 之後）、`ttft_user = e2e − (total_s − ttft_s)`；TPOT 一律是第一個到最後一個 token 的時間 ÷（生成 token 數 − 1），vllm 用串流量到的值。各引擎原本的 `ttft_s` 保留，但標明不能跨引擎比較。
+4. **配對鍵**：原本只用 seed 與一段設定文字，可能把不同模型、不同受害程式設定的執行配在一起，同一組裡相同策略的第二次執行還會被默默覆蓋。現在以完整的工作量（模型、對話數、思考時間與抽法、app、受害程式、窗口、swap 上限、是否清 cache 等）分組；策略標籤包含它自己的參數（例如 `dynamic[tiers,weights,protect 5 s,T 0.25/token]`、`vllm-metal[kv 16384 tok]`），只在 app 開關多次時才把維持與關閉時間算進工作量；同一組重複的執行只保留第一次並列出。重跑全部既有執行：7.13 的 mzcache vs watermark 數字不變，新 controller（7.14）現在也會自動和正式輪配對。
+5. **server 子程序**：關閉時對整個 process group 送 SIGTERM，之後用 `pgrep -g` 確認，殘留的逐一 SIGKILL，結果記在 meta 的 `server_left_running`（應為空）；run_real 收到 SIGTERM 也會走到清理；啟動前若 port 已被佔用（上一次留下的 server）就拒絕執行。1B smoke：`server_left_running: []`，結束後沒有 vllm 程序。
 
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 

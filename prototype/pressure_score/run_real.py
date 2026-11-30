@@ -70,20 +70,38 @@ def tree_footprint(pid: int) -> int:
     return total
 
 
-def kill_server(server, timeout_s: float = 10.0):
-    """SIGTERM the server's whole process group, SIGKILL whatever is left after timeout_s."""
-    if server is None or server.poll() is not None:
-        return
+def group_pids(pgid: int) -> list:
+    out = subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True, text=True).stdout.split()
+    return [int(x) for x in out]
+
+
+def kill_server(server, timeout_s: float = 10.0) -> list:
+    """SIGTERM the server's whole process group (it was started in its own session, so its group id
+    is its pid), SIGKILL whatever is left after timeout_s, also after the parent itself has exited:
+    vllm's EngineCore is a child that can outlive the API server.  Returns pids still alive after."""
+    if server is None:
+        return []
+    pgid = server.pid
     for sig, wait in ((signal.SIGTERM, timeout_s), (signal.SIGKILL, 5.0)):
+        if not group_pids(pgid) and server.poll() is not None:
+            return []
         try:
-            os.killpg(server.pid, sig)
+            os.killpg(pgid, sig)
         except ProcessLookupError:
-            return
+            pass
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < wait and group_pids(pgid):
+            time.sleep(0.2)
+    for pid in group_pids(pgid):              # last resort, one by one
         try:
-            server.wait(timeout=wait)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        server.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+    return group_pids(pgid)
 
 
 def main():
@@ -130,6 +148,8 @@ def main():
     ap.add_argument("--clear-cache", action=argparse.BooleanOptionalAction, default=True,
                     help="engine clears MLX's buffer cache after every turn (real.md 7.7)")
     ap.add_argument("--think", choices=["none", "fixed", "wildchat"], default="none")
+    ap.add_argument("--think-draw", choices=["per-turn", "sequence"], default="per-turn",
+                    help="per-turn: each (conversation, turn) has a fixed think time in every run (llm_load.make_think)")
     ap.add_argument("--think-s", type=float, default=0.0)
     ap.add_argument("--think-scale", type=float, default=0.1)
     ap.add_argument("--think-min-s", type=float, default=2.0)
@@ -189,6 +209,8 @@ def main():
     env = {**os.environ, "PYTHONPATH": PROTOTYPE}
     py = sys.executable
     victim = sampler = engine = app = server = None
+    # SIGTERM (e.g. a closed terminal) must still reach the finally below, which stops the server
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     phases, rows = [], []
 
     def phase(label):
@@ -198,6 +220,11 @@ def main():
     store = os.path.join(run, "kv_store")
     try:
         if a.engine == "vllm":
+            import socket
+            with socket.socket() as sock:         # a server left from an earlier run would answer instead
+                if sock.connect_ex(("127.0.0.1", a.vllm_port)) == 0:
+                    raise SystemExit(f"port {a.vllm_port} is in use (a vllm server still running?): "
+                                     f"stop it first (pgrep -fl 'vllm serve')")
             cmd = a.server_cmd or (f"{a.vllm_bin} serve {a.model} --port {a.vllm_port} "
                                    f"--max-model-len {a.vllm_max_model_len} "
                                    + (f"--num-gpu-blocks-override {-(-a.vllm_kv_tokens // 16)}" if a.vllm_kv_tokens else ""))
@@ -211,6 +238,7 @@ def main():
                                        "--active", str(a.active), "--max-conv-tokens", str(a.max_conv_tokens),
                                        "--think", a.think, "--think-s", str(a.think_s), "--think-scale", str(a.think_scale),
                                        "--think-min-s", str(a.think_min_s), "--think-max-s", str(a.think_max_s),
+                                       "--think-draw", a.think_draw,
                                        "--load-timeout-s", str(a.load_timeout_s), "--out", os.path.join(run, "llm.csv")],
                                       cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
@@ -225,7 +253,7 @@ def main():
                                    "--r-floor-mibps", str(a.r_floor_mibps), "--think", a.think, "--think-s", str(a.think_s),
                                    "--clear-cache" if a.clear_cache else "--no-clear-cache",
                                    "--think-scale", str(a.think_scale), "--think-min-s", str(a.think_min_s),
-                                   "--think-max-s", str(a.think_max_s),
+                                   "--think-max-s", str(a.think_max_s), "--think-draw", a.think_draw,
                                    "--check-s", str(a.check_s), "--checks", os.path.join(run, "checks.csv"),
                                    "--protect-s", str(a.protect_s), "--r-slopes", str(a.r_slopes),
                                    "--resume-wait-s", str(a.resume_wait_s),
@@ -310,7 +338,9 @@ def main():
         phase("end")
     finally:
         stop_child(engine, timeout_s=5.0)
-        kill_server(server)
+        left = kill_server(server)
+        if server is not None:
+            meta["server_left_running"] = left   # should be []: checked with pgrep on the process group
         stop_child(app, timeout_s=5.0)
         stop_child(sampler)
         stop_child(victim)

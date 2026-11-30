@@ -25,6 +25,7 @@ app): its touch rounds with p99 > 1 ms, its worst p99, slow touches, memory held
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import time
@@ -38,7 +39,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39", "dynamic": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
         "slow_returns_after_app", "s_below_reserve_after_app", "swap_written_after_app_mib", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
-        "llm_turns", "ttft_median_s", "ttft_p95_s", "tpot_median_ms", "e2e_median_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
+        "llm_turns", "failed_requests", "ttft_median_s", "ttft_user_median_s", "ttft_user_p95_s", "tpot_median_ms",
+        "tpot_p95_ms", "e2e_median_s", "e2e_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
         "extra_batches_asked", "extra_released_mib", "checks_with_rate", "checks_with_shortfall", "reread_within_30s_mib",
         "kv_released_mib", "ssd_written_mib", "release_s", "release_s_turn", "restore_stall_s", "recomputed_tokens",
         "max_pressure_level", "mz_events", "mz_first_event_s"]
@@ -68,15 +70,53 @@ def run_frames(d):
     return meta, s, sig, llm, ret, onsets, t0, t1, total
 
 
+WORKLOAD_KEYS = ["model", "active", "max_conv_tokens", "think", "think_s", "think_scale", "think_min_s", "think_max_s",
+                 "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_hold_s", "app_off_s",
+                 "victim", "victim_mib", "victim_data", "cold_mib", "cold_every_s", "baseline_s", "window_s",
+                 "recovery_s", "max_swapout_mib", "clear_cache"]
+DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
+
+
+def workload(s) -> tuple:
+    """Everything that defines what the machine is asked to do, minus the policy: runs pair only when
+    all of it matches (two models, or two victims, never land in one group)."""
+    w = {k: s.get(k, DEFAULTS.get(k)) for k in WORKLOAD_KEYS}
+    if (w["app_episodes"] or 1) <= 1:         # hold / off only mean something when the app opens more than once
+        w["app_hold_s"] = w["app_off_s"] = None
+    return tuple(w.items())
+
+
+def policy_label(s) -> str:
+    """The policy plus whatever of its own parameters differs from the default, e.g.
+    dynamic[tiers,weights,protect 5 s,T 0.25/token]; vllm-metal[kv 16384 tok]."""
+    p = s.get("policy", "none")
+    extra = []
+    if p in ("none", "mzcache", "vllm-metal"):      # our controller's own options do not apply to these
+        s = {k: v for k, v in s.items() if k not in ("tiers", "allow_weights", "protect_s", "transient_per_token_mib")}
+    if s.get("tiers"):
+        extra.append("tiers")
+    if s.get("allow_weights"):
+        extra.append("weights")
+    if s.get("protect_s"):
+        extra.append(f"protect {s['protect_s']:g} s")
+    if s.get("transient_per_token_mib"):
+        extra.append(f"T {s['transient_per_token_mib']:g}/token")
+    for k, d in (("reserve_mib", 1024.0), ("floor_frac", 0.10), ("transient_mib", 512.0), ("batch_mib", 192.0)):
+        if p not in ("none", "vllm-metal", "mzcache") and k in s and s[k] != d:
+            extra.append(f"{k} {s[k]:g}")
+    if p == "vllm-metal" and s.get("vllm_kv_tokens") is not None:
+        extra.append(f"kv {s['vllm_kv_tokens']} tok" if s["vllm_kv_tokens"] else "kv default")
+    return p + (f"[{','.join(extra)}]" if extra else "")
+
+
 def setting(s):
     app = s.get("app", "none")
     tag = "app " + (f"{app} {s.get('app_mib')} MiB" + (f" at {s.get('app_rate_mibps'):g} MiB/s" if app == "ramp" else "")
                     if app != "none" else "none")
-    tag += f", think {s.get('think', 'none')}"
+    tag = s.get("model", "").split("/")[-1].replace("-Instruct-4bit", "") + ", " + tag
+    tag += f", think {s.get('think', 'none')}" + (f" ({s['think_draw']})" if s.get("think_draw") else "")
     if s.get("app_episodes", 1) > 1:
         tag += f", {s['app_episodes']} episodes"
-    if s.get("protect_s"):
-        tag += f", protect {s['protect_s']:g} s"
     if s.get("active", 4) != 6:
         tag += f", active {s.get('active', 4)}"
     return tag
@@ -90,11 +130,24 @@ def metrics(d, upto_s=None):
     w = sig[(sig["t_mono"] >= t0) & (sig["t_mono"] <= end)]
     dt = float(np.median(np.diff(sig["t_mono"])))
     r = ret[(ret["t_mono"] >= t0) & (ret["t_mono"] <= end)]
-    l = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= end)]
+    l_all = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= end)]
+    failed = (l_all["error"].fillna("").astype(str) != "") if "error" in l_all else pd.Series(False, index=l_all.index)
+    l = l_all[~failed]                         # a failed request (vllm client error) is not a completed turn
     get = lambda c: l[c].sum() if c in l else np.nan
+    # Latency with the same boundaries for both engines: from the turn's start in the replay loop
+    # (t_start: before any pre-turn release by our controller, or before the HTTP request) to its end
+    # (t_mono: after the last token).  user TTFT = that, minus the decode part after the first token.
+    if len(l):
+        e2e = l["t_mono"] - l["t_start"]
+        decode = l["total_s"] - l["ttft_s"]
+        ttft_user = e2e - decode
+        n1 = (l["new_tokens"] - 1).clip(lower=1)
+        tpot = l["tpot_s"] if "tpot_s" in l else decode / n1   # first to last token, both engines
+    else:
+        e2e = ttft_user = tpot = pd.Series(dtype=float)
     out = {
-        "run": os.path.basename(d), "policy": s.get("policy", "none"), "seed": s.get("seed"), "rep": s.get("rep"),
-        "setting": setting(s), "valid": bool(meta.get("valid", True)), "victim": s.get("victim", "active"), "safety_stop": meta.get("abort_reason") or "",
+        "run": os.path.basename(d), "policy": policy_label(s), "seed": s.get("seed"), "rep": s.get("rep"),
+        "setting": setting(s), "workload": hashlib.sha1(repr(workload(s)).encode()).hexdigest()[:12], "valid": bool(meta.get("valid", True)), "victim": s.get("victim", "active"), "safety_stop": meta.get("abort_reason") or "",
         "engine_exit": meta.get("engine_exit") or "",   # e.g. the --max-write-gb cap stops the engine
         "window_s": round(end - t0, 1),
         "s_below_reserve": round(float((w["avail_mib"] < floor + reserve).sum() * dt), 1),
@@ -106,12 +159,18 @@ def metrics(d, upto_s=None):
         "slow_returns_p99_over_1ms": int((r["p99_us"] > 1000).sum()),
         "return_slow_touches": int(r["n_slow"].sum()) if "n_slow" in r else 0,
         "harm_onsets": int(((onsets >= t0) & (onsets <= end)).sum()),
-        "llm_turns": len(l), "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
+        "llm_turns": len(l), "failed_requests": int(failed.sum()),
+        # ttft_s as each engine logs it (ours: inside the engine; vllm: at the client) - not comparable across engines
+        "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
         "ttft_p95_s": round(float(l["ttft_s"].quantile(0.95)), 2) if len(l) else np.nan,
-        # TPOT from each turn's decode time, the same way for both engines (vllm_load also logs it from the stream)
-        "tpot_median_ms": round(float(((l["total_s"] - l["ttft_s"]) / (l["new_tokens"] - 1).clip(lower=1)).median() * 1e3), 1)
-        if len(l) else np.nan,
-        "e2e_median_s": round(float(l["total_s"].median()), 2) if len(l) else np.nan,
+        # comparable across engines (see above)
+        "ttft_user_median_s": round(float(ttft_user.median()), 2) if len(l) else np.nan,
+        "ttft_user_p95_s": round(float(ttft_user.quantile(0.95)), 2) if len(l) else np.nan,
+        "tpot_median_ms": round(float(tpot.median() * 1e3), 1) if len(l) else np.nan,
+        "tpot_p95_ms": round(float(tpot.quantile(0.95) * 1e3), 1) if len(l) else np.nan,
+        "e2e_median_s": round(float(e2e.median()), 2) if len(l) else np.nan,
+        "e2e_p95_s": round(float(e2e.quantile(0.95)), 2) if len(l) else np.nan,
+        "prompt_tokens_served": int(l["prompt_tokens"].sum()) if len(l) else 0,
         "llm_wait_s": round(float(l["wait_s"].sum()), 1) if "wait_s" in l else 0.0,
         "max_pressure_level": int(w["level"].max()) if len(w) else 0,
         "kv_released_mib": round(float(get("freed_mib")), 0), "ssd_written_mib": round(float(get("written_mib")), 0),
@@ -302,12 +361,18 @@ def main():
         raise SystemExit("no readable real-workload runs")
     dirs = [d for d, _ in good]
     whole = pd.DataFrame([m for _, m in good])
-    groups, skipped = {}, []
+    groups, skipped, duplicates = {}, [], []
     for d, row in zip(dirs, whole.itertuples()):
         if not row.valid:                     # e.g. swap in use at the start: reported in runs.csv, never paired
             skipped.append(os.path.basename(d))
             continue
-        groups.setdefault((row.seed, row.rep, row.setting), {})[row.policy] = d
+        key = (row.seed, row.rep, row.setting, row.workload)
+        g = groups.setdefault(key, {})
+        if row.policy in g:                   # same policy twice in one group: keep the first, report the rest
+            duplicates.append(os.path.basename(d))
+            continue
+        g[row.policy] = d
+    groups = {(seed, rep, sett): v for (seed, rep, sett, _w), v in groups.items()}
     groups = sorted(groups.items())
     paired = []
     for (seed, rep, sett), runs in groups:
@@ -330,8 +395,10 @@ def main():
     pd.DataFrame(paired).to_csv(os.path.join(out, "paired.csv"), index=False)
     if skipped:
         print("not paired (valid: false):", ", ".join(skipped))
+    if duplicates:
+        print("not paired (same policy, seed and workload as an earlier run):", ", ".join(duplicates))
     json.dump({"experiment": "1a_policy_compare", "paths": a.paths, "runs": [os.path.basename(d) for d in dirs],
-               "not_paired_invalid": skipped, "skipped_unreadable": [list(b) for b in broken],
+               "not_paired_invalid": skipped, "not_paired_duplicate": duplicates, "skipped_unreadable": [list(b) for b in broken],
                "groups": [[str(x) for x in k] + [sorted(v)] for k, v in groups]},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
     figure(out, groups)

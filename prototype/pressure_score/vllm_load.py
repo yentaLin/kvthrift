@@ -102,6 +102,7 @@ def main():
     ap.add_argument("--think-scale", type=float, default=0.1)
     ap.add_argument("--think-min-s", type=float, default=2.0)
     ap.add_argument("--think-max-s", type=float, default=60.0)
+    ap.add_argument("--think-draw", choices=["per-turn", "sequence"], default="per-turn")
     ap.add_argument("--load-timeout-s", type=float, default=600.0)
     ap.add_argument("--request-timeout-s", type=float, default=300.0)
     a = ap.parse_args()
@@ -146,7 +147,7 @@ def main():
             w.writerow({**r, "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
                         "t_start": t_start, "wait_s": t_start - t_wait, "think_s": c.get("think", 0.0)})
             f.flush()
-            c["think"] = think()
+            c["think"] = think(c["i"], c["turn"])
             c["ready"] = time.monotonic() + c["think"]
             c["turn"] += 1
             if c["turn"] < len(c["prompts"]):
