@@ -1,27 +1,29 @@
-# Mac_mzcache：mzCache 架構的 macOS / MLX 移植 + KVThrift 策略
+# Mac_mzcache: a macOS / MLX port of the mzCache architecture + the KVThrift policy
 
-> 獨立 MLX 原型。既有量測支持 KV 還原、重疊與記憶體釋放機制。新版 WildChat 重播比較了 q8 保存、部分結束通知與價值准入，結果見下節。端到端的同機程式效益與整機寫入仍待實機驗證。
+> A standalone MLX prototype. Existing measurements support the KV restore, overlap and memory-release mechanisms. The new WildChat replay compares q8 storage, partial end-of-conversation notifications and value-based admission; results are in the next section. End-to-end benefit on a shared machine and whole-device writes still need real-machine validation.
+>
+> **For the pressure-aware controller and the real-workload experiments on Llama-3.1-8B** (watermark + KVThrift, compared with vLLM-Metal, an mzCache-style policy, store-all and drop-all), see [pressure_score/METHOD.md](pressure_score/METHOD.md) and [pressure_score/real.md](pressure_score/real.md), and the repository [README](../README.md).
 
-## WildChat 重播與修訂結果
+## WildChat replay and revised results
 
-新版重播以對話雜湊切分訓練和保留資料，用同一個 WildChat 分片的助理回覆時間戳建立對話內的回合間隔，並依 1B tokenizer 計算前綴長度。模擬保留不超過 4,096 tokens 的對話，將開始時間錯開，另外安排多個壓力事件。各策略共用同一批請求、通知與每次釋放後的常駐 KV 目標。這是用真實回合間隔搭配合成併發與壓力的離線重播。回覆間隔包含生成時間。
+The new replay splits training and held-out data by conversation hash, builds within-conversation turn gaps from the assistant-reply timestamps of the same WildChat shard, and computes prefix lengths with the 1B tokenizer. The simulation keeps conversations of at most 4,096 tokens, staggers their start times, and schedules several pressure events. All policies share the same requests, notifications and resident-KV target after each release. It is an offline replay of real turn gaps combined with synthetic concurrency and pressure. Reply gaps include generation time.
 
-校準目標是決策後 30 分鐘內是否觀察到下一輪。沒有觀察到下一輪且資料觀察期不足時，該決策點不計入校準；超過 30 分鐘後的回訪仍照常重播並計入延遲。以分片最後一筆助理時間戳近似可觀察的資料截止時間。結束通知在資料中最後一輪後 30 秒合成，只在具完整後續觀察窗口時抽樣。誤報每個合格的非末輪各抽樣一次，下一輪回訪會清除先前的通知。這些參數描述模擬情境，無法推算實際應用的通知覆蓋或準確度。
+Calibration targets whether the next turn is observed within 30 minutes of a decision. A decision point is left out of calibration when no next turn is observed and the data does not cover the full observation window; returns after 30 minutes are still replayed and counted in latency. The last assistant timestamp of the shard approximates the observable data cutoff. End notifications are synthesized 30 s after the last turn in the data and are sampled only when a full follow-up observation window exists. False alarms are sampled once per eligible non-final turn, and the next turn clears any earlier notification. These parameters describe the simulated scenario; they cannot be used to infer notification coverage or accuracy in real applications.
 
-| 策略 | 被通知結束的 KV | 其他 KV | 排序 |
+| Policy | KV of conversations notified as ended | Other KV | Order |
 |---|---|---|---|
-| q8 全保存 | 無通知 | q8 保存 | LRU |
-| 通知＋q8 全保存 | 優先釋放，可丟棄 | q8 保存 | LRU |
-| 通知＋q8 價值准入 | 同上 | 依回訪機率與成本決定 | LRU |
-| 通知＋q8 價值准入與排序 | 同上 | 依回訪機率與成本決定 | 價值密度 |
+| q8 store-all | no notification | stored as q8 | LRU |
+| notification + q8 store-all | released first, may be dropped | stored as q8 | LRU |
+| notification + q8 value admission | same | decided by return probability and cost | LRU |
+| notification + q8 value admission and ordering | same | decided by return probability and cost | value density |
 
-未收到通知的對話沿用原存活模型。各組保留既有 SSD 副本，只有整段共享 KV 的參照對話都被通知結束時，才套用通知的優先釋放規則。本次模擬與 MLX 驗證入口都使用對話專用 KV，未涵蓋跨對話共用前綴。
+Conversations without a notification keep the original survival model. Every group keeps existing SSD copies; the priority-release rule for notifications applies only when every conversation referencing a whole shared KV segment has been notified as ended. Both this simulation and the MLX validation entry point use per-conversation KV and do not cover prefixes shared across conversations.
 
-- [新版圖 2](results/replay/fig2_replay_writes.png)、[新版圖 8](results/replay/fig8_replay_tradeoff.png) 與[結果表](results/replay/replay_summary.csv)。8 個對話、48 組重播、616 次回訪的主設定下，50% 結束通知覆蓋率、零誤報時，q8 全保存寫入 896.8 MiB，單用通知是 225.0 MiB，同樣使用 LRU 再加價值准入是 215.5 MiB，改用價值排序是 180.7 MiB。單用通知約省 75% 的引擎寫入，固定 LRU 再用價值准入約額外省 4.2%。三種通知策略在此設定的模擬中皆未出現比配對 q8 基準慢超過 200 ms 的回訪。各組達到相同常駐目標，按層保存和整欄丟棄造成不同的超額釋放，主設定的最大常駐量差約 8 MiB。
-- [新版圖 9](results/replay/fig9_replay_sensitivity.png) 顯示改變對話數或收緊記憶體預算後的結果。在主設定的 50% 覆蓋率、5% 誤報率下，三個通知策略皆出現 2 次超過 200 ms 的回訪。結果表包含實際釋放量、釋放缺口、讀寫量、復原／重算的歷史 token 比例與決策點校準。SSD 復原以跨層 token 等值計算。
-- 論文可把 q8 與結束通知的效益分開呈現，再以相同通知與排序的對照組估計預測的邊際收益。模擬 TTFT 採用 1B 量測成本，整機寫入、真實壓力、8B 效能與實際通知仍需另行量測。
+- [New Fig. 2](results/replay/fig2_replay_writes.png), [new Fig. 8](results/replay/fig8_replay_tradeoff.png) and the [results table](results/replay/replay_summary.csv). In the main setting (8 conversations, 48 replays, 616 returns), with 50% notification coverage and no false alarms, q8 store-all writes 896.8 MiB, notification alone 225.0 MiB, notification with LRU plus value admission 215.5 MiB, and value ordering 180.7 MiB. Notification alone saves about 75% of engine writes; with LRU fixed, value admission saves about another 4.2%. In this simulated setting none of the three notification policies produced a return more than 200 ms slower than the paired q8 baseline. Every group reaches the same resident target; per-layer storing and whole-column dropping over-release by different amounts, and the largest difference in resident KV in the main setting is about 8 MiB.
+- [New Fig. 9](results/replay/fig9_replay_sensitivity.png) shows the results with more conversations or a tighter memory budget. In the main setting with 50% coverage and a 5% false-alarm rate, all three notification policies have 2 returns more than 200 ms slower. The results table includes the actual release amount, release shortfall, read and write volumes, the shares of history tokens restored or recomputed, and decision-point calibration. SSD restores are counted in cross-layer token equivalents.
+- A paper could present the benefits of q8 and of end notifications separately, then estimate the marginal benefit of prediction against a control with the same notifications and ordering. Simulated TTFT uses costs measured on 1B; whole-device writes, real pressure, 8B performance and real notifications still need to be measured.
 
-從原型目錄執行下列指令。將 `WILDCHAT_PARQUET`、`LLAMA_TOKENIZER_JSON` 設為 WildChat parquet 與 Llama-3.2-1B-Instruct-4bit checkpoint 的 tokenizer.json 路徑。
+Run the commands below from the prototype directory. Set `WILDCHAT_PARQUET` and `LLAMA_TOKENIZER_JSON` to the WildChat parquet and to the tokenizer.json of the Llama-3.2-1B-Instruct-4bit checkpoint.
 
 ```bash
 python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLAMA_TOKENIZER_JSON" --trials 48 --out results/replay-base
@@ -39,15 +41,15 @@ python -m experiments.exp11_replay --trace "$WILDCHAT_PARQUET" --tokenizer "$LLA
 python -m experiments.replay_report --run base results/replay-base --run dense results/replay-dense --run deeper results/replay-deeper --out results/replay
 ```
 
-需要驗證模擬器時，先以少量 `--trials` 與相同參數各跑一次 `--backend sim` 和 `--backend mlx`。`--first-trial` 可從指定重播種子開始，維持 `--seed` 所選的同一批保留對話。MLX 後端依 trace 的長度產生固定 token，使用虛擬時間推進事件，以實際引擎量測還原、重算與 TTFT。該後端預設最多寫 5 GiB KV payload，並會清除暫存 KV。逐請求／逐釋放事件可用 `python -m experiments.replay_report --validate SIM_DIR MLX_DIR --out RESULTS_DIR` 比較。
+To validate the simulator, first run `--backend sim` and `--backend mlx` once each with a small `--trials` and the same parameters. `--first-trial` starts from a given replay seed while keeping the held-out conversations chosen by `--seed`. The MLX backend generates fixed tokens of the trace's lengths, advances events in virtual time, and measures restores, recomputes and TTFT with the real engine. By default it writes at most 5 GiB of KV payload and deletes its temporary KV. Per-request and per-release events can be compared with `python -m experiments.replay_report --validate SIM_DIR MLX_DIR --out RESULTS_DIR`.
 
-[1B 配對驗證](results/replay/replay_validation.csv)選擇同時包含還原與重算的第 47 組重播，比較 q8 全保存與價值准入（50% 覆蓋、5% 誤報）。每組有 12 次釋放事件、19 次回訪。各次釋放量與累計讀寫、重算帳目皆一致。相對 q8 基準的 TTFT 差值平均絕對誤差為 20 ms，絕對 TTFT 的平均絕對誤差則有 237–245 ms。此結果支持該組重播的狀態與 I/O 帳目，絕對延遲仍需另外校準。[逐事件結果](results/replay/replay_validation_events.csv)
+The [1B paired validation](results/replay/replay_validation.csv) uses replay 47, which contains both restores and recomputes, and compares q8 store-all with value admission (50% coverage, 5% false alarms). Each group has 12 release events and 19 returns. Every release amount and the cumulative read, write and recompute accounting agree. The mean absolute error of the TTFT difference relative to the q8 baseline is 20 ms; the mean absolute error of absolute TTFT is 237–245 ms. This supports the state and I/O accounting of that replay; absolute latency still needs separate calibration. [Per-event results](results/replay/replay_validation_events.csv)
 
-寫入預算在每層保存前按實際格式檢查，已有副本的釋放不扣額度。當額度與重算上限都卡住時，策略保留該 KV 並記錄釋放缺口。這是引擎 KV payload 額度，整機裝置寫入需另外量測。E 歷史項維持預設關閉。
+The write budget is checked before storing each layer, in the actual format; releases of KV that already has a copy are not charged. When both the budget and the recompute cap block a release, the policy keeps that KV and records a release shortfall. This is an engine KV-payload budget; whole-device writes must be measured separately. The E history term stays off by default.
 
-## 執行
+## Running
 
-使用 kv-profiling 的虛擬環境（MLX 0.32.4、mlx-lm 0.32.0），在 `Mac_mzcache/` 下：
+Use the kv-profiling virtual environment (MLX 0.32.4, mlx-lm 0.32.0), from `Mac_mzcache/`:
 
 ```bash
 ../kv-profiling/.venv/bin/python -m tests.test_policy
@@ -69,172 +71,170 @@ python -m experiments.replay_report --run base results/replay-base --run dense r
 ../kv-profiling/.venv/bin/python examples/mz_device_profile.py --model mlx-community/Llama-3.1-8B-Instruct-4bit
 ```
 
-- `test_policy`：不需模型。`test_engine`：寫入約 100 MiB 暫存 KV 後刪除。
-- `demo_multictx`：五個對話、模擬時鐘與注入的壓力訊號，比較四種策略。
-- `mz_chat`：互動式；`/out 0.5` 釋放到常駐比例 0.5，`/table` 印狀態表，`/mem` 看記憶體。
-- 引擎啟動時若找不到 device profile 會自動跑一個短版並存檔；正式實驗前請先跑 `mz_device_profile`。
+- `test_policy`: no model needed. `test_engine`: writes about 100 MiB of temporary KV, then deletes it.
+- `demo_multictx`: five conversations, a simulated clock and an injected pressure signal, comparing four policies.
+- `mz_chat`: interactive; `/out 0.5` releases down to a resident fraction of 0.5, `/table` prints the state table, `/mem` shows memory.
+- If the engine finds no device profile at startup, it runs a short one and saves it; run `mz_device_profile` before real experiments.
 
-## 檔案對照
+## File map
 
-| mzCache (C++ / Android) | 這裡 | 內容 |
+| mzCache (C++ / Android) | Here | Contents |
 |---|---|---|
-| `mzcache_types.h` | `mzmac/types.py` | `KVState`、`ChunkEntry` |
-| `mzcache_kv_state.{h,cpp}` | `mzmac/kv_state.py` | **狀態表**與所有狀態轉移 |
-| `mzcache_core.{h,cpp}` | `mzmac/core.py` | swap-out 階梯、與 prefill 重疊的 swap-in |
-| `kernels/compress.cpp` | `mzmac/kernels.py` | 8-bit 量化（FLEXGEN_8BIT） |
-| `mzcache_threadpool.h`, `LayerSync` | `mzmac/threadpool.py` | QoS 取代 core affinity |
-| `mzcache_profile.*`, `mz_device_profile` | `mzmac/profile.py` | 裝置 profile、成本模型 |
-| `mzcache_weight*.cpp` | `mzmac/weights.py` | 權重層卸載／重載（未驗證） |
-| llama.cpp hooks, `mz_chat` | `mzmac/engine.py` | 模型、多對話、safe point |
-| （無） | `mzmac/thrift/` | **我們的 methodology** |
+| `mzcache_types.h` | `mzmac/types.py` | `KVState`, `ChunkEntry` |
+| `mzcache_kv_state.{h,cpp}` | `mzmac/kv_state.py` | **the state table** and every state transition |
+| `mzcache_core.{h,cpp}` | `mzmac/core.py` | the swap-out ladder; swap-in overlapped with prefill |
+| `kernels/compress.cpp` | `mzmac/kernels.py` | 8-bit quantization (FLEXGEN_8BIT) |
+| `mzcache_threadpool.h`, `LayerSync` | `mzmac/threadpool.py` | QoS instead of core affinity |
+| `mzcache_profile.*`, `mz_device_profile` | `mzmac/profile.py` | device profile, cost model |
+| `mzcache_weight*.cpp` | `mzmac/weights.py` | unloading / reloading weight layers (not validated) |
+| llama.cpp hooks, `mz_chat` | `mzmac/engine.py` | model, multiple conversations, safe points |
+| (none) | `mzmac/thrift/` | **our methodology** |
 
-## mzCache 的狀態是怎麼寫的
+## How mzCache's state is represented
 
-原版每層有 `KVstate states[chunk]`（Raw / Compressed / Stored）。這裡是
-`Column.entries[layer].state`，在 `kv_state.py`：
+The original keeps `KVstate states[chunk]` (Raw / Compressed / Stored) per layer. Here it is `Column.entries[layer].state`, in `kv_state.py`:
 
-- **Column** = 一段 ≤256 個連續 token，跨所有層（mzCache 的 chunk index）。
-- **ChunkEntry** = 表中一格 (layer, column)，K 與 V 同狀態。
+- **Column** = a run of ≤ 256 consecutive tokens across all layers (mzCache's chunk index).
+- **ChunkEntry** = one cell (layer, column) of the table; K and V share a state.
 
-| 狀態 | 意義 | 來源 |
+| State | Meaning | Origin |
 |---|---|---|
-| `RAW` | FP16 在 unified memory | mzCache Raw |
-| `COMPRESSED` | 8-bit 在主記憶體（有損） | mzCache Compressed |
-| `STORED` | 只在 SSD（FP16 或 q8） | mzCache Stored |
-| `DROPPED` | 不保存，回訪時重算 | KVThrift 新增 |
+| `RAW` | FP16 in unified memory | mzCache Raw |
+| `COMPRESSED` | 8-bit in main memory (lossy) | mzCache Compressed |
+| `STORED` | only on the SSD (FP16 or q8) | mzCache Stored |
+| `DROPPED` | not kept; recomputed on return | added by KVThrift |
 
-轉移函式：`compress_chunk`、`store_chunk`、`drop_column`、`read_job` / `decomp_job` + `materialize`。
-`eng.state_table(ctx_id)` 可印出整張表（`*` 表示該格有 SSD 副本）。
+Transition functions: `compress_chunk`, `store_chunk`, `drop_column`, `read_job` / `decomp_job` + `materialize`. `eng.state_table(ctx_id)` prints the whole table (`*` marks a cell with an SSD copy).
 
-與原版的差異（原因都寫在 `kv_state.py` 檔頭）：
+Differences from the original (the reasons are in the header of `kv_state.py`):
 
-1. **joined 與 chunk 兩種形式**：MLX 的 attention 需要每層一個連續陣列，使用中的對話以 mlx_lm `KVCache` 保存；要釋放時才 `split_layer` 切成獨立配置的 chunk。MLX 的 slice 是 view，必須用 `mx.contiguous` 複製才能單獨歸還記憶體（已實測）。
-2. **column 不可變、長度可變**：SSD 副本不會過期。
-3. **`backup` 旗標**：還原後保留檔案，再次釋放不需寫入（原版會刪檔）。
-4. **多對話與共享前綴**：column 以整段 token 前綴的雜湊為 key，`refs` 計數。
+1. **Joined and chunk forms**: MLX attention needs one contiguous array per layer, so a conversation in use is kept as an mlx_lm `KVCache`; only when it is released is it cut into separately allocated chunks with `split_layer`. MLX slices are views, so they must be copied with `mx.contiguous` before their memory can be returned on its own (measured).
+2. **Columns are immutable, of variable length**: SSD copies never go stale.
+3. **The `backup` flag**: the file is kept after a restore, so releasing again needs no write (the original deletes the file).
+4. **Multiple conversations and shared prefixes**: columns are keyed by the hash of the whole token prefix, with a `refs` count.
 
-`core.py` 保留的 mzCache 機制：後層先釋放、前層先還原；prefill 執行緒在計算第 i 層前等該層的 `LayerSync`，SSD 讀取與 GPU 計算重疊；`derive_swapout_plan` 的 `chunk_bound` 與三階段 `swapout`。
+mzCache mechanisms kept in `core.py`: later layers are released first and earlier layers restored first; the prefill thread waits on layer i's `LayerSync` before computing it, so SSD reads overlap GPU compute; `derive_swapout_plan`'s `chunk_bound` and the three-phase `swapout`.
 
-## Methodology 加在哪裡
+## Where the methodology is added
 
-| 期中報告 | 檔案 | 內容 |
+| Midterm report | File | Contents |
 |---|---|---|
-| §3.1 成本 profile | `mzmac/profile.py` | 量測 α、β（式 6）、SSD 讀寫、q8 速度 |
-| §3.2 壓力感知預算 | `thrift/pressure.py` | `PressureMonitor` 自行輪詢 OS；`BudgetController` 乘性削減、加性恢復、hysteresis |
-| §3.3 式 2–3 | `thrift/survival.py` | S(x)、p_c；q_c 用貝氏後驗（報告未定義，這是我的選擇） |
-| §3.3 式 1、4 | `thrift/value.py` | V_k = p_k(c_k − r_k) − W_k |
-| RQ3 寫入預算 | `thrift/write_budget.py` | token bucket；shadow price λ 進入 W_k |
-| 整合與 baseline | `thrift/policy.py` | `ThriftPolicy`；`MzFixedStepPolicy`（固定 15/25 pp） |
-| DROPPED 重算 | `core.py` `swapin_prefill` | 洞由前往後重算後再 prefill 新 token |
+| §3.1 cost profile | `mzmac/profile.py` | measures α, β (eq. 6), SSD read / write, q8 speed |
+| §3.2 pressure-aware budget | `thrift/pressure.py` | `PressureMonitor` polls the OS itself; `BudgetController` multiplicative decrease, additive recovery, hysteresis |
+| §3.3 eqs. 2–3 | `thrift/survival.py` | S(x), p_c; q_c as a Bayesian posterior (not defined in the report; my choice) |
+| §3.3 eqs. 1, 4 | `thrift/value.py` | V_k = p_k(c_k − r_k) − W_k |
+| RQ3 write budget | `thrift/write_budget.py` | token bucket; the shadow price λ enters W_k |
+| integration and baselines | `thrift/policy.py` | `ThriftPolicy`; `MzFixedStepPolicy` (fixed 15 / 25 pp) |
+| DROPPED recompute | `core.py` `swapin_prefill` | holes are recomputed front to back, then the new tokens are prefilled |
 
-`ThriftPolicy` 的 `budget` / `victim_order` / `admission` 參數對應 §3.4 的三組 ablation。
+`ThriftPolicy`'s `budget` / `victim_order` / `admission` parameters correspond to the three ablation groups of §3.4.
 
-## 已驗證（Llama-3.2-1B-4bit，M1 16 GB，各一次執行）
+## Verified (Llama-3.2-1B-4bit, M1 16 GB, one run each)
 
-`tests/test_engine.py` 的九項：
+The nine checks in `tests/test_engine.py`:
 
-| # | 檢查 | 結果 |
+| # | Check | Result |
 |---|---|---|
-| 1 | 無釋放 | 輸出與原生 mlx_lm 完全相同 |
-| 2 | 全部寫入 SSD 再還原 | MLX active memory 下降 24.0 MiB（寫入 22.2 MiB）；輸出相同；TTFT 72–89 ms |
-| 3 | 再次釋放、部分階梯 | 24 格零寫入；前 8 層 RAW、後 8 層 STORED；輸出相同 |
-| 4 | 丟棄兩個 column 後重算 | 重算 282 tokens；12/12 greedy token 相同 |
-| 5 | 共享前綴 | 新對話重用 512 tokens |
-| 6 | q8 壓縮、再寫入 SSD | 12 格 COMPRESSED；還原後 12/12 greedy token 與 FP16 相同（僅此一例，非品質評估） |
-| 7 | 權重層卸載／重載 | 16 層，釋放 546 MiB；輸出相同；TTFT 約 190 ms |
-| 8 | ThriftPolicy | 預算減半後先釋放閒置最久的對話；丟棄 3 個 column、寫入 8.6 MiB |
-| 9 | index 存檔／載入 | 完整備份的 column 回到 STORED |
+| 1 | no release | output identical to native mlx_lm |
+| 2 | write everything to SSD, then restore | MLX active memory down 24.0 MiB (22.2 MiB written); same output; TTFT 72–89 ms |
+| 3 | release again, partial ladder | 24 cells with zero writes; first 8 layers RAW, last 8 STORED; same output |
+| 4 | drop two columns, then recompute | 282 tokens recomputed; 12/12 greedy tokens identical |
+| 5 | shared prefix | a new conversation reuses 512 tokens |
+| 6 | q8 compression, then write to SSD | 12 cells COMPRESSED; after restore 12/12 greedy tokens match FP16 (a single example, not a quality evaluation) |
+| 7 | unload / reload weight layers | 16 layers, 546 MiB freed; same output; TTFT about 190 ms |
+| 8 | ThriftPolicy | after the budget is halved, the longest-idle conversation is released first; 3 columns dropped, 8.6 MiB written |
+| 9 | save / load the index | fully backed-up columns return to STORED |
 
-`examples/demo_multictx.py`（5 個對話 × 1024 tokens，KV 共 154 MiB；壓力為注入訊號，不是實測）：
+`examples/demo_multictx.py` (5 conversations × 1024 tokens, 154 MiB of KV in total; the pressure is an injected signal, not measured):
 
-| 策略 | 第一次壓力後常駐 | 第一次寫入 | 第二次寫入 | 回訪 TTFT |
+| Policy | Resident after the first pressure | First write | Second write | Return TTFT |
 |---|---|---|---|---|
-| thrift | 38.5 MiB | 58.9 MiB | 85.7 MiB | 還原約 70 ms；被丟棄的 c0、c1 重算 1.0–1.3 s |
-| lru + write-through | 38.5 MiB | 115.9 MiB | 42.5 MiB | 全部約 70 ms |
-| discard-only | 32.5 MiB | 0 | 0 | 四個對話各約 1.27 s |
-| mz-fixed-step | 61.0 MiB | 93.3 MiB | 59.3 MiB | 全部約 75 ms |
+| thrift | 38.5 MiB | 58.9 MiB | 85.7 MiB | restores about 70 ms; dropped c0, c1 recomputed in 1.0–1.3 s |
+| lru + write-through | 38.5 MiB | 115.9 MiB | 42.5 MiB | all about 70 ms |
+| discard-only | 32.5 MiB | 0 | 0 | about 1.27 s for each of four conversations |
+| mz-fixed-step | 61.0 MiB | 93.3 MiB | 59.3 MiB | all about 75 ms |
 
-解讀：第一次壓力時 thrift 的寫入約為 write-through 的一半，代價是兩個閒置 1–8 小時的對話回訪時要重算。第二次壓力時 thrift 反而寫得較多：剛重算回來的 c0、c1 沒有 SSD 副本，而且所有對話都剛被用過，回訪機率都高。這是單次、合成文字、1B 模型的結果，只能說明機制運作，不能當作效能結論。
+Interpretation: at the first pressure, thrift writes about half of what write-through writes, at the cost of recomputing two conversations that had been idle for 1–8 hours when they return. At the second pressure thrift writes more: the just-recomputed c0 and c1 have no SSD copy, and every conversation has just been used, so all return probabilities are high. This is a single run with synthetic text on a 1B model; it shows that the mechanism works, not a performance conclusion.
 
-## 方法論的演進（期中報告之後新增）
+## How the methodology evolved (added after the midterm report)
 
-| 修改 | 檔案 | 內容 | 狀態 |
+| Change | File | Contents | Status |
 |---|---|---|---|
-| 三個價格的統一公式 | `thrift/price.py` | 每個 block 比較「留著 θ×bytes」「寫入 p·r+W」「丟棄 p·c」；壓力控制器改為調整記憶體價格 θ，不再設定預算 | 完成 |
-| 權重納入同一公式 | `thrift/price.py` | 權重層視為 block：不可重算、寫入成本 0、p 為「任何請求在 H 內到來」的機率 | 完成 |
-| 重算時間上限 | `thrift/policy.py` `max_recompute_s` | 每個對話因丟棄而累積的重算時間不得超過上限，超過就改為寫入 | 完成 |
-| 延後重寫 | `thrift/policy.py` `probation` | 剛重算回來的 column 在對話再次回訪前不寫入 | 完成，但實驗中無效果 |
-| 還原成本考慮重疊 | `profile.py` `restore_stall_frac` | 參數已加入，尚未用量測值回填 | 部分 |
-| 用真實間隔擬合 | `experiments/common.py` | WildChat 的間隔擬合存活模型；未依類別分開 | 部分 |
+| One formula for three prices | `thrift/price.py` | each block compares "keep: θ × bytes", "write: p·r + W" and "drop: p·c"; the pressure controller now adjusts the memory price θ instead of setting a budget | done |
+| Weights in the same formula | `thrift/price.py` | weight layers are treated as blocks: not recomputable, zero write cost, p = probability that any request arrives within H | done |
+| Recompute-time cap | `thrift/policy.py` `max_recompute_s` | the recompute time each conversation accumulates from drops may not exceed a cap; beyond it, blocks are written instead | done |
+| Deferred rewrite | `thrift/policy.py` `probation` | a just-recomputed column is not written until its conversation returns again | done, but no effect in experiments |
+| Restore cost accounts for overlap | `profile.py` `restore_stall_frac` | parameter added, not yet filled with a measured value | partial |
+| Fit to real gaps | `experiments/common.py` | survival model fitted to WildChat gaps; not split by category | partial |
 
-### 回訪預測加入對話自身的歷史（reuse 與 eviction）
+### Return prediction with the conversation's own history (reuse and eviction)
 
-存活函數只知道對話「平均」的行為。新增兩個計數器記錄「這一個」對話的行為，在 `thrift/survival.py` 的 `p_return` 中使用，預設關閉，設定 `reuse_k`／`evict_c` 才啟用：
+The survival function only knows how conversations behave on average. Two new counters record how *this* conversation behaves; they are used in `p_return` in `thrift/survival.py`, off by default, enabled by setting `reuse_k` / `evict_c`:
 
-| 計數 | 意義 | 在哪裡更新 | 怎麼用 |
+| Counter | Meaning | Where updated | How used |
 |---|---|---|---|
-| R（`ctx.reuse`） | 對話在第一輪之後又被使用的次數 | `core.swapin_prefill` | `π0 = floor + (first − floor) × k / (k + R)`，取代全體共用的 π0 |
-| E（`ctx.evict_returns`） | 有 KV 被釋放之後又回來的次數 | 釋放時在 `core.apply` 標記，回來時在 `swapin_prefill` 計數 | `p ← (c × p + E) / (c + E)` |
+| R (`ctx.reuse`) | times the conversation was used again after its first turn | `core.swapin_prefill` | `π0 = floor + (first − floor) × k / (k + R)` replaces the shared π0 |
+| E (`ctx.evict_returns`) | times it came back after some of its KV was released | marked at release in `core.apply`, counted on return in `swapin_prefill` | `p ← (c × p + E) / (c + E)` |
 
-每個 column 也有對應的 `reuse` 與 `evict` 計數。R、E 的角色對應 SARIA 的 request-reuse count 與跨 residency 的 eviction count，但這裡是調整機率，不是當准入門檻。
+Each column also has its own `reuse` and `evict` counters. R and E play the roles of SARIA's request-reuse count and cross-residency eviction count, but here they adjust a probability rather than gate admission.
 
-`experiments/exp8_history_fit.py` 在 WildChat 上擬合 R 項（不需模型）：
+`experiments/exp8_history_fit.py` fits the R term on WildChat (no model needed):
 
-- π0 隨 R 下降後持平：R=0 是 0.488，R=1 是 0.339，R≥4 約 0.22–0.25。擬合值 `reuse_k=0.90`、`pi0_first=0.488`、`pi0_floor=0.195`。
-- 在保留的另一半資料上，依 R 分組的校準誤差在閒置 1 分鐘時由 0.095 降到 0.011，5 分鐘時由 0.059 降到 0.025。
-- 分辨力仍然有限：AUC 0.58–0.61；釋放機率較低的一半會失去 33–41% 的回訪者（不用 R 是 50%）。
+- π0 falls with R, then levels off: 0.488 at R = 0, 0.339 at R = 1, about 0.22–0.25 for R ≥ 4. Fitted values: `reuse_k=0.90`, `pi0_first=0.488`, `pi0_floor=0.195`.
+- On the other, held-out half of the data, the calibration error grouped by R falls from 0.095 to 0.011 after 1 minute idle and from 0.059 to 0.025 after 5 minutes.
+- Discrimination is still limited: AUC 0.58–0.61; the half with the lower release probability loses 33–41% of returners (50% without R).
 
-E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經擬合的設定：1B 上的檢查顯示閒置 20 分鐘時，一個 R=2、E=2 的對話機率由 0.085 升到 0.554，幅度很大。要看它對寫入量與延遲的影響，執行 `python -m experiments.exp5_probation`（其中的 `value+history`）。
+The E term cannot be validated on WildChat (there are no release events); `evict_c=2` is an unfitted setting. A 1B check shows that after 20 minutes idle, the probability of a conversation with R = 2, E = 2 rises from 0.085 to 0.554, a large change. To see its effect on writes and latency, run `python -m experiments.exp5_probation` (its `value+history` variant).
 
-### 讀取其他程式的訊號（`thrift/background.py`）
+### Reading other programs' signals (`thrift/background.py`)
 
-`pressure.py` 讀的是全系統的計數，只知道機器有壓力，不知道是誰在付代價。`BackgroundMonitor` 不需 root，直接讀其他行程：
+`pressure.py` reads system-wide counters: it knows the machine is under pressure, not who pays for it. `BackgroundMonitor` reads other processes directly, without root:
 
-| 訊號 | 來源 | 意義 |
+| Signal | Source | Meaning |
 |---|---|---|
-| 每個行程的 footprint、常駐量、累計 page-in | `proc_pid_rusage` | page-in 上升表示該行程正在從壓縮器或 swap 讀回自己的頁面，也就是正在被拖慢 |
-| 前景應用程式 | `lsappinfo` | 使用者正在看的那個程式；它的 page-in 是使用者感受得到的傷害 |
+| per-process footprint, resident size, cumulative page-ins | `proc_pid_rusage` | rising page-ins mean the process is reading its own pages back from the compressor or swap, i.e. it is being slowed down |
+| foreground application | `lsappinfo` | the program the user is looking at; its page-ins are harm the user can feel |
 
-兩次取樣相減得到速率，再合成 0 到 1 的分數（前景程式的 page-in 權重較高）。用 `PressureMonitor(background=BackgroundMonitor())` 啟用後，這個分數會和系統分數取較大者。
+Two samples are differenced into rates and combined into a 0–1 score (foreground page-ins weigh more). With `PressureMonitor(background=BackgroundMonitor())` this score is combined with the system score by taking the larger.
 
-實測：在這台機器上可看到 382 個行程、一次取樣約 30–37 ms。分數的兩個門檻（前景 200、其他 2,000 pages/s）尚未校準；看不到其他使用者與系統的行程，也看不到某個行程被壓縮了多少。瀏覽器這類程式的記憶體多半在子行程，前景訊號目前只看主行程。
+Measured: 382 processes are visible on this machine, and one sample takes about 30–37 ms. The score's two thresholds (foreground 200, others 2,000 pages/s) are not calibrated; processes of other users and of the system are not visible, and neither is how much of a process has been compressed. Programs like browsers keep most of their memory in child processes, and the foreground signal currently looks only at the main process.
 
-### 閒置時也會對壓力反應，並把解壓速率納入分數
+### Reacting to pressure while idle, and adding the decompression rate to the score
 
-- `MzEngine.idle(duration_s, interval_s)`：在沒有請求時定期呼叫 `maintain()`。先前只有請求結束時才檢查壓力，對話閒置後即使系統壓力升高也不會釋放。它在呼叫端的執行緒上執行，因為 MLX 不能由兩個執行緒同時操作。
-- `pressure_score` 新增解壓速率一項：受害程式的記憶體被壓縮時 page-in 不會增加（page-in 只計磁碟讀取），全系統的解壓速率是從外部能看到這種傷害的唯一訊號。門檻（每秒 8,000 頁得 0.8 分）是依一次短測試設的，尚未校準。
+- `MzEngine.idle(duration_s, interval_s)`: calls `maintain()` periodically when there are no requests. Previously pressure was checked only when a request ended, so idle conversations were not released even when system pressure rose. It runs on the caller's thread, because MLX cannot be used from two threads at once.
+- `pressure_score` gains a decompression-rate term: when a victim's memory is compressed its page-ins do not increase (page-ins count only disk reads), so the system-wide decompression rate is the only signal of this harm visible from outside. The threshold (8,000 pages/s scores 0.8) was set from one short test and is not calibrated.
 
-1B 上的檢查：注入分數 0.8 時，3 次閒置檢查在沒有任何請求的情況下釋放了 96 MiB 中的 84 MiB；改用真實的系統訊號（當時壓力等級 2、分數 0.70）時，8 秒內預算由 96 降到 30 MiB，行程實體佔用下降 127 MiB、寫入 66 MiB。這是第一次由真實訊號驅動釋放。壓力等級持續為 2 時控制器會每兩次取樣削減一次，沒有回饋，會一路降到接近 0。
+A 1B check: with an injected score of 0.8, three idle checks released 84 of 96 MiB without any request; with the real system signal (pressure level 2, score 0.70 at the time), the budget fell from 96 to 30 MiB within 8 s, the process's physical footprint dropped 127 MiB and 66 MiB were written. This was the first release driven by a real signal. While the pressure level stays at 2, the controller cuts every two samples with no feedback, all the way to nearly 0.
 
-### 對壓力的反應：流量為主、有回饋、先可逆（`thrift/pressure.py`、`thrift/policy.py`）
+### Reacting to pressure: flow first, with feedback, reversible first (`thrift/pressure.py`, `thrift/policy.py`)
 
-先前的控制器在壓力等級持續為 2 時會每兩次取樣砍一次，一路降到接近 0，即使壓力不是我們造成的。三項修改：
+The earlier controller cut every two samples while the pressure level stayed at 2, down to nearly 0, even when the pressure was not ours. Three changes:
 
-1. **分數以流量為主**（`flow_score`、`pressure_score`）：壓力等級 2 單獨出現只給 0.5 分，低於釋放門檻；搭配流量（換出、壓縮、解壓速率）才觸發。等級 4 仍直接觸發。
-2. **回饋與退避**（`FeedbackController`）：每次削減後觀察 3 次取樣。流量的相對降幅達到「這次釋放佔我們常駐量比例的一半」（至少 5%）才算有效；無效就等待並加倍間隔，連續 3 次無效判定壓力不是我們造成的而停止，直到壓力解除或流量升到 1.5 倍。
-3. **先可逆**（`ThriftPolicy.release(reversible_only=True)`）：每次壓力事件的第一階段只釋放已有 SSD 副本的格，其餘就地壓縮成 8-bit，不寫入也不丟棄；削減被判定有效後才進入可寫入、可丟棄的階段。8-bit 是有損的。
+1. **Flow-based score** (`flow_score`, `pressure_score`): pressure level 2 alone scores only 0.5, below the release threshold; it triggers only together with flow (swap-out, compression and decompression rates). Level 4 still triggers directly.
+2. **Feedback and backoff** (`FeedbackController`): after each cut, watch 3 samples. The cut counts as effective only if the relative drop in flow reaches half of the share of our resident memory this release removed (at least 5%); otherwise wait and double the interval. After 3 ineffective cuts in a row, the pressure is judged not ours and cutting stops until the pressure clears or the flow rises to 1.5×.
+3. **Reversible first** (`ThriftPolicy.release(reversible_only=True)`): the first phase of each pressure event releases only cells that already have an SSD copy and compresses the rest to 8-bit in place, with no writes or drops; only after a cut is judged effective does it move on to the phase that can write and drop. 8-bit is lossy.
 
-`experiments/exp10_feedback.py`（1B，3 個閒置對話共 96 MiB，注入的訊號形成閉迴路，各一次）：
+`experiments/exp10_feedback.py` (1B, 3 idle conversations with 96 MiB in total, the injected signal closing the loop, one run each):
 
 ![](results/figs/fig10_feedback.png)
 
-| 情境 | 控制器 | 最後常駐 | 寫入 SSD | 各格狀態（壓縮／SSD／丟棄） |
+| Scenario | Controller | Final resident | Written to SSD | Cell states (compressed / SSD / dropped) |
 |---|---|---|---|---|
-| 偏緊但穩定 | 舊、新 | 96 MiB | 0 | 都沒有動作 |
-| 壓力是我們造成的 | 舊：固定削減 | 30.0 MiB | 66.0 MiB | 0／132／0 |
-| 壓力是我們造成的 | 新：回饋 | 29.9 MiB | 42.0 MiB | 96／85／0 |
-| 壓力不是我們造成的 | 舊：固定削減 | 0 MiB | 96.0 MiB | 0／192／0 |
-| 壓力不是我們造成的 | 新：回饋 | 48.8 MiB | 0 | 192／0／0，3 次無效後停止 |
+| tight but stable | old, new | 96 MiB | 0 | no action |
+| pressure caused by us | old: fixed cuts | 30.0 MiB | 66.0 MiB | 0 / 132 / 0 |
+| pressure caused by us | new: feedback | 29.9 MiB | 42.0 MiB | 96 / 85 / 0 |
+| pressure not caused by us | old: fixed cuts | 0 MiB | 96.0 MiB | 0 / 192 / 0 |
+| pressure not caused by us | new: feedback | 48.8 MiB | 0 | 192 / 0 / 0, stopped after 3 ineffective cuts |
 
-回訪 TTFT 在所有情況都是 78–89 ms。訊號是注入的；「壓力是我們造成的」假設流量與我們的常駐量成正比。觀察視窗、降幅門檻與退避間隔都還沒有用真實壓力校準。
+Return TTFT was 78–89 ms in every case. The signal is injected; "pressure caused by us" assumes flow proportional to our resident memory. The observation window, drop threshold and backoff interval are not yet calibrated against real pressure.
 
-未實作：預先備份、預先還原、依工作負載類別分開的存活曲線。
+Not implemented: proactive backup, proactive restore, survival curves per workload category.
 
-## 既有實驗結果
+## Earlier experimental results
 
-以下保留原型的機制與先導結果。舊圖 2、8、9 的單次壓力實驗先抽下一輪間隔，再依該間隔抽目前閒置時間，且結束標籤完整。策略效益以新版重播和公平的 q8 對照為準。
+The mechanism and pilot results of the prototype are kept below. The single-pressure experiments of the old Figs. 2, 8 and 9 drew the next-turn gap first and then the current idle time from that gap, with complete end labels. For the benefits of each policy, the new replay and the fair q8 comparison take precedence.
 
-全部是 Llama-3.2-1B-4bit、16 GB M1。執行時機器已處於 memory pressure warning、約 3.8 GB swap 使用中，所以絕對數字偏保守且有雜訊。重現方式：
+All on Llama-3.2-1B-4bit, 16 GB M1. During these runs the machine was already at memory-pressure warning with about 3.8 GB of swap in use, so absolute numbers are conservative and noisy. To reproduce:
 
 ```bash
 ../kv-profiling/.venv/bin/python -m experiments.exp1_restore
@@ -244,13 +244,13 @@ E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經�
 ../kv-profiling/.venv/bin/python -m experiments.plots
 ```
 
-其餘腳本為 `exp2_policies`、`exp3_calibration`、`exp4_price_timeline`、`exp5_probation`、`exp6_q8_quality`，原始資料在 `results/*.csv`，圖在 `results/figs/`。
+The other scripts are `exp2_policies`, `exp3_calibration`, `exp4_price_timeline`, `exp5_probation` and `exp6_q8_quality`; raw data is in `results/*.csv`, figures in `results/figs/`.
 
-### 1. 還原對重算、重疊對不重疊（5 次重複，中位數）
+### 1. Restore vs recompute, overlapped vs not (5 reps, median)
 
 ![](results/figs/fig1a_restore_vs_recompute_1b.png)
 
-| 已有 tokens | 常駐 | SSD 還原（重疊） | SSD 還原（不重疊） | 重算 | 還原 + 權重（重疊） | 還原 + 權重（不重疊） |
+| Existing tokens | Resident | SSD restore (overlapped) | SSD restore (not overlapped) | Recompute | Restore + weights (overlapped) | Restore + weights (not overlapped) |
 |---|---|---|---|---|---|---|
 | 512 | 71 ms | 65 | 81 | 628 | 176 | 291 |
 | 1,024 | 76 | 71 | 91 | 1,271 | 197 | 325 |
@@ -259,135 +259,135 @@ E 項無法用 WildChat 驗證（沒有釋放事件），`evict_c=2` 是未經�
 
 ![](results/figs/fig1b_overlap_1b.png)
 
-- 還原比重算快 10–38 倍；2,048 tokens 以下，還原與常駐幾乎沒有差別。
-- 重疊讓 TTFT 減少 20–45%（只有 KV）與約 40%（含權重）。
-- 重算時間幾乎與 token 數成正比（512 → 4,096 是 8.5 倍），位置造成的超線性在 1B 上很小。
+- Restore is 10–38× faster than recompute; up to 2,048 tokens a restore is nearly as fast as resident KV.
+- Overlap cuts TTFT by 20–45% (KV only) and by about 40% (with weights).
+- Recompute time is nearly proportional to token count (512 → 4,096 is 8.5×); the superlinear position effect is small on 1B.
 
-### 2. 相同釋放量下的策略比較（3 個 seed × 5 種情境，共 53 次回訪）
+### 2. Policies at the same release amount (3 seeds × 5 scenarios, 53 returns)
 
 ![](results/figs/fig2_policies.png)
 
-| 策略 | 總寫入 | 回訪平均 TTFT | 最壞 TTFT |
+| Policy | Total writes | Mean return TTFT | Worst TTFT |
 |---|---|---|---|
-| LRU + 全部寫入 | 1,732 MiB | 76 ms | 122 ms |
-| KVThrift（價值） | 400 MiB | 158 ms | 1,090 ms |
-| KVThrift + 重算上限 0.5 s | 1,265 MiB | 105 ms | 389 ms |
-| 全部丟棄 | 0 | 449 ms | 1,081 ms |
-| Oracle（已知誰回來） | 501 MiB | 84 ms | 121 ms |
+| LRU + write everything | 1,732 MiB | 76 ms | 122 ms |
+| KVThrift (value) | 400 MiB | 158 ms | 1,090 ms |
+| KVThrift + 0.5 s recompute cap | 1,265 MiB | 105 ms | 389 ms |
+| drop everything | 0 | 449 ms | 1,081 ms |
+| Oracle (knows who returns) | 501 MiB | 84 ms | 121 ms |
 
-- KVThrift 的寫入量是全部寫入的 23%，平均回訪延遲是它的 2.1 倍，而且會出現約 1 秒的最壞情況。
-- Oracle 用 29% 的寫入量就達到接近全部寫入的延遲，表示差距來自回訪預測錯誤。
-- 重算上限把最壞延遲壓到 0.39 秒，但寫入量回到全部寫入的 73%。
-- 結束比例達 75% 以上時，KVThrift 零寫入且延遲與全部寫入相同。
+- KVThrift writes 23% of write-everything, with 2.1× its mean return latency and worst cases around 1 s.
+- The Oracle gets close to write-everything's latency with 29% of its writes, so the gap comes from wrong return predictions.
+- The recompute cap holds the worst latency to 0.39 s, but writes go back up to 73% of write-everything.
+- When 75% or more of conversations have ended, KVThrift writes nothing and matches write-everything's latency.
 
-### 3. 存活模型校準（WildChat，不需模型）
+### 3. Survival-model calibration (WildChat, no model needed)
 
 ![](results/figs/fig3_survival_calibration.png)
 
-- 間隔中位數 98 秒，90% 在 1,233 秒內；34.9% 的回合是對話的最後一輪。
-- 擬合後預測與實際的加權平均誤差 0.002，內建假設分佈為 0.034。
-- 兩半資料來自同一資料集，這驗證的是式 3 與 q_c 的形式一致，不是跨工作負載的泛化。
+- Median gap 98 s, 90% within 1,233 s; 34.9% of turns are the last turn of their conversation.
+- After fitting, the weighted mean error between predicted and observed is 0.002, vs 0.034 for the built-in assumed distribution.
+- Both halves come from the same dataset: this validates the form of eq. 3 and q_c, not generalization across workloads.
 
-### 4. 預算式對價格式（單次，壓力為注入訊號）
+### 4. Budget-based vs price-based (one run, injected pressure)
 
 ![](results/figs/fig4_price_timeline.png)
 
-- 預算式只管 KV：最多釋放 116 MiB，522 MiB 權重始終常駐。
-- 價格式在壓力持續後連權重一起釋放到 0；剛用過的對話回訪 346 ms（預算式 95 ms）。
-- 權重比熱門對話的 KV 更早被釋放，因為卸載權重不需寫入。這個順序是否恰當尚未驗證。
+- Budget-based manages KV only: it releases at most 116 MiB, and 522 MiB of weights stay resident.
+- Price-based releases down to 0, weights included, once pressure persists; a just-used conversation returns in 346 ms (95 ms budget-based).
+- Weights are released before the KV of popular conversations, because unloading weights needs no write. Whether this order is right is not yet validated.
 
-### 5. 延後重寫（3 次重複）
+### 5. Deferred rewrite (3 reps)
 
 ![](results/figs/fig5_probation.png)
 
-- 加不加沒有差別：寫入量與延遲都相同。用 WildChat 擬合後，策略在第二次壓力時選擇再次丟棄而不是寫入，規則沒有被觸發。
-- 同一實驗中所有對話都回訪，KVThrift 的平均 TTFT 約 780–810 ms，全部寫入約 80–100 ms；寫入量是 24 對 122 MiB。
+- No difference with or without it: same writes and latency. After fitting to WildChat, the policy chooses to drop again rather than write at the second pressure, so the rule never fires.
+- In the same experiment every conversation returns; KVThrift's mean TTFT is about 780–810 ms vs about 80–100 ms for write-everything; writes are 24 vs 122 MiB.
 
-### 6. 8-bit 還原品質（40 個 WildChat 樣本）
+### 6. 8-bit restore quality (40 WildChat samples)
 
 ![](results/figs/fig6_q8_quality_1b.png)
 
-- Perplexity 6.504 → 6.507（比值 1.0004），top-1 一致率 99.3%，最差樣本 96.1%。
-- 只測 1B、512-token 前綴、後續 128 tokens；未測下游任務。
+- Perplexity 6.504 → 6.507 (ratio 1.0004), top-1 agreement 99.3%, worst sample 96.1%.
+- Only 1B, 512-token prefixes and 128 following tokens; downstream tasks not tested.
 
-### 7. 哪些訊號能分辨會回來的對話（WildChat，不需模型）
+### 7. Which signals separate returning conversations (WildChat, no model needed)
 
 ![](results/figs/fig7_features.png)
 
-- 第一輪就停的對話最不常回來：閒置 1 分鐘時回訪率 36%，第 5–8 輪是 63%。
-- 但整體分辨力弱：單一特徵 AUC 0.52–0.61，輪數 × 回覆長度的查表模型在保留資料上是 0.61（0.5 是只看閒置時間，1.0 是 Oracle）。
-- 換算成決策：若丟掉預測機率較低的一半，會失去 30–41% 的回訪者；不用特徵是 50%。
+- Conversations that stop after the first turn return least: after 1 minute idle, 36% return vs 63% for turns 5–8.
+- Overall discrimination is weak: single features have AUC 0.52–0.61, and a lookup model of turn count × reply length reaches 0.61 on held-out data (0.5 is idle time only, 1.0 is the Oracle).
+- As a decision: dropping the half with the lower predicted probability loses 30–41% of returners, vs 50% without features.
 
-### 8. 增加動作與訊號後的取捨（與第 2 項相同的 53 次回訪）
+### 8. Trade-offs with more actions and signals (the same 53 returns as item 2)
 
 ![](results/figs/fig8_tradeoff.png)
 
-| 策略 | 總寫入 | 回訪平均 TTFT | 最壞 TTFT |
+| Policy | Total writes | Mean return TTFT | Worst TTFT |
 |---|---|---|---|
-| LRU + 全部寫入 | 1,732 MiB | 76 ms | 122 ms |
-| LRU + 全部寫入，8-bit | 880 MiB | 71 ms | 100 ms |
+| LRU + write everything | 1,732 MiB | 76 ms | 122 ms |
+| LRU + write everything, 8-bit | 880 MiB | 71 ms | 100 ms |
 | KVThrift | 400 MiB | 158 ms | 1,090 ms |
-| KVThrift，8-bit | 230 MiB | 138 ms | 1,084 ms |
-| KVThrift + 應用層訊號 | 525 MiB | 81 ms | 119 ms |
-| KVThrift + 應用層訊號，8-bit | 267 MiB | 72 ms | 111 ms |
+| KVThrift, 8-bit | 230 MiB | 138 ms | 1,084 ms |
+| KVThrift + application signal | 525 MiB | 81 ms | 119 ms |
+| KVThrift + application signal, 8-bit | 267 MiB | 72 ms | 111 ms |
 | Oracle | 501 MiB | 84 ms | 121 ms |
 
-- 8-bit 寫入（`store_fmt="q8"`）讓任何策略的寫入量約減半，延遲不變；它不能消除丟錯對話造成的 1 秒尖峰。
-- 在這批完整結束標籤的先導案例中，通知與 q8 合計為 FP16 全保存寫入量的約 15%，或 q8 全保存的約 30%。用相同標籤先丟棄已結束對話，再用 q8 保存其餘 KV，可以重現十五個配置的寫入帳目。兩種做法是否有同樣的實機延遲需要直接量測。
-- 8-bit 是有損的，品質只在第 6 項的設定下驗證過。
+- 8-bit writes (`store_fmt="q8"`) roughly halve the writes of any policy with no latency change; they do not remove the 1 s spikes caused by dropping the wrong conversations.
+- In this batch of pilot cases with complete end labels, notification plus q8 together come to about 15% of FP16 write-everything, or about 30% of q8 write-everything. Using the same labels to drop ended conversations first and then storing the rest of the KV as q8 reproduces the write accounting of all fifteen configurations. Whether the two approaches have the same latency on a real machine needs direct measurement.
+- 8-bit is lossy; its quality has been validated only in the setting of item 6.
 
-### 9. 壓力事件持續多久（kv-profiling 既有的取樣紀錄）
+### 9. How long pressure events last (existing kv-profiling sampler logs)
 
-- 68 個 run、共 2.8 小時的取樣中，有 62 次壓力等級升到 warning 以上後回落：持續時間中位數 6.5 秒，90% 在 25.6 秒內，最長 119 秒。另有 31 次到 run 結束時仍未解除。
-- 這些 run 是刻意製造壓力的 benchmark，不是日常使用；只能說明短暫的壓力事件確實常見，支持「先做可逆動作、壓力持續才丟棄」的方向，不能當作真實分佈。
+- Across 68 runs and 2.8 hours of samples, the pressure level rose to warning or above and fell back 62 times: median duration 6.5 s, 90% within 25.6 s, longest 119 s. Another 31 had not cleared when the run ended.
+- These runs are benchmarks that create pressure on purpose, not everyday use; they only show that short pressure events are common, which supports "reversible actions first, drop only if pressure persists"; they are not a real distribution.
 
-### 10. 結論有多穩固：策略模擬（不需模型）
+### 10. How robust the conclusions are: policy simulation (no model needed)
 
-真實實驗每個設定只有 3 個 seed。`experiments/sim_policies.py` 用與 `thrift/policy.py` 相同的決策規則，配上 1B 實測的成本（基礎 TTFT 77 ms、每還原 1 MiB 多 0.31 ms、重算每 token 1.08 ms），每個情境跑 2,000 次。這是模型，不是量測。
+The real experiments have only 3 seeds per setting. `experiments/sim_policies.py` uses the same decision rules as `thrift/policy.py` with costs measured on 1B (base TTFT 77 ms, +0.31 ms per MiB restored, 1.08 ms per recomputed token) and runs each scenario 2,000 times. This is a model, not a measurement.
 
-**模擬器的可信度**：重放真實實驗的亂數後，120 個設定的對話命運完全相同；各策略的總寫入量與實測相差 4–8%（KVThrift 8-bit 為 19%），平均 TTFT 相差 20 ms 以內。
+**Simulator fidelity**: replaying the random draws of the real experiments, the conversation outcomes are identical in all 120 settings; total writes per policy are within 4–8% of the measurements (19% for KVThrift 8-bit), and mean TTFT within 20 ms.
 
 ![](results/figs/fig9_robustness.png)
 
-| 情境 | KVThrift 寫入 | KVThrift 明顯變慢的回訪 | KVThrift 8-bit | 加結束訊號、8-bit |
+| Scenario | KVThrift writes | KVThrift clearly slower returns | KVThrift 8-bit | With end signal, 8-bit |
 |---|---|---|---|---|
-| 1B WildChat | 約 41% | 3.6–3.8% | 23%，1.7–1.9% | 22%，0% |
-| 成本模型誤差約 1.6 倍 | 42% | 5.0% | 24%，2.5% | 23%，0% |
-| Agent 型間隔 | 92% | 0.1% | 47%，0.1% | 47%，0% |
-| 雙峰間隔，模型吻合 | 55% | 8.8% | 44%，0.6% | 31%，0% |
-| 雙峰間隔，模型用 WildChat 擬合 | 29% | 16.6% | 19%，13.8% | 31%，0% |
-| 8B，3,072 tokens（成本部分為假設） | 39% | 4.7%，平均 TTFT 902 對 296 ms | 22%，2.5% | 22%，0% |
+| 1B WildChat | about 41% | 3.6–3.8% | 23%, 1.7–1.9% | 22%, 0% |
+| cost model off by about 1.6× | 42% | 5.0% | 24%, 2.5% | 23%, 0% |
+| agent-style gaps | 92% | 0.1% | 47%, 0.1% | 47%, 0% |
+| bimodal gaps, model matches | 55% | 8.8% | 44%, 0.6% | 31%, 0% |
+| bimodal gaps, model fitted to WildChat | 29% | 16.6% | 19%, 13.8% | 31%, 0% |
+| 8B, 3,072 tokens (costs partly assumed) | 39% | 4.7%, mean TTFT 902 vs 296 ms | 22%, 2.5% | 22%, 0% |
 
-寫入量是相對於「全部以 FP16 寫入」；「全部以 8-bit 寫入」固定是 50.8%、沒有變慢的回訪。
+Writes are relative to "write everything as FP16"; "write everything as 8-bit" is always 50.8% with no slower returns.
 
-- **最大的出錯來源是工作負載與模型不符**：存活模型用 WildChat 擬合、實際是雙峰間隔時，明顯變慢的回訪由約 4% 升到 16.6%。
-- **成本模型的誤差影響不大**：1.6 倍的誤差只讓變慢的比例由約 4% 升到 5%。
-- **Agent 型工作負載下預測沒有作用**：幾乎所有對話都會回來，KVThrift 寫入 92%，Oracle 也是 92%；節省完全來自 8-bit。
-- **猜錯的代價隨模型與長度放大**：8B、3,072 tokens 時變慢的比例仍約 5%，但平均 TTFT 是全部寫入的 3 倍。
-- **加結束訊號與 8-bit 的組合在所有情境都沒有變慢的回訪**，寫入量 10–47%；但訊號假設為完美。
-- **單靠 KVThrift 從未同時勝過「全部以 8-bit 寫入」**：它寫得較少或相當，但總有一部分回訪變慢。
+- **The biggest source of error is a workload that does not match the model**: when the survival model is fitted to WildChat but the gaps are bimodal, clearly slower returns rise from about 4% to 16.6%.
+- **Cost-model error matters little**: a 1.6× error raises the share of slower returns only from about 4% to 5%.
+- **Prediction does nothing for agent-style workloads**: nearly every conversation returns, KVThrift writes 92% and so does the Oracle; all savings come from 8-bit.
+- **The cost of a wrong guess grows with model and length**: at 8B and 3,072 tokens the share of slower returns is still about 5%, but mean TTFT is 3× write-everything's.
+- **End signal plus 8-bit has no slower returns in any scenario**, with 10–47% of writes; but the signal is assumed perfect.
+- **KVThrift alone never beat "write everything as 8-bit" on both counts**: it writes less or about the same, but always at the cost of some slower returns.
 
-另外 `experiments/make_profile.py` 量測 5 次取中位數並固定為共用的 device profile：同一台機器上 SSD 寫入速度在各次之間相差 3.25 倍、讀取 2.24 倍，這是先前同一實驗兩次結果不同（寫入 24 對 56 MiB）的原因。
+In addition, `experiments/make_profile.py` takes the median of 5 measurements and fixes it as the shared device profile: on the same machine SSD write speed varied 3.25× between runs and read speed 2.24×, which is why two runs of the same experiment differed earlier (24 vs 56 MiB written).
 
-### 先導結果的解讀
+### Reading the pilot results
 
-- 可以支持：機制正確、還原遠快於重算、重疊有效、8-bit 在此設定下幾乎無損、存活模型在同分佈下校準良好。
-- 不能支持：KVThrift 全面優於全部寫入。它用回訪延遲（平均 2 倍、偶發 1 秒）換取約四分之一的寫入量，是否值得取決於寫入的重要性。
-- 同分片固定閒置時間的校準與 AUC 約 0.61，描述的是原先定義的預測樣本。策略效益改用新版決策點及配對的 q8 對照評估。
+- Supported: the mechanism is correct, restoring is far faster than recomputing, overlap works, 8-bit is nearly lossless in this setting, and the survival model is well calibrated within the same distribution.
+- Not supported: that KVThrift is better than write-everything across the board. It trades return latency (2× on average, occasional 1 s) for about a quarter of the writes; whether that is worth it depends on how much writes matter.
+- The calibration and AUC of about 0.61 with fixed idle times on the same shard describe the originally defined prediction samples. Policy benefits are now evaluated with the new decision points and a paired q8 control.
 
-## 限制與未完成
+## Limitations and open work
 
-- 只在 Llama-3.2-1B 上跑過；8B、Qwen 未測（實驗時機器已有記憶體壓力，載入 8B 的量測不可信）。壓力只用 `ScriptedMonitor` 注入，`PressureMonitor` 與 `PriceController` 的門檻值未經校準。
-- 釋放量以 `mx.get_active_memory()` 驗證；沒有量 `phys_footprint` 或受害程式的改善。
-- 重算與 q8 都不是逐位元相同；q8 的品質未評估。
-- 使用中的對話是 joined 形式，split／join 時該層會短暫有兩份。共享 column 在 joined 與 chunk 各有一份，`resident_bytes` 只計一次。
-- SSD 讀取失敗時直接拋錯，沒有退回重算。
-- 引擎預設的存活模型在累積 200 筆間隔前使用內建的假設分佈；實驗改用 WildChat 擬合，但 WildChat 的間隔含下一輪的生成時間。
-- 未實作 prefetch（預算回升時主動還原）。未接上 vllm-metal。
+- Run only on Llama-3.2-1B; 8B and Qwen untested here (the machine was already under memory pressure during these experiments, so 8B load measurements were not trustworthy). Pressure was injected only through `ScriptedMonitor`; the thresholds of `PressureMonitor` and `PriceController` are not calibrated.
+- Release amounts were checked with `mx.get_active_memory()`; `phys_footprint` and the victim's improvement were not measured.
+- Recompute and q8 are not bit-identical; q8 quality is not evaluated.
+- A conversation in use is in joined form, so a layer briefly exists twice during split / join. A shared column has one copy in joined form and one in chunk form; `resident_bytes` counts it once.
+- An SSD read failure raises an error; there is no fallback to recompute.
+- Until 200 gaps have been collected, the engine's default survival model uses a built-in assumed distribution; experiments use a WildChat fit instead, but WildChat gaps include the generation time of the next turn.
+- Prefetch (proactively restoring when the budget recovers) is not implemented. Not connected to vllm-metal.
 
-## 建議
+## Recommendations
 
-1. 式 1 允許任意位置的洞，不只是 suffix：前段 column 重算便宜，可丟前段、留後段。摘要寫的「cut point」是特例，報告可考慮改寫。
-2. 若 W_k 只算寫入時間，V_k 幾乎恆為正；必須有 λ（每 GiB 寫入要換回幾秒 TTFT）才會有准入效果。
-3. `backup` 保留副本是最便宜的省寫入手段，建議列為獨立 ablation。
-4. 正式系統應改在 vllm-metal 的 paged block 上做，可省去 joined/split 的複製。
+1. Eq. 1 allows holes anywhere, not only a suffix: early columns are cheap to recompute, so one can drop the front and keep the back. The abstract's "cut point" is a special case; the report could be revised accordingly.
+2. If W_k counts only write time, V_k is almost always positive; admission has an effect only with λ (how many seconds of TTFT each GiB written must buy back).
+3. Keeping the copy (`backup`) is the cheapest way to save writes; it is worth a separate ablation.
+4. A production system should work on vllm-metal's paged blocks, which avoids the joined / split copies.
