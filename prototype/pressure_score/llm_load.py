@@ -400,6 +400,8 @@ def turn_prompts(tokenizer, msgs: list, max_tokens: int) -> list:
         if m["role"] != "user":
             continue
         toks = tokenizer.apply_chat_template(msgs[:i + 1], add_generation_prompt=True, tokenize=True)
+        if hasattr(toks, "keys"):                 # newer transformers return a BatchEncoding, not a list of ids
+            toks = toks["input_ids"]
         if len(toks) > max_tokens:
             break
         out.append(list(toks))

@@ -38,7 +38,9 @@ import argparse
 import csv
 import json
 import os
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -49,6 +51,39 @@ from .run_control import MiB, SamplerTail, git, machine_state, on_ac, stop_child
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROTOTYPE = os.path.dirname(HERE)
+
+
+VLLM_BIN = os.path.join(PROTOTYPE, "..", "..", "vllm-metal", ".venv-vllm-metal", "bin", "vllm")
+
+
+def tree_footprint(pid: int) -> int:
+    """phys_footprint of a process and all its descendants (vllm serve runs its engine in a child)."""
+    total, todo, seen = 0, [pid], set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        total += osmem.proc_rusage(p).get("phys_footprint", 0)
+        out = subprocess.run(["pgrep", "-P", str(p)], capture_output=True, text=True).stdout.split()
+        todo += [int(x) for x in out]
+    return total
+
+
+def kill_server(server, timeout_s: float = 10.0):
+    """SIGTERM the server's whole process group, SIGKILL whatever is left after timeout_s."""
+    if server is None or server.poll() is not None:
+        return
+    for sig, wait in ((signal.SIGTERM, timeout_s), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(server.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            server.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def main():
@@ -71,6 +106,17 @@ def main():
     ap.add_argument("--app-hold-s", type=float, default=20.0)
     ap.add_argument("--app-off-s", type=float, default=30.0)
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none")
+    ap.add_argument("--engine", choices=["mzmac", "vllm"], default="mzmac",
+                    help="vllm: a `vllm serve` (vllm-metal) server replays the same WildChat turns (vllm_load.py); "
+                         "the run is labelled policy vllm-metal")
+    ap.add_argument("--vllm-bin", default=VLLM_BIN)
+    ap.add_argument("--vllm-kv-tokens", type=int, default=16384,
+                    help="vllm-metal's fixed paged KV pool in tokens (--num-gpu-blocks-override, 16 tokens per block; "
+                         "vllm-metal ignores --kv-cache-memory-bytes and otherwise sizes the pool from "
+                         "--gpu-memory-utilization 0.92); 16384 tokens = 2 GiB on Llama-3.1-8B. 0: vllm-metal's default")
+    ap.add_argument("--vllm-port", type=int, default=8000)
+    ap.add_argument("--vllm-max-model-len", type=int, default=8448)
+    ap.add_argument("--server-cmd", default=None, help="exact `vllm serve ...` line (overrides the three options above)")
     ap.add_argument("--mz-step-warn", type=float, default=0.15)
     ap.add_argument("--mz-step-critical", type=float, default=0.25)
     ap.add_argument("--protect-s", type=float, default=0.0)
@@ -108,6 +154,10 @@ def main():
         a.victim_mib = 64 if a.victim == "idle-return" else 1024
     if a.victim == "active":
         a.cold_mib = 0
+    if a.engine == "vllm":
+        a.policy = "vllm-metal"
+        if a.load_timeout_s < 600:
+            a.load_timeout_s = 600.0                      # vllm serve loads and profiles before /health answers
     if not a.allow_battery and not on_ac():
         raise SystemExit("not on AC power (use --allow-battery for a smoke test)")
 
@@ -138,7 +188,7 @@ def main():
 
     env = {**os.environ, "PYTHONPATH": PROTOTYPE}
     py = sys.executable
-    victim = sampler = engine = app = None
+    victim = sampler = engine = app = server = None
     phases, rows = [], []
 
     def phase(label):
@@ -147,7 +197,25 @@ def main():
 
     store = os.path.join(run, "kv_store")
     try:
-        engine = subprocess.Popen([py, "-m", "pressure_score.llm_load", "--model", a.model, "--seed", str(a.seed),
+        if a.engine == "vllm":
+            cmd = a.server_cmd or (f"{a.vllm_bin} serve {a.model} --port {a.vllm_port} "
+                                   f"--max-model-len {a.vllm_max_model_len} "
+                                   + (f"--num-gpu-blocks-override {-(-a.vllm_kv_tokens // 16)}" if a.vllm_kv_tokens else ""))
+            meta.update(server_cmd=cmd, vllm_metal_sha=subprocess.run(
+                ["git", "-C", os.path.join(PROTOTYPE, "..", "..", "vllm-metal"), "rev-parse", "HEAD"],
+                capture_output=True, text=True).stdout.strip())
+            server = subprocess.Popen(shlex.split(cmd), cwd=run, start_new_session=True,      # own process group
+                                      stdout=open(os.path.join(run, "vllm_server.log"), "w"), stderr=subprocess.STDOUT)
+            engine = subprocess.Popen([py, "-m", "pressure_score.vllm_load", "--url", f"http://127.0.0.1:{a.vllm_port}",
+                                       "--server-pid", str(server.pid), "--model", a.model, "--seed", str(a.seed),
+                                       "--active", str(a.active), "--max-conv-tokens", str(a.max_conv_tokens),
+                                       "--think", a.think, "--think-s", str(a.think_s), "--think-scale", str(a.think_scale),
+                                       "--think-min-s", str(a.think_min_s), "--think-max-s", str(a.think_max_s),
+                                       "--load-timeout-s", str(a.load_timeout_s), "--out", os.path.join(run, "llm.csv")],
+                                      cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
+        else:
+          engine = subprocess.Popen([py, "-m", "pressure_score.llm_load", "--model", a.model, "--seed", str(a.seed),
                                    "--active", str(a.active), "--max-conv-tokens", str(a.max_conv_tokens),
                                    "--max-write-gb", str(a.max_write_gb), "--store-dir", store,
                                    "--policy", a.policy, "--signals", os.path.join(run, "signals.csv"),
@@ -206,7 +274,7 @@ def main():
             tail.poll()
             swapped = tail.swapped_out_mib()
             running = engine.poll() is None
-            fp = osmem.proc_rusage(meta["engine_pid"]).get("phys_footprint", 0) / MiB if running else 0.0
+            fp = tree_footprint(meta["engine_pid"]) / MiB if running else 0.0
             rows.append({"t_mono": time.monotonic(), "t_window": time.monotonic() - (t_end - a.window_s),
                          "running": int(running), "footprint_mib": fp, "level": level, "swapped_out_mib": swapped,
                          "swap_growth_mib": osmem.swap_used(default=-1) / MiB - swap0})
@@ -230,16 +298,19 @@ def main():
             meta["invalid_reasons"].append(f"pressure window stopped early: {reason}")
             engine.kill()                                # at once, like the control runs' SIGKILL
             engine.wait()
+            kill_server(server, timeout_s=0.0)
             if app is not None:
                 app.kill()
                 app.wait()
         stop_child(app, timeout_s=5.0)                   # the other app closes with the window
         stop_child(engine, timeout_s=5.0)                # the engine's memory goes back to the system
+        kill_server(server)
         phase("recovery")
         time.sleep(a.recovery_s)
         phase("end")
     finally:
         stop_child(engine, timeout_s=5.0)
+        kill_server(server)
         stop_child(app, timeout_s=5.0)
         stop_child(sampler)
         stop_child(victim)

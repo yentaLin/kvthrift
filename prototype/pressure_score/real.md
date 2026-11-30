@@ -549,6 +549,25 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 
 **結論**：新 controller **沒有解決問題 1**，在 swap 和執行時間上甚至不如 watermark（各只有一次，執行間差異也可能很大）。原因是這個負載下，其他程式需要的記憶體長時間超過我們能放的 KV，而服務中的引擎幾乎沒有閒置時間可以卸載權重；放 KV、卸載權重這兩個手段都只能在安全點做，跟不上。要真正處理問題 1，需要的是**限制 LLM 本身**（暫停接新對話、延後下一輪、減少同時進行的對話），也就是之前延後實作的升級手段。報告的主要結論維持 watermark，新 controller 寫成「嘗試過但沒有改善」與原因。
 
+### 7.15 純 vllm-metal 對照（2026-11-30，執行前寫下）
+
+**目的**：三方比較「純 vllm-metal、mzCache 式、我們的方法」。mzCache 式與我們的方法只能在我們的 MLX 引擎（mzmac）上跑，所以比較分兩層：vllm-metal vs 我們的引擎（none）看的是**引擎本身**的差別；none vs mzCache 式 vs watermark 看的是**釋放策略**的差別（7.8、7.13 已完成）。
+
+**做法**：`run_real --engine vllm`。run_real 啟動 `vllm serve`（vllm-metal 的 `.venv-vllm-metal`，獨立的 process group），`vllm_load.py` 當 client，重播**完全相同**的 WildChat 回合：同樣的對話、順序、`--active` 交錯、思考時間、每輪生成 16 個 token；chat template 在 client 端用同一個 tokenizer 套用，把 token id 送到 `/v1/completions`，一次一個請求（我們的引擎也是一次一輪）。受害程式、另一個 app、sampler、安全機制都和其他策略相同；安全停止或結束時整個 server process group 一起關掉。引擎 footprint 取 server 與所有子程序的總和（vllm 的 EngineCore 在子程序）。
+
+**vllm-metal 的 KV**：一開始就保留一個固定大小的 paged KV pool，有 prefix caching，pool 滿了才淘汰快取的 block（之後要重算），**不會因為記憶體壓力而釋放**。注意：vllm-metal 不採用 `--kv-cache-memory-bytes`，預設依 `--gpu-memory-utilization 0.92` 配置（1B smoke test 中原本要 10.1 GB，因為機器空間不夠自動縮到 4.05 GB）。這一輪用 `--num-gpu-blocks-override` 固定為 **16384 token（1024 個 block，8B 約 2 GiB）**，與我們的引擎在正式輪中的 KV 量級相當；`--vllm-kv-tokens 0` 可改回 vllm-metal 的預設。
+
+**計時差異**：vllm 的 TTFT 在 client 端量（送出請求到第一個 token，含 HTTP 與排隊），我們的引擎在引擎內量。報表新增兩者都用同樣方式計算的 `tpot_median_ms`（每輪 decode 時間 ÷ 生成 token 數 − 1）與 `e2e_median_s`。
+
+**1B smoke test**：第一次發現兩個問題並修正：(1) 新版 transformers 的 `apply_chat_template` 回傳 dict，client 原本把兩個 key 當成兩個 prompt 送出（prompt 6 token、生成 32 token），改成取 `input_ids`；修正後第一輪 prompt 234 token，與我們的引擎相同，每輪生成 16 個 token。(2) KV pool 改用 block 數固定，server log 確認 `num_gpu_blocks_override=1024`、16384 token。結束後沒有殘留的 vllm 程序；`compare_policy` 能讀這個策略的輸出。
+
+**執行**：與正式輪（7.8）完全相同的設定，`--engine vllm` × seed 1、2，各自重開機，輸出到 `results/policy_1b`，與 none、watermark、mzcache 自動配對。
+
+**事先寫下的判定**：
+1. **watermark 比純 vllm-metal 好**：兩個 seed 中，watermark 在 app 開啟後低於 F + R 的秒數與 swap 寫出都比 vllm-metal 少。
+2. **引擎差別**：vllm-metal vs none 的首 token 延遲、TPOT、完成的輪數，只描述，不判定。
+3. 其他指標（受害程式與另一個 app 的延遲、恢復期的慢存取）只描述。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

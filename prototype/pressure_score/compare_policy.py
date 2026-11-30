@@ -38,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39", "dynamic": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
         "slow_returns_after_app", "s_below_reserve_after_app", "swap_written_after_app_mib", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
-        "llm_turns", "ttft_median_s", "ttft_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
+        "llm_turns", "ttft_median_s", "ttft_p95_s", "tpot_median_ms", "e2e_median_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
         "extra_batches_asked", "extra_released_mib", "checks_with_rate", "checks_with_shortfall", "reread_within_30s_mib",
         "kv_released_mib", "ssd_written_mib", "release_s", "release_s_turn", "restore_stall_s", "recomputed_tokens",
         "max_pressure_level", "mz_events", "mz_first_event_s"]
@@ -108,11 +108,15 @@ def metrics(d, upto_s=None):
         "harm_onsets": int(((onsets >= t0) & (onsets <= end)).sum()),
         "llm_turns": len(l), "ttft_median_s": round(float(l["ttft_s"].median()), 2) if len(l) else np.nan,
         "ttft_p95_s": round(float(l["ttft_s"].quantile(0.95)), 2) if len(l) else np.nan,
+        # TPOT from each turn's decode time, the same way for both engines (vllm_load also logs it from the stream)
+        "tpot_median_ms": round(float(((l["total_s"] - l["ttft_s"]) / (l["new_tokens"] - 1).clip(lower=1)).median() * 1e3), 1)
+        if len(l) else np.nan,
+        "e2e_median_s": round(float(l["total_s"].median()), 2) if len(l) else np.nan,
         "llm_wait_s": round(float(l["wait_s"].sum()), 1) if "wait_s" in l else 0.0,
         "max_pressure_level": int(w["level"].max()) if len(w) else 0,
         "kv_released_mib": round(float(get("freed_mib")), 0), "ssd_written_mib": round(float(get("written_mib")), 0),
         "release_s": round(float(get("release_s")), 2), "kv_read_back_mib": round(float(get("restore_read_mib")), 0),
-        "restore_stall_s": round(float(get("stall_s")), 2), "recomputed_tokens": int(get("recomputed_tokens") or 0),
+        "restore_stall_s": round(float(get("stall_s")), 2), "recomputed_tokens": int(get("recomputed_tokens")) if np.isfinite(get("recomputed_tokens")) else 0,
         "turns_with_deficit": int((l["deficit_mib"] > 0).sum()) if "deficit_mib" in l else 0,
     }
     cp = os.path.join(d, "checks.csv")
