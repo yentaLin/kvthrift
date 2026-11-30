@@ -49,8 +49,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 COLORS = {"in memory": "#2a78d6", "on SSD": "#eb6834", "dropped": "#1baf7a"}
 TURN_KIND = {"in memory": ("o", "#52514e"), "read back": ("s", "#eb6834"), "recomputed": ("^", "#1baf7a"),
              "unknown": ("D", "#9b9890")}
-NAMES = {"watermark": "Watermark (ours)", "watermark[admission never]": "Watermark, drop",
-         "watermark[order value,admission value]": "Watermark + KVThrift (ours)", "mzcache": "mzCache-style",
+NAMES = {"watermark": "Watermark only", "watermark[admission never]": "Watermark, drop",
+         "watermark[order value,admission value]": "Ours (Watermark + KVThrift)", "mzcache": "mzCache-style",
          "vllm-metal[kv 16384 tok]": "vLLM-Metal", "none": "No release"}
 
 
@@ -289,7 +289,7 @@ def returns_figure(out, rt):
     ax.yaxis.set_minor_locator(NullLocator())
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
     ax.set_xticks(range(len(strat)))
-    ax.set_xticklabels([s_.replace(" (ours)", "") for s_ in strat], rotation=25, ha="right")
+    ax.set_xticklabels([s_.replace("Ours (Watermark + KVThrift)", "Ours") for s_ in strat], rotation=25, ha="right")
     ax.set_ylabel("Return TTFT (s)")
     h, l = ax.get_legend_handles_labels()
     keep = dict(zip(l, h))

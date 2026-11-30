@@ -850,6 +850,13 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 2. **保護不變差：部分成立。** 壓力中 swap：watermark 573 / 0 MiB，drop 716 / 144 MiB（成立）。低於水位秒數：seed 1 6.3 vs 7.0 秒（成立），seed 2 7.0 vs 4.0 秒（175%，不成立）。壓力中實際釋放量：watermark 3753 / 3120 MiB，drop 1146 / 1387 MiB；drop 的引擎大部分時間在重算（壓力中只完成 6–8 個回合，watermark 17–19 個），KV 長得慢。
 3. 描述：沒有釋放 KV 的 No release 和 vLLM-Metal 都在 app 關閉前碰到 swap 上限；mzCache 式 seed 1 也是。我們的三種 watermark 變體在兩個 seed 都撐過壓力並在解除後恢復。
 
+**以「我們的方法 = Watermark + KVThrift」重讀 7.21**（2026-11-30，命名更正；判定原本以 watermark only 對 drop 寫下，下面是同一批資料對我們的方法的比較，屬於事後比較）：
+- **回訪**：我們的方法 2.45、4.89 / 2.71、2.97 秒，drop 34.9、34.2 / 35.2、34.1 秒。seed 1 有一段被 KVThrift 判定丟掉 32 MiB（V ≤ 0），回訪重算 256 tokens，TTFT 4.89 秒，仍比整段重算快 7 倍。
+- **恢復**：26.5 / 22.5 秒；drop 187 / 96 秒；watermark only 22.4 / 19.6 秒。
+- **壓力中保護**：低於水位 4.2 / 8.0 秒（drop 7.0 / 4.0，watermark only 6.3 / 7.0）；swap 706 / 0 MiB（drop 716 / 144，watermark only 573 / 0）。seed 2 的低於水位秒數同樣比 drop 多。
+- **SSD 寫入**（整場）：seed 1 2294 MiB、seed 2 4237 MiB；watermark only 3637、4712 MiB，少 37%、10%。
+- 圖表與文件的命名已改：`Ours (Watermark + KVThrift)`、`Watermark only`（消融）、`Watermark, drop`（消融）。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。

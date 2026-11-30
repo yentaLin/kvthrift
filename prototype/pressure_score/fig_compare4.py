@@ -34,10 +34,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STRATEGIES = [
     ("vllm-metal[kv 16384 tok]", "Pure vllm-metal", "#eda100"),
     ("mzcache", "mzCache-style", "#1baf7a"),
-    ("watermark", "Watermark (ours)", "#2a78d6"),
-    ("watermark[order value,admission value]", "Watermark + KVThrift scoring", "#eb6834"),
+    ("watermark", "Watermark only", "#2a78d6"),
+    ("watermark[order value,admission value]", "Ours (Watermark + KVThrift)", "#eb6834"),
 ]
-SHORT = ["Pure\nvllm-metal", "mzCache-\nstyle", "Watermark\n(ours)", "Watermark\n+ KVThrift"]
+SHORT = ["Pure\nvllm-metal", "mzCache-\nstyle", "Watermark\nonly", "Ours (Watermark\n+ KVThrift)"]
 INK, INK2, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e2dc", "#fcfcfb"
 
 

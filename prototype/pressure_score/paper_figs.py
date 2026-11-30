@@ -1,5 +1,5 @@
 """Paper figures (NeurIPS / ICML style) for the four-strategy comparison: pure vllm-metal,
-mzCache-style, watermark (ours), watermark + KVThrift scoring (real.md 7.13-7.19).
+mzCache-style, watermark only, ours (watermark + KVThrift scoring) (real.md 7.13-7.19).
 
     python -m pressure_score.paper_figs [pressure_score/results/policy_1b]
 
@@ -28,7 +28,7 @@ from .fig_compare4 import STRATEGIES, find_runs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHORT = {"Pure vllm-metal": "vLLM-Metal", "mzCache-style": "mzCache-style",
-         "Watermark (ours)": "Watermark (ours)", "Watermark + KVThrift scoring": "Watermark + KVThrift (ours)"}
+         "Watermark only": "Watermark only", "Ours (Watermark + KVThrift)": "Ours (Watermark + KVThrift)"}
 COL1, COL2 = 3.25, 6.75
 
 
@@ -212,9 +212,9 @@ victim (64 MiB hot, 1 GiB cold, incompressible, revisited every 20 s); a second 
 ramps to 3 GiB of incompressible memory at 50 MiB/s from t = 180 s (dotted line). Seeds 1 and 2,
 each after a reboot. vLLM-Metal: `vllm serve` with a fixed paged KV pool of 16,384 tokens (2 GiB),
 no offloading. mzCache-style: release 15% / 25% of the KV when macOS pressure rises to warning /
-critical, LRU, FP16 to SSD, weights resident. Watermark (ours): release in 192 MiB batches whenever
+critical, LRU, FP16 to SSD, weights resident. Watermark only (ablation of ours): release in 192 MiB batches whenever
 free + inactive memory falls below a floor (10% of RAM) + 1 GiB reserve + the next turn's need,
-LRU, FP16 to SSD. Watermark + KVThrift: the same amounts, with the victim block and the action
+LRU, FP16 to SSD. Ours (Watermark + KVThrift): the same amounts, with the victim block and the action
 (store to SSD or drop) chosen by KVThrift's block value V = p(c - r) - W.
 
 **stop.pdf.** Time each run lasted before a safety stop (2 GiB swap written, or the 5 GB SSD write cap

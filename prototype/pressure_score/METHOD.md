@@ -1,4 +1,6 @@
-# 目前的方法：依 MiB 缺口分批釋放 KV（watermark）
+# 目前的方法：Watermark + KVThrift
+
+**放多少、什麼時候放**由 watermark 決定（依 MiB 缺口分批釋放，②③）；**放哪一塊、存到 SSD 還是丟掉**由 KVThrift 的 block 評分決定（④）。執行參數：`--policy watermark --victim-order value --admission value`。只用 watermark、LRU、一律存 SSD 的版本（`--policy watermark`）稱為 **Watermark only**，是消融對照。
 
 版本：branch `exp1-pressure-score`（2026-11-30）。這份取代 main（`67c770e`）上「score + 預算控制器 + 價值排序」的流程說明。那套程式（`ThriftPolicy` 的 maintain、`FeedbackController`、`pressure_score()`、回訪機率與價值模型）**仍在 repo 裡，但不屬於目前的方法**：1a 顯示手訂的 score 提前預警只有 2/28（avail 9/28、系統壓力等級 0/28），11-24 的 agent 先導也顯示回饋控制器在腳本壓力下無法判斷「放了有沒有用」。
 
@@ -16,7 +18,7 @@ controller 只在**安全點**檢查（引擎沒有在跑請求、MLX 的 buffer
 ① 讀 sampler 最後一列 → avail
 ② 算這一輪需要的空間 N 與離水位的距離 M
 ③ M ≤ 0 → 要放 ceil(−M / Q) 批；M > 0 → 不動
-④ 從最久沒用的對話開始，把 KV 寫到 SSD 後放掉（不含這一輪要用的對話）
+④ 依 KVThrift 評分挑 block：值得留的寫到 SSD，不值得的直接丟掉（不含這一輪要用的對話）
 ⑤ 這一輪照常執行；回來的對話由引擎自動從 SSD 讀回
 ```
 
@@ -90,7 +92,22 @@ M > 0  →  不放
 
 ---
 
-## ④ 先放誰、怎麼放（`ThriftPolicy.release`，admission always、LRU）
+## ④ 先放誰、怎麼放：KVThrift 的 block 評分（`ThriftPolicy.release`，`--victim-order value --admission value`，real.md 7.17）
+
+放多少、什麼時候放仍是 ②③ 的 watermark；每個 block 的處理：
+
+    V = p × (c − r) − W            p：block 被用到的機率（存活模型，依重播的思考時間擬合，H = 180 秒）
+                                   c：重算成本   r：讀回成本   W：寫入時間 + λ × bytes（λ 隨寫入額度用完而上升）
+    V > 0 寫 SSD，V ≤ 0 丟掉（回來時重算），依「每釋放 1 byte 的預期損失」由小到大排序
+
+| 參數 | 值 | 狀態 |
+|---|---|---|
+| α、β、讀寫速度 | 裝置 profile | 量測 |
+| 存活模型 S(x)、π0 | WildChat 回覆間隔 × 0.1，限制在 2–60 秒 | 擬合 |
+| H | 180 秒（1800 × 0.1） | 暫定 |
+| λ0、寫入額度 | 4 秒/GiB、每次執行 5 GB | 暫定 |
+
+**消融：Watermark only**（`--policy watermark`，admission always、LRU）：
 
 - **順序**：最久沒用的對話的 column 先放（`victim_order="lru"`；共用的 column 以使用它的對話中最近的時間為準）。
 - **排除**：這一輪要用的那段對話的所有 column。
@@ -104,18 +121,6 @@ M > 0  →  不放
 
 ---
 
-**選項：用 KVThrift 的 block 評分決定放哪個、放成什麼**（`--victim-order value --admission value`，real.md 7.17，測試中）。放多少、什麼時候放仍是 ②③ 的 watermark；只有 ④ 改成：
-
-    V = p × (c − r) − W            p：block 被用到的機率（存活模型，依重播的思考時間擬合，H = 180 秒）
-                                   c：重算成本   r：讀回成本   W：寫入時間 + λ × bytes（λ 隨寫入額度用完而上升）
-    V > 0 寫 SSD，V ≤ 0 丟掉（回來時重算），依「每釋放 1 byte 的預期損失」由小到大排序
-
-| 參數 | 值 | 狀態 |
-|---|---|---|
-| α、β、讀寫速度 | 裝置 profile | 量測 |
-| 存活模型 S(x)、π0 | WildChat 回覆間隔 × 0.1，限制在 2–60 秒 | 擬合 |
-| H | 180 秒（1800 × 0.1） | 暫定 |
-| λ0、寫入額度 | 4 秒/GiB、每次執行 5 GB | 暫定 |
 
 ## ⑤ 還原（對話回來時，引擎 `swapin_prefill`）
 
@@ -154,4 +159,6 @@ M > 0  →  不放
 | 訊號（1a） | 提前 2 秒預警：avail 9/28、手訂 score 2/28、系統壓力等級 0/28 |
 | watermark vs none（正式輪） | swap 減少 64–85%，低於水位的時間約減半，另一個 app 變快，恢復期慢存取 1681 / 686 → 348 / 296；首 token 延遲變化 −1% 到 +6% |
 | watermark vs mzCache 式（7.13） | app 開啟後低於水位 49.5 → 18.0、37.3 → 16.5 秒；swap 2050 → 1277、2057 → 318 MiB |
+| 我們的方法 vs Watermark only（正式輪，7.18） | SSD 寫入少 5–8%，撐到 545–553 秒沒碰到寫入上限（watermark only 481–496 秒碰到）；seed 1 swap 為 127% |
+| 壓力解除後回訪（7.21） | 我們的方法回訪 TTFT 2.45–4.89 秒（讀回；一段部分重算），直接丟掉 34–35 秒；壓力中 swap 706 / 0 MiB，丟掉 716 / 144 MiB |
 | 已知限制 | 其他程式需要的記憶體長時間超過可放的 KV 時，會反覆釋放並碰到 5 GB 寫入上限；閒置時 avail 會漏掉壓力（inactive 約 2.6–2.7 GiB 沒有被回收）；服務時的 swap 38/40 次發生在長 prompt 的請求中 |
