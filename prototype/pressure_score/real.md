@@ -695,6 +695,27 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 
 圖上看得到的一點：**純 vllm-metal 在 app 開啟前 avail 就只有約 1.3–2 GB，一直低於 F + R**，而且在基準期就寫了 150–660 MiB 的 swap。它在開始服務前就保留了固定的 KV pool，加上自己的程序負擔，所以同樣的負載一開始就比其他策略緊。
 
+### 7.19 論文式的圖與補充實驗（2026-11-30，執行前寫下）
+
+**圖的風格**（`paper_figs.py`，`results/20261130T150654Z_1b_paper_figs/`）：依 NeurIPS / ICML 的慣例，圖內不放標題或說明文字，說明寫在 `captions.md` 與本文；Times 字體、8 pt、單欄 3.25 吋與雙欄 6.75 吋、細線、灰色淺格線、圖例放在圖外上方；輸出向量 PDF 與 300 dpi PNG，每張圖的數字都有 CSV。四種策略的顏色固定（藍 = watermark、橘 = watermark + KVThrift、綠 = mzCache-style、黃 = vLLM-Metal），配色經 dataviz 驗證器檢查。
+- `stop.pdf`：每次執行撐了多久、因為什麼停止（單欄）。
+- `memory.pdf`：avail 與累計 swap 隨時間（seed 1、2，雙欄）。
+- `serving.pdf`：TTFT、TPOT、throughput、goodput（長條 = 兩個 seed 平均，誤差線 = 兩個 seed）。
+- `cdf.pdf`：所有回合的 TTFT（對數座標）與 TPOT 分布，對應 Mooncake 的 CDF 圖。
+
+**補充實驗 A：被釋放後回來的 TTFT（對應 mzCache 的主要實驗，Fig. 9）**，`restore_sweep.py`：
+- 8B，對話長度 2048、4096、8192 token（mzCache 用 8k–32k，但它的模型是 0.6–1.2B；8B 的 KV 每 token 128 KiB，8192 token = 1 GiB）。
+- 每段對話先 prefill，然後依「留在記憶體的比例」100%、75%、50%、25%、0% 釋放（後面的 block 先、block 內後面的層先，對應 mzCache 的 backward-out），清 MLX cache，再送 8 個 token 的問題並生成 1 個 token，量 TTFT 與它的組成（讀回的量、等待、重算的 token）。
+- 兩種釋放方式：**store**（寫 SSD、回來時讀回，與 prefill 重疊；我們的方法）與 **drop**（丟掉、回來時重算）。drop 只做到 4096 token（8192 token 每次重算約 1 分鐘）。每點重複 3 次。每種方式用一段新的對話，因為已有 SSD 副本的 block 在 drop 模式下會被免費放掉並讀回，看不到重算。
+- 已知限制：每次回來會在對話後面加 9 個 token（8 個問題 + 1 個生成），所以後面幾次的釋放會先放到這些新的小 block。1B plumbing 中 drop 在 75%、50% 留存時重算 0 個 token，可能就是這個原因，8B 結果要檢查 `recomputed_tokens` 是否隨釋放量增加。
+- 這不是記憶體壓力實驗：機器只有這個程式，量的是「把 KV 拿回來」的代價。
+
+**補充實驗 B：goodput 隨負載的變化（對應 Mooncake 的 throughput / goodput vs RPS 曲線）**：
+- 負載的旋鈕是同時進行的對話數 `--active`：2、4、6（已有）、8；其他設定與正式輪相同（另一個 app、受害程式、`--think-draw sequence`，才能用上已有的 active 6）。
+- 時間有限，先比 **watermark vs vLLM-Metal**，各 1 個 seed（seed 1），共 6 次新的執行（active 2、4、8 × 2 種策略）。每次約 12 分鐘。
+- 每個負載點報告：goodput、SLO 達成率、TTFT／TPOT 中位數，以及對其他程式的影響（app 開啟後低於 F + R 的秒數、swap）與停止時間。
+- 判定（只描述）：Mooncake 的形式是「在符合 SLO 的前提下能承受的最大負載」；我們同時看兩條曲線：LLM 的 goodput，以及其他程式的傷害。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）
