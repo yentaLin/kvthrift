@@ -575,6 +575,42 @@ seed 1 依 none → watermark → ttx，seed 2 依 ttx → watermark → none。
 4. **配對鍵**：原本只用 seed 與一段設定文字，可能把不同模型、不同受害程式設定的執行配在一起，同一組裡相同策略的第二次執行還會被默默覆蓋。現在以完整的工作量（模型、對話數、思考時間與抽法、app、受害程式、窗口、swap 上限、是否清 cache 等）分組；策略標籤包含它自己的參數（例如 `dynamic[tiers,weights,protect 5 s,T 0.25/token]`、`vllm-metal[kv 16384 tok]`），只在 app 開關多次時才把維持與關閉時間算進工作量；同一組重複的執行只保留第一次並列出。重跑全部既有執行：7.13 的 mzcache vs watermark 數字不變，新 controller（7.14）現在也會自動和正式輪配對。
 5. **server 子程序**：關閉時對整個 process group 送 SIGTERM，之後用 `pgrep -g` 確認，殘留的逐一 SIGKILL，結果記在 meta 的 `server_left_running`（應為空）；run_real 收到 SIGTERM 也會走到清理；啟動前若 port 已被佔用（上一次留下的 server）就拒絕執行。1B smoke：`server_left_running: []`，結束後沒有 vllm 程序。
 
+### 7.16 LLM 服務指標（2026-11-30，用既有的執行重算，沒有新實驗）
+
+報表（`compare_policy`）新增 LLM 服務端的指標，兩個引擎用同樣的邊界計算（7.15 審查修正 3）：
+
+| 指標 | 定義 |
+|---|---|
+| `ttft_user` | 回合開始（含我們的 controller 在請求前的釋放）到第一個 token |
+| `tpot` | 第一個到最後一個 token 的時間 ÷（生成 token 數 − 1） |
+| `e2e` | 回合開始到最後一個 token |
+| throughput | 每分鐘完成的輪數、每秒生成的 token、每秒新的 prompt token（`n_new` = 這一輪的 prompt 減去同一段對話上一輪的 prompt，也就是任何引擎都不可能快取的部分；第一輪為整個 prompt） |
+| **goodput** | 每分鐘**符合 SLO** 的輪數；`slo_attainment` = 符合的比例 |
+| 讀回的回合 | 我們的引擎中，這一輪有沒有從 SSD 讀回被放掉的 KV；分別列出兩者的 `ttft_user` 中位數（mzCache 論文的主要指標是「被釋放後回來的 TTFT」） |
+
+**SLO**（依 Mooncake 的做法，以「沒有干擾時」的倍數訂定，參考值與引擎無關）：
+- TTFT_ref = α × n_new + 0.5 秒，α = 該模型 prefill 每 token 的時間（裝置 profile，8B 為 7.84 ms）；
+- 一輪符合 SLO ⇔ `ttft_user` ≤ 2 × TTFT_ref，且 TPOT ≤ 160 ms；
+- 倍數的依據：兩次 none 在 app 開啟前的 59 輪（沒有另一個 app），`ttft_user` / TTFT_ref 中位數 1.13、p90 1.61；TPOT 中位數 78 ms、p95 94 ms。所以 2 倍大約是「沒有干擾時的 p90 再多一點餘裕」。
+- 另外列出 D1 vllm-metal 實驗用過的絕對 SLO（TTFT ≤ 2 秒、TPOT ≤ 200 ms）；這個負載的 prompt 很長，絕對 SLO 下所有策略都只有 16–31% 的輪數合格，參考用。
+- 倍數可用 `--slo-k-ttft`、`--slo-base-s`、`--slo-tpot-ms` 改變。
+
+**結果**（正式輪設定，慢 ramp；`results/20261130T044929Z_1b_llm_metrics/`）：
+
+| 策略 | TPOT 中位數（ms） | ttft_user 中位數（s） | SLO 達成率 | goodput（輪/分） |
+|---|---|---|---|---|
+| none | 79.1 / 79.3 | 4.40 / 3.93 | 0.947 / 0.902 | 9.00 / 8.89 |
+| watermark | 79.5 / 79.3 | 3.30 / 3.63 | 0.915 / 0.933 | 9.35 / 10.05 |
+| mzcache | 81.3 / 82.3 | 4.75 / 4.30 | 0.900 / 0.973 | 8.20 / 8.94 |
+| 新 controller | 80.0 / 81.3 | 3.92 / 3.93 | 0.921 / 0.934 | 8.84 / 9.85 |
+
+（seed 1 / seed 2，整次執行；跨策略比較時用共同時間的 paired.csv。）
+
+- **TPOT 幾乎不受影響**：所有策略都在 79–82 ms，釋放 KV 不會拖慢 decode。
+- **與 none 比**（共同時間）：watermark 的 `ttft_user` 中位數多 0.17、0.25 秒，goodput 9.00 → 9.00、8.89 → 9.38 輪/分，SLO 達成率 0.947 → 0.947、0.902 → 0.951。**保護其他程式的代價，在 LLM 服務指標上幾乎看不出來。**
+- **讀回的回合比較慢**：watermark 中需要從 SSD 讀回 KV 的回合，`ttft_user` 中位數 4.06 / 3.88 秒，沒有讀回的 2.68 / 3.49 秒。但讀回的多半是比較久沒用、也比較長的對話，兩者的 prompt 長度不同，這個差距不能全部歸給讀回。
+- 能撐多久仍是最大的差別：none 和 mzcache 在約 240–263 秒就因 swap 上限停止，watermark 約 480–500 秒（7.9、7.13）。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

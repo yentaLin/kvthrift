@@ -40,10 +40,32 @@ COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx"
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
         "slow_returns_after_app", "s_below_reserve_after_app", "swap_written_after_app_mib", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
         "llm_turns", "failed_requests", "ttft_median_s", "ttft_user_median_s", "ttft_user_p95_s", "tpot_median_ms",
-        "tpot_p95_ms", "e2e_median_s", "e2e_p95_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
+        "tpot_p95_ms", "e2e_median_s", "e2e_p95_s", "turns_per_min", "output_tok_per_s", "new_prompt_tok_per_s",
+        "goodput_turns_per_min", "slo_attainment", "goodput_abs_turns_per_min", "slo_abs_attainment",
+        "turns_restored", "ttft_user_restored_median_s", "ttft_user_resident_median_s", "early_releases", "watermark_releases", "cannot_keep_up_checks",
         "extra_batches_asked", "extra_released_mib", "checks_with_rate", "checks_with_shortfall", "reread_within_30s_mib",
         "kv_released_mib", "ssd_written_mib", "release_s", "release_s_turn", "restore_stall_s", "recomputed_tokens",
         "max_pressure_level", "mz_events", "mz_first_event_s"]
+
+
+# Serving SLOs (real.md 7.16).  Relative, as Mooncake sets them (multiples of an uncontended reference),
+# with an engine-independent reference so both engines are judged by the same bar:
+#   TTFT_ref = alpha * n_new + base     alpha = the model's prefill time per token (device profile),
+#   n_new = this turn's prompt minus the previous turn's prompt of the same conversation (the part no
+#   engine can have cached; the whole prompt on a conversation's first turn)
+#   a turn is good when ttft_user <= k_ttft * TTFT_ref and TPOT <= tpot_ms
+# plus the absolute SLO of the D1 vllm-metal runs (TTFT <= 2 s, TPOT <= 200 ms) for reference.
+SLO = {"k_ttft": 2.0, "base_s": 0.5, "tpot_ms": 160.0, "abs_ttft_s": 2.0, "abs_tpot_ms": 200.0}
+# k_ttft 2 and 160 ms: 2x the uncontended reference (59 turns of the two none runs before the app opens:
+# ttft_user / TTFT_ref median 1.13, p90 1.61; TPOT median 78 ms, p95 94 ms)
+
+
+def model_alpha(model: str) -> float:
+    path = os.path.join(HERE, "..", "results", f"device_profile_{model.split('/')[-1]}.json")
+    try:
+        return float(json.load(open(path))["alpha"])
+    except (OSError, KeyError, ValueError):
+        return np.nan
 
 
 def run_frames(d):
@@ -130,6 +152,9 @@ def metrics(d, upto_s=None):
     w = sig[(sig["t_mono"] >= t0) & (sig["t_mono"] <= end)]
     dt = float(np.median(np.diff(sig["t_mono"])))
     r = ret[(ret["t_mono"] >= t0) & (ret["t_mono"] <= end)]
+    if len(llm) and "conv" in llm and "prompt_tokens" in llm:
+        llm = llm.sort_values("t_mono")
+        llm["n_new_est"] = (llm["prompt_tokens"] - llm.groupby("conv")["prompt_tokens"].shift(1)).fillna(llm["prompt_tokens"])
     l_all = llm[(llm["t_mono"] >= t0) & (llm["t_mono"] <= end)]
     failed = (l_all["error"].fillna("").astype(str) != "") if "error" in l_all else pd.Series(False, index=l_all.index)
     l = l_all[~failed]                         # a failed request (vllm client error) is not a completed turn
@@ -171,6 +196,7 @@ def metrics(d, upto_s=None):
         "e2e_median_s": round(float(e2e.median()), 2) if len(l) else np.nan,
         "e2e_p95_s": round(float(e2e.quantile(0.95)), 2) if len(l) else np.nan,
         "prompt_tokens_served": int(l["prompt_tokens"].sum()) if len(l) else 0,
+        **serving(l, ttft_user, tpot, e2e, end - t0, s),
         "llm_wait_s": round(float(l["wait_s"].sum()), 1) if "wait_s" in l else 0.0,
         "max_pressure_level": int(w["level"].max()) if len(w) else 0,
         "kv_released_mib": round(float(get("freed_mib")), 0), "ssd_written_mib": round(float(get("written_mib")), 0),
@@ -227,6 +253,29 @@ def metrics(d, upto_s=None):
                    if (w["t_mono"] >= ta).any() else 0.0,
                    slow_returns_after_app=int((r.loc[r["t_mono"] >= ta, "p99_us"] > 1000).sum()),
                    s_below_reserve_after_app=round(float((w.loc[w["t_mono"] >= ta, "avail_mib"] < floor + reserve).sum() * dt), 1))
+    return out
+
+
+def serving(l, ttft_user, tpot, e2e, window_s: float, s: dict) -> dict:
+    """Throughput, goodput (SLO above) and the time to first token of turns whose KV had to come back."""
+    if not len(l) or window_s <= 0:
+        return {}
+    minutes = window_s / 60.0
+    ref = model_alpha(s.get("model", "")) * l["n_new_est"] + SLO["base_s"] if "n_new_est" in l else pd.Series(np.nan, index=l.index)
+    good = (ttft_user <= SLO["k_ttft"] * ref) & (tpot * 1e3 <= SLO["tpot_ms"])
+    good_abs = (ttft_user <= SLO["abs_ttft_s"]) & (tpot * 1e3 <= SLO["abs_tpot_ms"])
+    out = {"turns_per_min": round(len(l) / minutes, 2),
+           "output_tok_per_s": round(float(l["new_tokens"].sum()) / window_s, 2),
+           "new_prompt_tok_per_s": round(float(l["n_new_est"].sum()) / window_s, 1) if "n_new_est" in l else np.nan,
+           "goodput_turns_per_min": round(float(good.sum()) / minutes, 2) if ref.notna().any() else np.nan,
+           "slo_attainment": round(float(good.mean()), 3) if ref.notna().any() else np.nan,
+           "goodput_abs_turns_per_min": round(float(good_abs.sum()) / minutes, 2),
+           "slo_abs_attainment": round(float(good_abs.mean()), 3)}
+    if "restore_read_mib" in l:              # our engine: did this turn read released KV back from the SSD?
+        back = l["restore_read_mib"].fillna(0) > 0
+        out.update(turns_restored=int(back.sum()),
+                   ttft_user_restored_median_s=round(float(ttft_user[back].median()), 2) if back.any() else np.nan,
+                   ttft_user_resident_median_s=round(float(ttft_user[~back].median()), 2) if (~back).any() else np.nan)
     return out
 
 
@@ -343,7 +392,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=[os.path.join(HERE, "results", "policy")])
     ap.add_argument("--out-root", default=os.path.join(HERE, "results"))
+    ap.add_argument("--slo-k-ttft", type=float, default=SLO["k_ttft"])
+    ap.add_argument("--slo-base-s", type=float, default=SLO["base_s"])
+    ap.add_argument("--slo-tpot-ms", type=float, default=SLO["tpot_ms"])
     a = ap.parse_args()
+    SLO.update(k_ttft=a.slo_k_ttft, base_s=a.slo_base_s, tpot_ms=a.slo_tpot_ms)
     dirs = sorted({os.path.dirname(m) for p in a.paths for m in glob.glob(os.path.join(p, "**", "llm.csv"), recursive=True)})
     if not dirs:
         raise SystemExit("no real-workload runs found")
@@ -398,7 +451,7 @@ def main():
     if duplicates:
         print("not paired (same policy, seed and workload as an earlier run):", ", ".join(duplicates))
     json.dump({"experiment": "1a_policy_compare", "paths": a.paths, "runs": [os.path.basename(d) for d in dirs],
-               "not_paired_invalid": skipped, "not_paired_duplicate": duplicates, "skipped_unreadable": [list(b) for b in broken],
+               "not_paired_invalid": skipped, "not_paired_duplicate": duplicates, "slo": SLO, "skipped_unreadable": [list(b) for b in broken],
                "groups": [[str(x) for x in k] + [sorted(v)] for k, v in groups]},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
     figure(out, groups)
