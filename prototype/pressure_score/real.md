@@ -806,6 +806,50 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 
 **決定**：「放出去的時間點」受整體負載影響，不是只有 app。watermark 和 drop 用同一個規則，長對話在同樣的時機被釋放，所以兩組的回訪比較仍然成立（判定 1）。正式執行照此設定進行，報告中說明：這台 16 GB 機器上的 8B 在 app 開啟前就已在水位附近，app 增加壓力，但不是唯一觸發。
 
+### 7.21 結果（2026-11-30，A1–A12，8B，seed 1、2）
+
+全部 12 次有效（開始時 swap 0）。開始時壓縮器多半在 90–250 MiB，但 drop seed 2 是 573、No release seed 1 是 682、vLLM-Metal seed 2 是 537 MiB，高於其他次（沒有重開機）。圖：`results/relief_figs/20261130T185932Z_1b_timeline`（seed 1）、`…185934Z…`（seed 2）、`…185937Z…`（兩個 seed 的 returns.csv、returns.pdf）。
+
+**存活**（安全停止：swap 寫出超過 2 GiB）：
+
+| 策略 | seed 1 | seed 2 |
+|---|---|---|
+| No release | app 開啟後 1.9 秒停止（app 開啟前已寫出 1851 MiB swap） | app 開啟後 72 秒停止 |
+| vLLM-Metal | app 開啟後 52 秒停止 | app 開啟後 46 秒停止 |
+| mzCache 式 | app 開啟後 83 秒停止 | 跑完 |
+| watermark、drop、watermark + KVThrift | 跑完 | 跑完 |
+
+**回訪 TTFT**（兩段長對話，約 4100 tokens，新增 23–41 tokens；建立時約 34–37 秒）：
+
+| 策略 | seed 1 | seed 2 | 拿回的方式 |
+|---|---|---|---|
+| watermark | 2.48、3.10 | 2.88、2.85 | 各從 SSD 讀回 480 MiB |
+| drop | 34.9、34.2 | 35.2、34.1 | 各重算 3840 tokens |
+| watermark + KVThrift | 2.45、4.89 | 2.71、2.97 | 讀回；seed 1 有一段被丟掉 32 MiB、重算 256 tokens |
+| mzCache 式 | 停止，無資料 | 2.70（讀回 357 MiB）、2.83（還在記憶體） | |
+
+- **讀回幾乎沒有額外成本**：mzCache 式 seed 2 中 KV 還在記憶體的那段回訪是 2.83 秒，和讀回的 2.5–3.1 秒相同。讀回時的 stall 只有 7–9 ms（讀取和 prefill 重疊）。2.5–3 秒是我們的引擎接續一段 4k-token 對話的基本成本，原因待查。
+- 回訪期間：watermark 最低可用 2736 / 2742 MiB、沒有低於水位、swap 0；drop 最低 1862 / 2217 MiB、低於水位 3.2 / 3.0 秒、swap 195 / 142 MiB（重算本身也要記憶體）。
+- 長對話被放出去的時間：watermark 兩個 seed 都是一段在 app 開啟前、一段在 app 開啟期間；drop 兩段都在 app 開啟前。
+
+**分段**（只算 WildChat 回合；壓力前 → 壓力中 → 解除後）：
+
+| | TTFT 中位數 (s) | goodput (回合/分) | 壓力中低於水位 (s) | 壓力中 swap (MiB) | 恢復 (s) |
+|---|---|---|---|---|---|
+| watermark s1 | 4.09 → 4.80 → 2.46 | 6.3 → 10.1 → 9.5 | 6.3 | 573 | 22.4 |
+| drop s1 | 4.80 → 13.77 → 4.83 | 4.3 → 1.2 → 1.5 | 7.0 | 716 | 187.0 |
+| watermark s2 | 3.79 → 3.68 → 3.83 | 6.7 → 11.3 → 10.4 | 7.0 | 0 | 19.6 |
+| drop s2 | 3.78 → 12.03 → 11.08 | 6.7 → 1.2 → 1.2 | 4.0 | 144 | 96.4 |
+| KVThrift s1 / s2 | 3.95 → 4.42 → 3.18 / 3.86 → 3.71 → 4.29 | 6.0 → 9.5 → 9.2 / 6.7 → 11.3 → 8.8 | 4.2 / 8.0 | 706 / 0 | 26.5 / 22.5 |
+| mzCache s2 | 3.86 → 3.65 → 4.05 | 6.7 → 11.3 → 10.1 | 10.0 | 182 | 24.2 |
+
+TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–112 ms。
+
+**判定**：
+1. **讀回比重算快：成立（兩個 seed）。** watermark 回訪 TTFT 中位數 2.87 秒，drop 34.6 秒（約 12 倍）；watermark 都是讀回、drop 都是重算。7.20 判定 1 也成立：解除後與壓力前 TTFT 的比值 watermark 0.60 / 1.01、drop 1.01 / 2.93；恢復時間 watermark 22.4 / 19.6 秒，drop 187 / 96 秒。
+2. **保護不變差：部分成立。** 壓力中 swap：watermark 573 / 0 MiB，drop 716 / 144 MiB（成立）。低於水位秒數：seed 1 6.3 vs 7.0 秒（成立），seed 2 7.0 vs 4.0 秒（175%，不成立）。壓力中實際釋放量：watermark 3753 / 3120 MiB，drop 1146 / 1387 MiB；drop 的引擎大部分時間在重算（壓力中只完成 6–8 個回合，watermark 17–19 個），KV 長得慢。
+3. 描述：沒有釋放 KV 的 No release 和 vLLM-Metal 都在 app 關閉前碰到 swap 上限；mzCache 式 seed 1 也是。我們的三種 watermark 變體在兩個 seed 都撐過壓力並在解除後恢復。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。

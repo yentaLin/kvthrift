@@ -260,9 +260,42 @@ def figure(out, runs):
             seen.add(l)
             hh.append(h)
             ll.append(l)
-    fig.legend(hh, ll, loc="upper center", ncol=min(len(ll), 5), bbox_to_anchor=(0.5, 1.04), handlelength=1.4, columnspacing=1.0)
-    fig.tight_layout(h_pad=0.3, w_pad=0.8)
+    rows_ = -(-len(ll) // 6)
+    fig.tight_layout(h_pad=0.3, w_pad=0.8, rect=(0, 0, 1, 1 - 0.035 * rows_))   # room above the titles
+    fig.legend(hh, ll, loc="upper center", ncol=min(len(ll), 6), bbox_to_anchor=(0.5, 1.0), handlelength=1.4,
+               columnspacing=1.0)
     save(fig, out, "timeline")
+    plt.close(fig)
+
+
+def returns_figure(out, rt):
+    """Directed returns: TTFT of each return (log), one column per strategy, marker = what it found;
+    the dashed line is the median TTFT when the same conversations were first built."""
+    plt = paper_style()
+    strat = list(dict.fromkeys(rt["strategy"]))
+    fig, ax = plt.subplots(figsize=(3.25, 2.0))
+    for i, st in enumerate(strat):
+        x = rt[rt["strategy"] == st].copy()
+        x["xpos"] = i + (np.arange(len(x)) - (len(x) - 1) / 2) * 0.12   # every return of the strategy side by side
+        for kind, (mk, c) in TURN_KIND.items():
+            y = x[x["kind"] == kind]
+            if len(y):
+                ax.scatter(y["xpos"], y["ttft_s"], marker=mk, s=22, color=c, lw=0.4, edgecolor="0.1", zorder=3,
+                           label=kind)
+    ax.axhline(rt["prefill_ttft_s"].median(), color="0.4", ls="--", lw=0.7, label="first build")
+    ax.set_yscale("log")
+    ax.set_ylim(1, 2 * max(rt["ttft_s"].max(), rt["prefill_ttft_s"].max()))
+    ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.set_xticks(range(len(strat)))
+    ax.set_xticklabels([s_.replace(" (ours)", "") for s_ in strat], rotation=25, ha="right")
+    ax.set_ylabel("Return TTFT (s)")
+    h, l = ax.get_legend_handles_labels()
+    keep = dict(zip(l, h))
+    ax.legend(keep.values(), keep.keys(), loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False)
+    fig.tight_layout()
+    save(fig, out, "returns")
     plt.close(fig)
 
 
@@ -288,6 +321,8 @@ def main():
     ph.to_csv(os.path.join(out, "phases.csv"), index=False)
     rt = pd.DataFrame(rets)
     rt.to_csv(os.path.join(out, "returns.csv"), index=False)
+    if len(rt):
+        returns_figure(out, rt)
     figure(out, runs)
     json.dump({"experiment": "1b_timeline", "runs": [os.path.basename(d) for d in a.runs], "slo": SLO},
               open(os.path.join(out, "meta.json"), "w"), indent=2)
