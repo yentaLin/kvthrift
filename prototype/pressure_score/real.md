@@ -716,6 +716,40 @@ KV 格式仍是 FP16（引擎 compression 為 none，沒有 q8 壓縮）；保�
 - 每個負載點報告：goodput、SLO 達成率、TTFT／TPOT 中位數，以及對其他程式的影響（app 開啟後低於 F + R 的秒數、swap）與停止時間。
 - 判定（只描述）：Mooncake 的形式是「在符合 SLO 的前提下能承受的最大負載」；我們同時看兩條曲線：LLM 的 goodput，以及其他程式的傷害。
 
+### 7.20 壓力解除後把 KV 拿回來：時間軸實驗（2026-11-30，執行前寫下）
+
+**問題**：offload 到 SSD 最該證明的價值，是**壓力解除之後 KV 能很快拿回來，LLM 很快恢復正常回覆**；丟掉 KV 也能釋放記憶體，但回來時要重算。正式輪沒有測到這件事：另一個 app 開啟後一直佔著記憶體，執行在安全機制停止時就結束了。
+
+**情境**（一次執行裡走完整個過程）：
+
+    0-180 s     只有 LLM 與受害程式，KV 累積                         壓力前
+    180 s       另一個 app 以 50 MiB/s 長到 2 GiB，維持 60 秒         壓力中（LLM 放 KV）
+    約 281 s    app 關閉、記憶體還給系統（--app-close）               壓力解除
+    之後        LLM 繼續服務，對話陸續回來（拿回 KV）                  恢復期
+    施壓窗口 480 秒；其他設定同正式輪（8B、--active 6、受害程式不可壓縮、swap 上限 2 GiB），思考時間用 --think-draw per-turn
+
+**策略**：
+| 策略 | 參數 | 回來時怎麼拿回 KV |
+|---|---|---|
+| Watermark（ours） | `--policy watermark` | 從 SSD 讀回 |
+| **Watermark, drop**（新的對照） | `--policy watermark --admission never` | 重算：放的量與時間點完全相同，只差在丟掉而不是存 SSD |
+| Watermark + KVThrift | `--victim-order value --admission value` | 大多讀回，少數重算 |
+| vLLM-Metal | `--engine vllm` | 被淘汰的 prefix cache 重算 |
+| mzCache-style | `--policy mzcache` | 從 SSD 讀回 |
+
+優先順序：watermark vs watermark-drop（最直接回答「能把 KV 拿回來快多少」），再加 vLLM-Metal，最後 mzCache-style 與 KVThrift。
+
+**量測**（新增）：每一輪與每次檢查都記錄 KV 在哪裡：在記憶體、只在 SSD（STORED）、被丟掉（DROPPED）（`llm.csv`、`checks.csv` 的 `kv_*_mib`）。`timeline.py` 把同一條時間軸上的四列畫在一起：記憶體（available 與另一個 app）、KV 的位置（堆疊面積）、每一輪的 TTFT（依「KV 都在記憶體／從 SSD 讀回／部分重算」區分）與 TPOT，加上 5 輪的移動中位數；app 開啟期間加底色。`phases.csv` 依「壓力前／壓力中／解除後」三段算回合數、TTFT 中位數與 p90、TPOT、goodput、讀回量、重算的 token，以及**恢復時間**：app 關閉後，TTFT 移動中位數回到壓力前中位數 1.2 倍以內所需的秒數。
+
+**事先寫下的判定**（watermark vs watermark-drop，兩個 seed）：
+1. **讀回比重算快**：解除後 TTFT 中位數與壓力前的比值，watermark 比 drop 小；恢復時間比較短（drop 一直沒恢復也算）。
+2. **保護不變差**：壓力中低於 F + R 的秒數與 swap，watermark 不超過 drop 的 120%（兩者放的量相同，預期差不多）。
+3. 其他策略只描述。
+
+**校準**：先跑一次 watermark（seed 1），確認 (a) 壓力中確實有 KV 放到 SSD、(b) 解除後有讀回、(c) 沒有在解除前碰到 swap 上限。不符合就調整 app 大小或維持時間。
+
+**1B plumbing**（強迫一直在水位以下，app 256 MiB、維持 8 秒後關閉）：watermark 與 watermark-drop 都完整跑完；KV 的位置分別顯示為「在 SSD」與「被丟掉」，app 依序長滿、維持、關閉；`timeline.py` 產生圖與三段的指標。
+
 **Plumbing**（1B、施壓 40 秒、app 第 10 秒開啟、思考時間 WildChat、Q = 48 MiB）：ttx + 512 MiB ramp（100 MiB/s）與 watermark + 512 MiB step 都完整跑完；app.csv 記錄 grow → hold 與存取延遲，checks.csv 有 75 次閒置檢查與 5 次請求前檢查，`compare_policy` 能讀 checks.csv 與 app.csv。1B 機器有充足空間，所以沒有觸發釋放（預期中）；另一次 watermark plumbing（R = 20000 MiB 強迫釋放）確認閒置檢查會釋放、回來時讀回、沒有重算。
 
 ## 5. Plumbing（2026-11-28）

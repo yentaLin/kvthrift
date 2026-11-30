@@ -45,6 +45,8 @@ def main():
     ap.add_argument("--episodes", type=int, default=1, help="open/close cycles (1: open once and hold to the end)")
     ap.add_argument("--hold-s", type=float, default=20.0, help="episodes > 1: seconds held once full")
     ap.add_argument("--off-s", type=float, default=30.0, help="episodes > 1: seconds closed between episodes")
+    ap.add_argument("--close", action="store_true",
+                    help="with one episode: close after --hold-s and stay closed (pressure relief, real.md 7.20)")
     ap.add_argument("--touch-every-s", type=float, default=1.0)
     ap.add_argument("--touch-pages", type=int, default=500)
     ap.add_argument("--timeout", type=float, default=900.0, help="exit on its own after this many seconds")
@@ -84,7 +86,7 @@ def main():
                     phase, t_phase = "hold", time.monotonic()
                     we.writerow([f"{t_phase:.6f}", episode, "full"])
                     ev.flush()
-            elif phase == "hold" and a.episodes > 1 and now - t_phase >= a.hold_s:
+            elif phase == "hold" and (a.episodes > 1 or a.close) and now - t_phase >= a.hold_s:
                 chunks.clear()                              # the app closes: its memory goes back
                 gc.collect()
                 phase, t_phase = "off", time.monotonic()

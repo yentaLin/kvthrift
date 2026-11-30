@@ -123,6 +123,8 @@ def main():
     ap.add_argument("--app-episodes", type=int, default=1, help="open/close cycles of the other app")
     ap.add_argument("--app-hold-s", type=float, default=20.0)
     ap.add_argument("--app-off-s", type=float, default=30.0)
+    ap.add_argument("--app-close", action="store_true",
+                    help="the other app closes after --app-hold-s and stays closed: pressure relief (real.md 7.20)")
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none")
     ap.add_argument("--engine", choices=["mzmac", "vllm"], default="mzmac",
                     help="vllm: a `vllm serve` (vllm-metal) server replays the same WildChat turns (vllm_load.py); "
@@ -141,7 +143,7 @@ def main():
     ap.add_argument("--r-slopes", type=int, default=3)
     ap.add_argument("--tiers", action="store_true")
     ap.add_argument("--victim-order", choices=["lru", "value"], default="lru")
-    ap.add_argument("--admission", choices=["always", "value"], default="always")
+    ap.add_argument("--admission", choices=["always", "value", "never"], default="always")
     ap.add_argument("--allow-weights", action="store_true")
     ap.add_argument("--resume-wait-s", type=float, default=30.0)
     ap.add_argument("--batch-mib", type=float, default=192.0)
@@ -189,6 +191,7 @@ def main():
     if a.app != "none":
         vtag += f"_app{a.app}{a.app_mib}" + (f"at{a.app_rate_mibps:g}" if a.app == "ramp" else "")
         vtag += f"x{a.app_episodes}" if a.app_episodes > 1 else ""
+        vtag += f"close{a.app_hold_s:g}" if a.app_close else ""
     if a.think != "none":
         vtag += f"_think{a.think}"
     name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
@@ -298,7 +301,7 @@ def main():
                                         "--rate-mibps", str(a.app_rate_mibps), "--timeout", str(a.window_s + 60),
                                         "--episodes", str(a.app_episodes), "--hold-s", str(a.app_hold_s),
                                         "--off-s", str(a.app_off_s),
-                                        "--out", os.path.join(run, "app.csv")],
+                                        "--out", os.path.join(run, "app.csv")] + (["--close"] if a.app_close else []),
                                        cwd=PROTOTYPE, env=env, stdout=subprocess.PIPE, text=True)
                 meta["app_pid"] = int(wait_ready(app, "app").split()[1])
                 phase("app")

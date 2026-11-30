@@ -47,8 +47,24 @@ WILDCHAT = os.environ.get("WILDCHAT_PARQUET", os.path.join(
 FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", "ctx_tokens",
           "kv_resident_mib", "footprint_mib", "ttft_s", "total_s",
           "t_start", "avail_mib", "need_mib", "deficit_mib", "freed_mib", "written_mib", "release_s",
-          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s"]
+          "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s",
+          "kv_full_mib", "kv_stored_mib", "kv_dropped_mib"]
 GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
+
+
+def kv_state_mib(kv) -> dict:
+    """Where the conversations' KV is: in memory, only on the SSD (STORED), or gone (DROPPED, to be
+    recomputed).  kv_full = all of it, as if every cell were in memory (each shared column once)."""
+    from mzmac.types import KVState
+    stored = dropped = 0
+    for col in kv.columns.values():
+        cell = kv.cell_bytes(col.n)
+        for e in col.entries:
+            if e.state == KVState.STORED:
+                stored += cell
+            elif e.state == KVState.DROPPED:
+                dropped += cell
+    return {"kv_full_mib": kv.full_bytes() / 2**20, "kv_stored_mib": stored / 2**20, "kv_dropped_mib": dropped / 2**20}
 
 
 class DeficitRule:
@@ -119,6 +135,7 @@ class BatchController:
               "released_ctxs", "level", "need_full_mib", "weights_loaded_mib", "weights_unloaded_mib",
               "weights_out_mib", "unload_s", "weights_blocked", "weights_reloaded_mib", "resumed_without_room",
               "stored_cells", "stored_clean_cells", "dropped_cols", "write_price_s_per_gib",
+              "kv_resident_after_mib", "kv_full_mib", "kv_stored_mib", "kv_dropped_mib",
               "transient_mib", "weights_deferred_mib"]
 
     def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0,
@@ -212,6 +229,7 @@ class BatchController:
         if changed:
             self.rule.released()
         self.prev_w_out = self.weights_mib()[1]
+        out.update(kv_resident_after_mib=kv.resident_bytes() / 2**20, **kv_state_mib(kv))
         self.w.writerow({k: out.get(k) for k in self.FIELDS})
         self.log.flush()
         return out
@@ -348,6 +366,7 @@ class MzController:
                "release_mib": ev["need"] / 2**20 if ev else 0.0,
                "freed_mib": st.freed_bytes / 2**20 if st else 0.0, "written_mib": st.written_bytes / 2**20 if st else 0.0,
                "release_s": time.perf_counter() - t0 if st else 0.0}
+        out.update(kv_resident_after_mib=kv.resident_bytes() / 2**20, **kv_state_mib(kv))
         self.w.writerow({k: out.get(k, "") for k in self.w.fieldnames})
         self.log.flush()
         return out
@@ -466,8 +485,8 @@ def main():
     ap.add_argument("--tiers", action="store_true", help="batch policies: levels 2 and 3 (batch_rule.py)")
     ap.add_argument("--victim-order", choices=["lru", "value"], default="lru",
                     help="batch policies: which KV block goes first; value = KVThrift's block value (real.md 7.17)")
-    ap.add_argument("--admission", choices=["always", "value"], default="always",
-                    help="batch policies: always write to the SSD, or KVThrift's value: store if V > 0, else drop")
+    ap.add_argument("--admission", choices=["always", "value", "never"], default="always",
+                    help="batch policies: always write to the SSD, never (drop: recompute on return), or KVThrift value")
     ap.add_argument("--mz-step-warn", type=float, default=0.15, help="mzcache: share of the full KV owed at warning")
     ap.add_argument("--mz-step-critical", type=float, default=0.25, help="mzcache: share owed at critical")
     ap.add_argument("--allow-weights", action="store_true", help="level 3 may unload weight layers (needs --tiers)")
@@ -569,7 +588,7 @@ def main():
                             "t_mono": time.monotonic(), "conv": c["i"], "conv_hash": c["hash"], "turn": c["turn"],
                             "prompt_tokens": len(toks), "new_tokens": len(r.tokens),
                             "ctx_tokens": sum(len(x.tokens) for x in eng.kv.contexts.values()),
-                            "kv_resident_mib": eng.kv.resident_bytes() / 2**20,
+                            "kv_resident_mib": eng.kv.resident_bytes() / 2**20, **kv_state_mib(eng.kv),
                             "footprint_mib": osmem.footprint() / 2**20, "ttft_s": r.ttft_s, "total_s": r.total_s})
                 f.flush()
                 if hasattr(rule, "after"):
