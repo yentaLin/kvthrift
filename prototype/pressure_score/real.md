@@ -897,6 +897,21 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 
 **8B 校準第 2 次**（我們的方法、seed 1、swap 上限 8 GiB；`agent/20261201T012418Z_…_agents4_r1`，commit 2eb7f9b）：**通過，可比較**。起始 swap 0；app 第 120–221 秒，4 個 agent 都在執行；42/42 步全部成功，生成數全部等於計畫。makespan **430.8 s**、平均完成 389.5 s；4 個 agent 的排隊時間 227–302 s，遠大於工具時間 10–21 s。讀回 6.6 GiB、重算 2,304 tokens（agent 1 有 KV 被 KVThrift 丟掉）；SSD 寫入 1.8 GiB；swap 寫出 2,565 MiB，其中 1.6 GiB 是 app 關閉後（第 300–400 秒，context 長到 5–6k tokens 時）寫出的。
 
+**Seed 1 配對：全部存 SSD**（`agent/20261201T020912Z_…`，commit c3ac2ab，起始 swap 0，42/42 步、生成數全部相符，可比較）：
+
+| | 我們的方法 | 全部存 SSD |
+|---|---|---|
+| makespan | 430.8 s | 408.6 s |
+| 平均完成時間 | 389.5 s | 372.9 s |
+| 讀回 | 6.6 GiB | 7.0 GiB |
+| 重算 tokens | 2,304 | 0 |
+| SSD 寫入 | 1.8 GiB | 2.5 GiB（我們少 27%） |
+| swap 寫出 | 2,565 MiB | 2,284 MiB（我們多 12%） |
+
+- 判定 3（seed 1）**成立**：makespan 差 +5.4%，在 10% 以內。
+- 差距幾乎全來自 agent 1：KVThrift 丟掉它的部分 KV，回訪時重算 2,304 tokens，服務時間 137.5 vs 111.6 s，完成時間慢 22 s；其他 3 個 agent 的完成時間差在 1–23 s 內，且來自排隊順序。
+- agent 幾乎一定會回來，丟掉 KV 只會付出重算的代價；KVThrift 省下 27% 的 SSD 寫入，代價是 5% 的 makespan。
+
 **修訂（2026-11-30，任何 8B 執行之前）**：不跑「全部丟掉」，判定 1 取消。理由：存 SSD vs 丟掉在壓力解除實驗（7.21）已經量過（回訪讀回 2.8 s vs 重算 34.6 s）；agent 的 context 是 4–6k tokens，依 α = 7.84 ms/token，每次重算約 30–45 s，結果可以預期，不值得佔用執行時間。這組只比我們的方法、全部存 SSD、No release、vLLM-Metal（mzCache 式選做）。
 
 **1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB）：第一次開始時 swap 只有 78.9 MiB，是執行中新寫出 1,084 MiB swap 才碰到 1 GiB 上限而停止（更正：先前寫成「機器已有 2.8 GB swap」有誤）。放寬到 8 GiB 後的兩次，開始時 swap 是 2.8 / 2.7 GiB，被標為 `valid: false`，只能當接線證據。兩個 agent 分別 10、9 步都做完；讀回約 1.4 GiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。
