@@ -45,6 +45,7 @@ import subprocess
 import sys
 import time
 
+from . import agent_trace
 from mzmac import osmem
 
 from .run_control import MiB, SamplerTail, git, machine_state, on_ac, stop_child, wait_ready
@@ -132,6 +133,7 @@ def main():
     ap.add_argument("--return-delay-s", type=float, default=5.0)
     ap.add_argument("--return-build-s", type=float, default=0.0,
                     help="seconds into the pressure window when the long conversations are built (real.md 7.21)")
+    agent_trace.add_args(ap)
     ap.add_argument("--policy", choices=["none", "deficit", "watermark", "ttx", "dynamic", "mzcache"], default="none")
     ap.add_argument("--engine", choices=["mzmac", "vllm"], default="mzmac",
                     help="vllm: a `vllm serve` (vllm-metal) server replays the same WildChat turns (vllm_load.py); "
@@ -189,6 +191,9 @@ def main():
         a.policy = "vllm-metal"
         if a.load_timeout_s < 600:
             a.load_timeout_s = 600.0                      # vllm serve loads and profiles before /health answers
+    if a.workload == "swe-agent":
+        a.active = a.agents                               # every agent runs from the start; the run ends when all are done
+        a.return_convs = 0
     if a.return_convs and not a.app_close:
         ap.error("--return-convs needs --app-close (the returns are sent after the app closed)")
     if not a.allow_battery and not on_ac():
@@ -203,7 +208,9 @@ def main():
         vtag += f"close{a.app_hold_s:g}" if a.app_close else ""
         vtag += f"_ret{a.return_convs}x{a.return_tokens}" if a.return_convs else ""
         vtag += f"b{a.return_build_s:g}" if a.return_convs and a.return_build_s else ""
-    if a.think != "none":
+    if a.workload == "swe-agent":
+        vtag += f"_agents{a.agents}"
+    elif a.think != "none":
         vtag += f"_think{a.think}"
     name = f"{ts}_1a_real_llm_{tag}_{a.policy}_s{a.seed}_{vtag}_r{a.rep}"
     run = os.path.join(a.out_root, name)
@@ -259,7 +266,11 @@ def main():
                                        "--think-draw", a.think_draw,
                                        "--load-timeout-s", str(a.load_timeout_s), "--out", os.path.join(run, "llm.csv")]
                                       + ["--return-convs", str(a.return_convs), "--return-tokens", str(a.return_tokens),
-                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")],
+                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")]
+                                  + ["--workload", a.workload, "--agents", str(a.agents), "--agent-min-steps", str(a.agent_min_steps),
+                                    "--agent-max-steps", str(a.agent_max_steps), "--agent-max-tokens", str(a.agent_max_tokens),
+                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap),
+                                    "--return-model-seeds", *map(str, a.return_model_seeds)],
                                       cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         else:
@@ -282,7 +293,11 @@ def main():
                                    "--mz-step-warn", str(a.mz_step_warn), "--mz-step-critical", str(a.mz_step_critical)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else [])
                                   + ["--return-convs", str(a.return_convs), "--return-tokens", str(a.return_tokens),
-                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")],
+                                    "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")]
+                                  + ["--workload", a.workload, "--agents", str(a.agents), "--agent-min-steps", str(a.agent_min_steps),
+                                    "--agent-max-steps", str(a.agent_max_steps), "--agent-max-tokens", str(a.agent_max_tokens),
+                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap),
+                                    "--return-model-seeds", *map(str, a.return_model_seeds)],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()
@@ -339,6 +354,9 @@ def main():
                 err = open(os.path.join(run, "llm_stderr.log")).read().strip().splitlines()
                 last = err[-1] if err else ""
                 meta["engine_exit"] = f"engine exited with code {engine.returncode}: {last[:300] or 'conversations used up?'}"
+                if a.workload == "swe-agent" and engine.returncode == 0:
+                    # the client ran out of work; whether every planned step succeeded is checked by agent_report
+                    meta["client_finished"], meta["client_finished_t_mono"] = True, time.monotonic()
                 break
             if reason:
                 break
