@@ -12,11 +12,17 @@ workload planned) and llm.csv (what was served; failed requests do not count):
                    in every run)
     queue_s        waiting for the engine, which serves one request at a time: before the first step
                    (request sent - arrival) and before each later step (request sent - tool returned)
-    short_gens     steps that generated fewer tokens than planned (should be 0: EOS is ignored)
+    gen_mismatch   steps whose generated token count differs from the plan (fewer or more; should be 0)
     read_back_mib, recomputed_tokens, stall_s   restores and recomputes of its KV
 completion_s = service_s + tool_s + queue_s (up to the turn-end cache clear).
-Per run: all_agents_done (every agent complete and no safety stop), makespan (arrival -> last token of
-the last agent) and mean completion, only when all agents are done; swap written and SSD written.
+Per run:
+    all_steps_ok   every agent complete (every planned step served without error) and no safety stop
+    gen_exact      every step generated exactly the planned number of tokens
+    valid          the run's start state passed (meta valid; e.g. less than 1 GiB of swap in use)
+    comparable     all three: only these runs are a fixed amount of work under fair conditions
+    makespan_s / mean_completion_s   only for comparable runs (arrival -> last token of the last agent);
+    raw_makespan_s is kept for every run whose agents all finished, as plumbing evidence
+Figures use comparable runs only (excluded runs are listed in runs.csv with the reason).
 
 Figure (gantt.pdf/png): one panel per run, one lane per agent; a bar per LLM step from request to
 last token, coloured by what the step found (KV in memory / read back / partly recomputed / unknown
@@ -61,7 +67,7 @@ def analyse(d):
             g["queue_s"] = (g["t"] - ready).clip(lower=0)
             g["service_s"] = g["t_done"] - g["t"]
             want = pl.set_index("step")["gen_tokens"]
-            g["short"] = g["new_tokens"] < g["turn"].map(want)
+            g["mismatch"] = g["new_tokens"] != g["turn"].map(want)
         for _, x in g.iterrows():
             steps.append({"run": runname, "strategy": name, "seed": r["s"].get("seed"), "agent": x["conv_hash"],
                           "step": int(x["turn"]), "t_start": round(x["t"], 3), "t_done": round(x["t_done"], 3),
@@ -76,19 +82,28 @@ def analyse(d):
                        "last_done_s": round(g["t_done"].iloc[-1], 2) if len(g) else np.nan,
                        "completion_s": round(g["t_done"].iloc[-1] - arrival, 2) if complete else np.nan,
                        "service_s": round(col("service_s"), 2), "queue_s": round(col("queue_s"), 2),
-                       "tool_s": round(col("think_s"), 2), "short_gens": int(g["short"].sum()) if len(g) else 0,
+                       "tool_s": round(col("think_s"), 2), "gen_mismatch": int(g["mismatch"].sum()) if len(g) else 0,
                        "read_back_mib": round(col("restore_read_mib"), 1),
                        "recomputed_tokens": int(col("recomputed_tokens")), "stall_s": round(col("stall_s"), 3)})
     ag = pd.DataFrame(agents)
     done = bool(len(ag)) and bool(ag["complete"].all()) and not meta.get("abort_reason")
+    exact = bool(len(ag)) and int(ag["gen_mismatch"].sum()) == 0
+    valid = bool(meta.get("valid", True))
+    comparable = done and exact and valid
+    why = [x for x, bad in ((f"safety stop: {meta.get('abort_reason')}", bool(meta.get("abort_reason"))),
+                            (f"agents complete {int(ag['complete'].sum())}/{len(ag)}", not bool(ag["complete"].all()) if len(ag) else True),
+                            (f"{int(ag['gen_mismatch'].sum())} steps with a generation length off plan", not exact),
+                            ("invalid start: " + "; ".join(meta.get("invalid_reasons") or []), not valid)) if bad]
+    raw = round(ag["last_done_s"].max() - arrival, 1) if done else np.nan
     sw = r["swap_at"](r["end"]) - r["swap_at"](0.0)
     run = {"run": runname, "strategy": name, "seed": r["s"].get("seed"),
-           "all_agents_done": done, "agents_complete": f"{int(ag['complete'].sum())}/{len(ag)}",
-           "safety_stop": meta.get("abort_reason") or "",
-           "makespan_s": round(ag["last_done_s"].max() - arrival, 1) if done else np.nan,
-           "mean_completion_s": round(ag["completion_s"].mean(), 1) if done else np.nan,
+           "comparable": comparable, "all_steps_ok": done, "gen_exact": exact, "valid": valid,
+           "excluded_because": " | ".join(why), "agents_complete": f"{int(ag['complete'].sum())}/{len(ag)}",
+           "makespan_s": raw if comparable else np.nan,
+           "mean_completion_s": round(ag["completion_s"].mean(), 1) if comparable else np.nan,
+           "raw_makespan_s": raw,
            "steps_served": int(ag["steps_done"].sum()), "steps_planned": int(ag["planned_steps"].sum()),
-           "short_gens": int(ag["short_gens"].sum()), "queue_s_total": round(ag["queue_s"].sum(), 1),
+           "gen_mismatch": int(ag["gen_mismatch"].sum()), "queue_s_total": round(ag["queue_s"].sum(), 1),
            "read_back_mib": round(ag["read_back_mib"].sum(), 0), "recomputed_tokens": int(ag["recomputed_tokens"].sum()),
            "swap_written_mib": round(sw, 0),
            "ssd_written_mib": round(float(r["checks"]["written_mib"].fillna(0).sum()), 0)
@@ -118,7 +133,8 @@ def gantt(plt, out, results):
         ax.set_yticklabels([f"agent {i + 1}" for i in range(len(lanes))])
         ax.set_ylim(-0.6, len(lanes) - 0.4)
         ax.invert_yaxis()
-        ax.set_title(f"{run['strategy']} (seed {run['seed']})", loc="left", pad=2)
+        ax.set_title(f"{run['strategy']} (seed {run['seed']})" + ("" if run["comparable"] else " [EXCLUDED]"),
+                     loc="left", pad=2)
         ax.grid(axis="y", visible=False)
         ax.set_xlim(0, xmax)
     axes[-1, 0].set_xlabel("Time (s)")
@@ -136,19 +152,19 @@ def gantt(plt, out, results):
 
 def makespan_fig(plt, out, runs):
     df = pd.DataFrame(runs)
+    df = df[df["comparable"]]
+    if not len(df):
+        return
     strat = list(dict.fromkeys(df["strategy"]))
     fig, ax = plt.subplots(figsize=(3.25, 1.9))
     for i, s in enumerate(strat):
         x = df[df["strategy"] == s]
-        done = x[x["all_agents_done"]]
+        done = x
         if len(done):
             ax.bar(i, done["makespan_s"].mean(), width=0.6, color="#2a78d6", alpha=0.3, lw=0)
             ax.scatter([i] * len(done), done["makespan_s"], s=12, color="#2a78d6", zorder=3, label="makespan")
             ax.scatter([i + 0.15] * len(done), done["mean_completion_s"], s=12, marker="D", color="#eb6834", zorder=3,
                        label="mean completion")
-        for _ in x[~x["all_agents_done"]].itertuples():
-            ax.text(i, ax.get_ylim()[1] * 0.05 if ax.get_ylim()[1] > 1 else 5, "stopped", ha="center", fontsize=6,
-                    color="#B03A2E", rotation=90)
     ax.set_xticks(range(len(strat)))
     ax.set_xticklabels(strat, rotation=25, ha="right")
     ax.set_ylabel("Time (s)")
@@ -164,6 +180,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--out-root", default=os.path.join(HERE, "results"))
+    ap.add_argument("--include-excluded", action="store_true",
+                    help="draw the gantt for runs that are not comparable too (plumbing only; titles say so)")
     a = ap.parse_args()
     results = [analyse(d) for d in a.runs]
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1b_agent_report")
@@ -174,7 +192,11 @@ def main():
     runs = [x for _, _, _, x in results]
     pd.DataFrame(runs).to_csv(os.path.join(out, "runs.csv"), index=False)
     plt = paper_style()
-    gantt(plt, out, results)
+    shown = [x for x in results if x[3]["comparable"] or a.include_excluded]
+    if shown:
+        gantt(plt, out, shown)
+    else:
+        print("no comparable run: no gantt (use --include-excluded for plumbing runs)")
     makespan_fig(plt, out, runs)
     json.dump({"experiment": "1b_agent_report", "runs": [os.path.basename(d.rstrip("/")) for d in a.runs]},
               open(os.path.join(out, "meta.json"), "w"), indent=2)

@@ -156,6 +156,9 @@ def add_args(ap):
     ap.add_argument("--agent-max-tokens", type=int, default=6144)
     ap.add_argument("--tool-delay-scale", type=float, default=1.0)
     ap.add_argument("--gen-cap", type=int, default=64, help="swe-agent: generate min(recorded reply, this) tokens")
+    ap.add_argument("--return-model-seeds", type=int, nargs="+", default=[1, 2],
+                    help="swe-agent: KVThrift's return model excludes the issues replayed under every one of these "
+                         "seeds and is drawn with seed 0, so all runs share one frozen model")
 
 
 def heldout_gaps(seed: int, exclude: set, scale: float = 1.0, path: str = SWE_AGENT, model: str = AGENT_MODEL) -> tuple:
@@ -186,6 +189,13 @@ def workload(a, tokenizer):
     agents = load_agents(tokenizer, a.agents, a.seed, a.agent_min_steps, a.agent_max_steps, a.agent_max_tokens,
                          a.tool_delay_scale)
     a._agents = agents
+    if a.seed not in a.return_model_seeds:
+        raise SystemExit(f"--seed {a.seed} is not in --return-model-seeds {a.return_model_seeds}: its issues "
+                         "would be in the return model's fitting data")
+    a._test_issues = {ag.hash[4:] for sd in a.return_model_seeds
+                      for ag in (agents if sd == a.seed else
+                                 load_agents(tokenizer, a.agents, sd, a.agent_min_steps, a.agent_max_steps,
+                                             a.agent_max_tokens, a.tool_delay_scale))}
     gen = lambda conv, step: max(1, min(a.gen_cap, agents[conv].reply_tokens[step]))   # noqa: E731
     import csv
     with open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "agents_plan.csv"), "w", newline="") as f:

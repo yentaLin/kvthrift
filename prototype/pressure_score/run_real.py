@@ -269,7 +269,8 @@ def main():
                                     "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")]
                                   + ["--workload", a.workload, "--agents", str(a.agents), "--agent-min-steps", str(a.agent_min_steps),
                                     "--agent-max-steps", str(a.agent_max_steps), "--agent-max-tokens", str(a.agent_max_tokens),
-                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap)],
+                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap),
+                                    "--return-model-seeds", *map(str, a.return_model_seeds)],
                                       cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         else:
@@ -295,7 +296,8 @@ def main():
                                     "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")]
                                   + ["--workload", a.workload, "--agents", str(a.agents), "--agent-min-steps", str(a.agent_min_steps),
                                     "--agent-max-steps", str(a.agent_max_steps), "--agent-max-tokens", str(a.agent_max_tokens),
-                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap)],
+                                    "--tool-delay-scale", str(a.tool_delay_scale), "--gen-cap", str(a.gen_cap),
+                                    "--return-model-seeds", *map(str, a.return_model_seeds)],
                                   cwd=PROTOTYPE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=open(os.path.join(run, "llm_stderr.log"), "w"), text=True)
         ready = wait_ready(engine, "engine", timeout_s=a.load_timeout_s).split()

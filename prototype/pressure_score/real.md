@@ -881,6 +881,10 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 3. **KVThrift vs 全部存 SSD**：makespan 相差不超過 10%（agent 幾乎一定會回來，預期 KVThrift 幾乎全部存起來，兩者接近）。SSD 寫入只描述。
 4. mzCache 式只描述。
 
+**報表的合格條件（2026-11-30，第二次審查，任何 8B 執行之前）**：
+- `agent_report` 分開記錄：`all_steps_ok`（每個 agent 的每一步都成功、沒有安全停止）、`gen_exact`（每一步實際生成數**等於**計畫，多或少都算不符）、`valid`（起始狀態合格，例如 swap < 1 GiB）。三者都成立才是 `comparable`；只有 comparable 的執行給 `makespan_s` 和平均完成時間，並畫進圖。其他執行保留 `raw_makespan_s` 與 `excluded_because`，只當接線證據；關鍵路徑圖預設不畫，`--include-excluded` 才畫並在標題標 `[EXCLUDED]`。驗證：起始 swap 2.7 GiB 的 1B 執行被排除（invalid start）；把一步的生成數加 1，`gen_exact = False` 並被排除。
+- **一份凍結的回訪模型**：KVThrift 的回訪模型排除 seed 1、2 所有測試 issue（`--return-model-seeds 1 2`，5 個 issue），用 seed 0 的工具時間抽樣，在其餘 333 條 swe-agent-llama-8b 軌跡（11,267 個工具間隔）上擬合；兩個 seed 用的是同一份模型（已核對擬合資料完全相同）。注意：兩個 seed 選到的 issue 有 3 個重疊（同一個 issue 的不同軌跡），因為 8–12 步、≤ 6,144 tokens 的候選不多。
+
 **修訂（2026-11-30，任何 8B 執行之前）**：不跑「全部丟掉」，判定 1 取消。理由：存 SSD vs 丟掉在壓力解除實驗（7.21）已經量過（回訪讀回 2.8 s vs 重算 34.6 s）；agent 的 context 是 4–6k tokens，依 α = 7.84 ms/token，每次重算約 30–45 s，結果可以預期，不值得佔用執行時間。這組只比我們的方法、全部存 SSD、No release、vLLM-Metal（mzCache 式選做）。
 
 **1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB）：第一次開始時 swap 只有 78.9 MiB，是執行中新寫出 1,084 MiB swap 才碰到 1 GiB 上限而停止（更正：先前寫成「機器已有 2.8 GB swap」有誤）。放寬到 8 GiB 後的兩次，開始時 swap 是 2.8 / 2.7 GiB，被標為 `valid: false`，只能當接線證據。兩個 agent 分別 10、9 步都做完；讀回約 1.4 GiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。

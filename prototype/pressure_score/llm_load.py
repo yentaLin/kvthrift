@@ -461,7 +461,7 @@ def kvthrift_parts(a) -> dict:
     from mzmac.thrift.survival import SurvivalModel
     from mzmac.thrift.write_budget import WriteBudget
     if getattr(a, "_agents", None):           # agents: fit to the tool times of the trajectories NOT replayed
-        gaps, n = agent_trace.heldout_gaps(a.seed, {ag.hash[4:] for ag in a._agents}, a.tool_delay_scale)
+        gaps, n = agent_trace.heldout_gaps(0, a._test_issues, a.tool_delay_scale)   # one frozen model for all seeds
         m = SurvivalModel(horizon_s=180.0, min_samples=1)
         m.gaps = sorted(gaps)
         m.n_ended = n
