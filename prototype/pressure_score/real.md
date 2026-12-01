@@ -881,6 +881,8 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 3. **KVThrift vs 全部存 SSD**：makespan 相差不超過 10%（agent 幾乎一定會回來，預期 KVThrift 幾乎全部存起來，兩者接近）。SSD 寫入只描述。
 4. mzCache 式只描述。
 
+**修訂（2026-11-30，任何 8B 執行之前）**：不跑「全部丟掉」，判定 1 取消。理由：存 SSD vs 丟掉在壓力解除實驗（7.21）已經量過（回訪讀回 2.8 s vs 重算 34.6 s）；agent 的 context 是 4–6k tokens，依 α = 7.84 ms/token，每次重算約 30–45 s，結果可以預期，不值得佔用執行時間。這組只比我們的方法、全部存 SSD、No release、vLLM-Metal（mzCache 式選做）。
+
 **1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB）：第一次開始時 swap 只有 78.9 MiB，是執行中新寫出 1,084 MiB swap 才碰到 1 GiB 上限而停止（更正：先前寫成「機器已有 2.8 GB swap」有誤）。放寬到 8 GiB 後的兩次，開始時 swap 是 2.8 / 2.7 GiB，被標為 `valid: false`，只能當接線證據。兩個 agent 分別 10、9 步都做完；讀回約 1.4 GiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。
 
 **正式執行前的修正（2026-11-30，審查意見）**：
