@@ -885,6 +885,14 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 - `agent_report` 分開記錄：`all_steps_ok`（每個 agent 的每一步都成功、沒有安全停止）、`gen_exact`（每一步實際生成數**等於**計畫，多或少都算不符）、`valid`（起始狀態合格，例如 swap < 1 GiB）。三者都成立才是 `comparable`；只有 comparable 的執行給 `makespan_s` 和平均完成時間，並畫進圖。其他執行保留 `raw_makespan_s` 與 `excluded_because`，只當接線證據；關鍵路徑圖預設不畫，`--include-excluded` 才畫並在標題標 `[EXCLUDED]`。驗證：起始 swap 2.7 GiB 的 1B 執行被排除（invalid start）；把一步的生成數加 1，`gen_exact = False` 並被排除。
 - **一份凍結的回訪模型**：KVThrift 的回訪模型排除 seed 1、2 所有測試 issue（`--return-model-seeds 1 2`，5 個 issue），用 seed 0 的工具時間抽樣，在其餘 333 條 swe-agent-llama-8b 軌跡（11,267 個工具間隔）上擬合；兩個 seed 用的是同一份模型（已核對擬合資料完全相同）。注意：兩個 seed 選到的 issue 有 3 個重疊（同一個 issue 的不同軌跡），因為 8–12 步、≤ 6,144 tokens 的候選不多。
 
+**8B 校準第 1 次**（我們的方法、seed 1；`agent/20261201T005108Z_…_agents4_r1`，commit df85bf6）：
+- ✅ 起始 swap 0；✅ app（第 120–221 秒）開啟時 4 個 agent 都在執行；✅ 有讀回（共 6.9 GiB，沒有重算）；✅ 每一步生成數都等於計畫。
+- ❌ **沒做完**：第 340 秒 swap 寫出 2,167 MiB 碰到安全停止（app 已在第 221 秒關閉）；完成 34/42 步，只有 1/4 個 agent 做完；不可比較（`comparable = False`）。
+- **發現：agent 輪流執行時 KV 一直被搬進搬出。** 4 個 agent 輪流使用引擎，一個 agent 的兩步之間，其他 3 個 agent 各跑一步，它就變成最久沒用的而被放出去；下一步再把它讀回。34 步共讀回 6.9 GiB（每步中位數 176 MiB，約是該 agent KV 的 58%）。
+- **watermark 要不到記憶體**：34 次釋放共要求 19.8 GiB，實際只放出 8.4 GiB。記憶體中可放的 KV 最多只有約 1.2 GiB（4 個 agent 的 KV，扣掉正在跑的），遠小於 app 的 2 GiB；不足的部分只能由 macOS swap。
+- **app 關閉後 swap 仍在增加**（第 280–345 秒由 948 增到 2,167 MiB）：context 長到 4.4–5.7k tokens 後，每一步的暫存記憶體和讀回的舊 KV 都沒有算進 N（已知限制：T 固定 512 MiB，讀回的量不在 N 裡），行程 footprint 由約 6.4 升到 7.6 GiB。
+- 結論：照原設定，連我們的方法都做不完，無法做固定工作量的比較。要改設定（降低負載或放寬 swap 上限）後重新校準，這屬於設定變更，判定不變。
+
 **修訂（2026-11-30，任何 8B 執行之前）**：不跑「全部丟掉」，判定 1 取消。理由：存 SSD vs 丟掉在壓力解除實驗（7.21）已經量過（回訪讀回 2.8 s vs 重算 34.6 s）；agent 的 context 是 4–6k tokens，依 α = 7.84 ms/token，每次重算約 30–45 s，結果可以預期，不值得佔用執行時間。這組只比我們的方法、全部存 SSD、No release、vLLM-Metal（mzCache 式選做）。
 
 **1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB）：第一次開始時 swap 只有 78.9 MiB，是執行中新寫出 1,084 MiB swap 才碰到 1 GiB 上限而停止（更正：先前寫成「機器已有 2.8 GB swap」有誤）。放寬到 8 GiB 後的兩次，開始時 swap 是 2.8 / 2.7 GiB，被標為 `valid: false`，只能當接線證據。兩個 agent 分別 10、9 步都做完；讀回約 1.4 GiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。

@@ -113,7 +113,10 @@ def analyse(d):
 
 def gantt(plt, out, results):
     n = len(results)
-    fig, axes = plt.subplots(n, 1, figsize=(COL2, 0.25 + 0.85 * n), sharex=True, squeeze=False)
+    lanes_n = [max(1, st["agent"].nunique()) for _, st, _, _ in results]
+    height = 0.5 + sum(0.28 * k + 0.35 for k in lanes_n)
+    fig, axes = plt.subplots(n, 1, figsize=(COL2, height), sharex=True, squeeze=False,
+                             gridspec_kw={"height_ratios": lanes_n})
     xmax = max(r["end"] for r, _, _, _ in results)
     for ax, (r, st, ag, run) in zip(axes[:, 0], results):
         if np.isfinite(r["t_open"]):
@@ -144,7 +147,7 @@ def gantt(plt, out, results):
             if ll not in l:
                 h.append(hh)
                 l.append(ll)
-    fig.tight_layout(rect=(0, 0, 1, 1 - 0.3 / (0.25 + 0.85 * n)))
+    fig.tight_layout(rect=(0, 0, 1, 1 - 0.3 / height))
     fig.legend(h, l, loc="upper center", ncol=len(l), bbox_to_anchor=(0.5, 1.0))
     save(fig, out, "gantt")
     plt.close(fig)
