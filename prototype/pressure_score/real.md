@@ -857,6 +857,32 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 - **SSD 寫入**（整場）：seed 1 2294 MiB、seed 2 4237 MiB；watermark only 3637、4712 MiB，少 37%、10%。
 - 圖表與文件的命名已改：`Ours (Watermark + KVThrift)`、`Watermark only`（消融）、`Watermark, drop`（消融）。
 
+### 7.22 Agentic 測試：所有請求跑完要多久（2026-11-30，執行前寫下）
+
+**問題**：聊天的請求跟著時間走，所以用固定時間比；agent 的一個任務是一串前後相依的 LLM 步驟（LLM 決定動作 → 執行工具 → 結果加進 context → 下一步），使用者在乎的是**任務多久做完**。所以這組固定一批任務、跑到全部完成，比完成時間。
+
+**工作負載**（`agent_trace.py`，`run_real --workload swe-agent`）：
+- 資料：`data/swe_agent` 分片中由 **swe-agent-llama-8b** 產生的 511 條 SWE-agent 軌跡（tokenizer 與我們的模型相同）。挑 8–12 個 LLM 步驟、最後的 prompt 不超過 6,144 tokens 者，依 instance id 排序後用 seed 洗牌，每個 issue 只取一條，取前 `--agents` 條（預設 4）。
+- 第 k 步的 prompt = 系統提示 + issue + 前 k−1 步的回覆與工具輸出（chat template），每一步都延伸前一步；KV 裡是錄下的回覆（和 WildChat 重播相同）。生成 min(錄下的回覆長度, `--gen-cap` 64) 個 token。
+- 工具時間：資料沒有時間戳，**依指令類型估計**（`TOOL_S`：檢視 0.3 s、編輯 1 s、搜尋 1.5 s、執行腳本 4 s、pytest 20 s、pip 25 s、網路 5 s、submit 0；對數常態 σ = 0.5，限制在 0.2–60 s，每個 (seed, agent, 步驟) 固定）。這是模型，不是量測。
+- 所有 agent 同時開始；引擎一次處理一個請求，哪個 agent 的工具先回來就先處理；全部 agent 做完最後一步，引擎結束，這次執行就結束（meta `agents_done`）。
+- 所有 agent 的開頭是同一份 SWE-agent 系統提示（約 2k tokens），前幾個 column 是共用前綴，和真實伺服器的 prefix caching 一樣。
+- KVThrift 的回訪模型改用這次執行的工具時間擬合（每個 agent 結束一次，H = 180 s），而不是 WildChat 的回覆間隔。
+
+**規模**（8B）：每個 seed 4 個 agent，每個 8–12 步、2.0–2.5k → 3.9–5.9k tokens（KV 490–730 MiB），合計約 2.6 GiB。工具時間合計每個 agent 10–21 s，引擎時間是主要部分；預估每次 6–8 分鐘。
+
+**壓力**：另一個 app 從第 120 秒以 50 MiB/s 長到 2 GiB，維持 60 秒後關閉；`--window-s 900` 只是上限，正常情況下 agent 做完就結束；swap 安全停止 2 GiB。
+
+**指標**（`agent_report.py`）：每個 agent 的完成時間（第一個請求送出 → 最後一步的最後一個 token），拆成引擎服務時間、排隊時間、工具時間；makespan（四個都做完）；讀回量、重算 tokens、swap、SSD 寫入。圖：每次執行一列、每個 agent 一條的關鍵路徑圖（每一步一段，依讀回／重算上色），以及 makespan 圖。
+
+**事先寫下的判定**（seed 1、2）：
+1. **我們的方法 vs 全部丟掉**：makespan 比 drop all 短，兩個 seed 都成立；drop all 的重算 tokens > 0。
+2. **我們的方法 vs No release、vLLM-Metal**：兩個 seed 都要做完（`agents_done`）。對方若因 swap 安全停止而沒做完，記為「沒做完」，我們的方法做完就算這一項成立；兩邊都做完就比 makespan 和 swap。
+3. **KVThrift vs 全部存 SSD**：makespan 相差不超過 10%（agent 幾乎一定會回來，預期 KVThrift 幾乎全部存起來，兩者接近）。SSD 寫入只描述。
+4. mzCache 式只描述。
+
+**1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB；機器本身已有 2.8 GB swap，所以第一次在 1 GiB swap 上限停止，放寬到 8 GiB 後完成）：兩個 agent 分別 10、9 步都做完，makespan 45.2 s；完成時間 = 服務 + 排隊 + 工具（40.45 ≈ 22.02 + 8.00 + 10.22 s），帳目對得上；讀回 1392 MiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。
+
 ## 5. Plumbing（2026-11-28）
 
 1B 模型、基準 10 s、施壓 20 s：20 秒內 25 輪、KV 增加到 331 MiB，所有輸出檔都在，`dataset.load_run` 與 `confirm.py --primary llm` 都能讀。沒有傷害（預期中）。

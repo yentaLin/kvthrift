@@ -30,6 +30,7 @@ import time
 
 import httpx
 
+from . import agent_trace
 from .llm_load import WILDCHAT, make_think, pick_conversations, turn_prompts
 from .returns import CONV_BASE, ROLE_CHAT, ROLE_PREFILL, ROLE_RETURN, AppFreeWatch, leval_returns
 
@@ -111,6 +112,7 @@ def main():
     ap.add_argument("--return-delay-s", type=float, default=5.0)
     ap.add_argument("--app-events", default=None)
     ap.add_argument("--return-build-s", type=float, default=0.0)
+    agent_trace.add_args(ap)
     a = ap.parse_args()
 
     stop = {"now": False}
@@ -119,9 +121,13 @@ def main():
 
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(a.model)
-    convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
-    queue = [(h, turn_prompts(tok, msgs, a.max_conv_tokens)) for h, msgs in convs]
-    queue = [(h, p) for h, p in queue if p]
+    agentic = agent_trace.workload(a, tok)
+    if agentic:
+        queue = agentic[0]
+    else:
+        convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
+        queue = [(h, turn_prompts(tok, msgs, a.max_conv_tokens)) for h, msgs in convs]
+        queue = [(h, p) for h, p in queue if p]
     directed = leval_returns(tok, a.return_convs, a.return_tokens, a.seed) if a.return_convs else []
     watch = AppFreeWatch(a.app_events)
     wait_health(a.url, a.load_timeout_s)
@@ -129,15 +135,16 @@ def main():
     print("ready", a.server_pid, len(queue), flush=True)
     if sys.stdin.readline().strip() != "go":
         return
-    think = make_think(a)
+    think = agentic[1] if agentic else make_think(a)
+    gen = agentic[2] if agentic else (lambda conv, turn: a.gen_tokens)
     client = httpx.Client()
     with open(a.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
 
-        def run_turn(i, h, turn, toks, role, t_wait, think_s):
+        def run_turn(i, h, turn, toks, role, t_wait, think_s, max_tokens=None):
             t_start = time.monotonic()
-            r = stream_completion(client, a.url, model, toks, a.gen_tokens, a.request_timeout_s)
+            r = stream_completion(client, a.url, model, toks, max_tokens or a.gen_tokens, a.request_timeout_s)
             w.writerow({**r, "t_mono": time.monotonic(), "conv": i, "conv_hash": h, "turn": turn,
                         "t_start": t_start, "wait_s": t_start - t_wait, "think_s": think_s, "role": role})
             f.flush()
@@ -178,7 +185,8 @@ def main():
                 c["t_wait"] = t_wait
                 active.append(c)                  # not ready yet: look at the app again
                 continue
-            run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, t_wait, c.get("think", 0.0))
+            run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, t_wait, c.get("think", 0.0),
+                     max_tokens=gen(c["i"], c["turn"]))
             c["think"] = think(c["i"], c["turn"])
             c["ready"] = time.monotonic() + c["think"]
             c["turn"] += 1

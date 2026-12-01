@@ -95,14 +95,18 @@ def run_frames(d):
 WORKLOAD_KEYS = ["model", "active", "max_conv_tokens", "think", "think_s", "think_scale", "think_min_s", "think_max_s",
                  "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_close", "app_hold_s", "app_off_s",
                  "victim", "victim_mib", "victim_data", "cold_mib", "cold_every_s", "baseline_s", "window_s",
-                 "recovery_s", "max_swapout_mib", "clear_cache", "return_convs", "return_tokens", "return_delay_s", "return_build_s"]
-DEFAULTS = {"think_draw": "sequence", "app_episodes": 1, "app_close": False, "return_convs": 0, "return_build_s": 0.0, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
+                 "recovery_s", "max_swapout_mib", "clear_cache", "return_convs", "return_tokens", "return_delay_s", "return_build_s",
+                 "workload", "agents", "agent_min_steps", "agent_max_steps", "agent_max_tokens", "tool_delay_scale", "gen_cap"]
+DEFAULTS = {"workload": "wildchat", "think_draw": "sequence", "app_episodes": 1, "app_close": False, "return_convs": 0, "return_build_s": 0.0, "clear_cache": True, "engine": "mzmac"}   # runs older than these options
 
 
 def workload(s) -> tuple:
     """Everything that defines what the machine is asked to do, minus the policy: runs pair only when
     all of it matches (two models, or two victims, never land in one group)."""
     w = {k: s.get(k, DEFAULTS.get(k)) for k in WORKLOAD_KEYS}
+    if w["workload"] != "swe-agent":
+        for k in ("agents", "agent_min_steps", "agent_max_steps", "agent_max_tokens", "tool_delay_scale", "gen_cap"):
+            w[k] = None
     if not w["return_convs"]:
         w["return_tokens"] = w["return_delay_s"] = w["return_build_s"] = None
     if (w["app_episodes"] or 1) <= 1:         # off only means something when the app opens more than once,

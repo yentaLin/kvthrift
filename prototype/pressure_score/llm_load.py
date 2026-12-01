@@ -41,6 +41,7 @@ import time
 
 from mzmac import osmem
 
+from . import agent_trace
 from .returns import CONV_BASE, ROLE_CHAT, ROLE_PREFILL, ROLE_RETURN, AppFreeWatch, leval_returns
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -459,6 +460,11 @@ def kvthrift_parts(a) -> dict:
     import json
     from mzmac.thrift.survival import SurvivalModel
     from mzmac.thrift.write_budget import WriteBudget
+    if getattr(a, "_agents", None):           # agents: fit to this run's tool times; each agent ends once
+        m = SurvivalModel(horizon_s=180.0, min_samples=1)
+        m.gaps = sorted(d for ag in a._agents for d in ag.delays[:-1])
+        m.n_ended = len(a._agents)
+        return {"survival": m, "write_budget": WriteBudget(bytes_per_day=a.max_write_gb * 1e9)}
     g = json.load(open(GAPS))["eval"]
     scale = a.think_scale if a.think == "wildchat" else 1.0
     lo, hi = (a.think_min_s, a.think_max_s) if a.think == "wildchat" else (0.0, float("inf"))
@@ -573,6 +579,7 @@ def main():
     ap.add_argument("--return-tokens", type=int, default=4096, help="directed returns: first prompt at most this long")
     ap.add_argument("--return-delay-s", type=float, default=5.0, help="directed returns: seconds after the app freed")
     ap.add_argument("--app-events", default=None, help="directed returns: run_real's app_events.csv")
+    agent_trace.add_args(ap)
     ap.add_argument("--return-build-s", type=float, default=0.0,
                     help="directed returns: seconds after go when the long conversations are built")
     a = ap.parse_args()
@@ -592,9 +599,13 @@ def main():
         eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
                        manage_weights=a.allow_weights)    # weight layers can be unloaded (and reloaded per turn)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
-        convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
-        queue = [(h, turn_prompts(eng.tokenizer, msgs, a.max_conv_tokens)) for h, msgs in convs]
-        queue = [(h, p) for h, p in queue if p]
+        agentic = agent_trace.workload(a, eng.tokenizer)
+        if agentic:
+            queue = agentic[0]
+        else:
+            convs = pick_conversations(a.trace, a.conversations, a.seed, a.min_turns, a.min_chars)
+            queue = [(h, turn_prompts(eng.tokenizer, msgs, a.max_conv_tokens)) for h, msgs in convs]
+            queue = [(h, p) for h, p in queue if p]
         directed = leval_returns(eng.tokenizer, a.return_convs, a.return_tokens, a.seed) if a.return_convs else []
         watch = AppFreeWatch(a.app_events)
         print("ready", os.getpid(), len(queue), flush=True)
@@ -621,15 +632,16 @@ def main():
         with open(a.out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
-            think = make_think(a)
+            think = agentic[1] if agentic else make_think(a)
+            gen = agentic[2] if agentic else (lambda conv, turn: a.gen_tokens)
 
-            def run_turn(i, h, turn, toks, role, wait_s, think_s):
+            def run_turn(i, h, turn, toks, role, wait_s, think_s, max_tokens=None):
                 t_start = time.monotonic()
                 pre = rule.before(f"c{i}", toks) if rule else {}
                 ctx = eng.kv.contexts.get(f"c{i}")     # what this turn finds: resident, on the SSD, dropped
                 conv = ({f"conv_{k}": v for k, v in ctx_state_mib(eng.kv, ctx).items()} if ctx is not None else
                         {"conv_resident_mib": 0.0, "conv_stored_mib": 0.0, "conv_dropped_mib": 0.0, "conv_full_mib": 0.0})
-                r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=a.gen_tokens)
+                r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=max_tokens or a.gen_tokens)
                 t_clear = time.perf_counter()
                 if a.clear_cache:
                     eng.core.clear_cache()         # the safe point: freed buffers go back to macOS
@@ -692,7 +704,8 @@ def main():
                 if isinstance(rule, BatchController) and a.allow_weights:
                     rule.hold_for_weights(a.resume_wait_s, a.check_s, stop)   # room for the weights first
                 wait_s = time.monotonic() - t_wait
-                run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, wait_s, c.get("think", 0.0))
+                run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, wait_s, c.get("think", 0.0),
+                         max_tokens=gen(c["i"], c["turn"]))
                 c["think"] = think(c["i"], c["turn"])
                 c["ready"] = time.monotonic() + c["think"]
                 c["turn"] += 1
