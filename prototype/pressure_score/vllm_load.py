@@ -50,9 +50,12 @@ def wait_health(url: str, timeout_s: float):
     raise SystemExit(f"server at {url} not healthy after {timeout_s:.0f} s")
 
 
-def stream_completion(client: httpx.Client, url: str, model: str, tokens: list, max_tokens: int, timeout: float) -> dict:
+def stream_completion(client: httpx.Client, url: str, model: str, tokens: list, max_tokens: int, timeout: float,
+                      ignore_eos: bool = False) -> dict:
     body = {"model": model, "prompt": tokens, "max_tokens": max_tokens, "temperature": 0, "stream": True,
             "stream_options": {"include_usage": True}}
+    if ignore_eos:
+        body["ignore_eos"] = True              # vLLM sampling extension: generate exactly max_tokens
     t0 = time.perf_counter()
     first = last = None
     usage, n_chunks = {}, 0
@@ -144,10 +147,12 @@ def main():
 
         def run_turn(i, h, turn, toks, role, t_wait, think_s, max_tokens=None):
             t_start = time.monotonic()
-            r = stream_completion(client, a.url, model, toks, max_tokens or a.gen_tokens, a.request_timeout_s)
+            r = stream_completion(client, a.url, model, toks, max_tokens or a.gen_tokens, a.request_timeout_s,
+                                  ignore_eos=bool(agentic))
             w.writerow({**r, "t_mono": time.monotonic(), "conv": i, "conv_hash": h, "turn": turn,
                         "t_start": t_start, "wait_s": t_start - t_wait, "think_s": think_s, "role": role})
             f.flush()
+            return r
 
         t_go = time.monotonic()
         unbuilt, pending = list(enumerate(directed)), []    # directed returns (returns.py)
@@ -185,8 +190,10 @@ def main():
                 c["t_wait"] = t_wait
                 active.append(c)                  # not ready yet: look at the app again
                 continue
-            run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, t_wait, c.get("think", 0.0),
-                     max_tokens=gen(c["i"], c["turn"]))
+            r = run_turn(c["i"], c["hash"], c["turn"], c["prompts"][c["turn"]], ROLE_CHAT, t_wait, c.get("think", 0.0),
+                         max_tokens=gen(c["i"], c["turn"]))
+            if agentic and r.get("error"):
+                continue                          # a failed step: the agent cannot go on (its next step needs this one)
             c["think"] = think(c["i"], c["turn"])
             c["ready"] = time.monotonic() + c["think"]
             c["turn"] += 1

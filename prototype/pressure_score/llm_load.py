@@ -460,10 +460,11 @@ def kvthrift_parts(a) -> dict:
     import json
     from mzmac.thrift.survival import SurvivalModel
     from mzmac.thrift.write_budget import WriteBudget
-    if getattr(a, "_agents", None):           # agents: fit to this run's tool times; each agent ends once
+    if getattr(a, "_agents", None):           # agents: fit to the tool times of the trajectories NOT replayed
+        gaps, n = agent_trace.heldout_gaps(a.seed, {ag.hash[4:] for ag in a._agents}, a.tool_delay_scale)
         m = SurvivalModel(horizon_s=180.0, min_samples=1)
-        m.gaps = sorted(d for ag in a._agents for d in ag.delays[:-1])
-        m.n_ended = len(a._agents)
+        m.gaps = sorted(gaps)
+        m.n_ended = n
         return {"survival": m, "write_budget": WriteBudget(bytes_per_day=a.max_write_gb * 1e9)}
     g = json.load(open(GAPS))["eval"]
     scale = a.think_scale if a.think == "wildchat" else 1.0
@@ -641,7 +642,8 @@ def main():
                 ctx = eng.kv.contexts.get(f"c{i}")     # what this turn finds: resident, on the SSD, dropped
                 conv = ({f"conv_{k}": v for k, v in ctx_state_mib(eng.kv, ctx).items()} if ctx is not None else
                         {"conv_resident_mib": 0.0, "conv_stored_mib": 0.0, "conv_dropped_mib": 0.0, "conv_full_mib": 0.0})
-                r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=max_tokens or a.gen_tokens)
+                r = eng.generate_from_prompt(f"c{i}", toks, max_tokens=max_tokens or a.gen_tokens,
+                                             stop=not agentic)   # agents: exactly the planned tokens, no early EOS
                 t_clear = time.perf_counter()
                 if a.clear_cache:
                     eng.core.clear_cache()         # the safe point: freed buffers go back to macOS

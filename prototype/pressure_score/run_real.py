@@ -353,7 +353,8 @@ def main():
                 last = err[-1] if err else ""
                 meta["engine_exit"] = f"engine exited with code {engine.returncode}: {last[:300] or 'conversations used up?'}"
                 if a.workload == "swe-agent" and engine.returncode == 0:
-                    meta["agents_done"], meta["agents_done_t_mono"] = True, time.monotonic()   # every request served
+                    # the client ran out of work; whether every planned step succeeded is checked by agent_report
+                    meta["client_finished"], meta["client_finished_t_mono"] = True, time.monotonic()
                 break
             if reason:
                 break

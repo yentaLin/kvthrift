@@ -2,16 +2,21 @@
 
     python -m pressure_score.agent_report RUN_DIR [RUN_DIR ...]      one row of the figure per run
 
-Per agent (one SWE-agent trajectory, a chain of dependent LLM steps):
-    completion_s   first request sent -> last token of its last step
+Per agent (one SWE-agent trajectory, a chain of dependent LLM steps), from agents_plan.csv (what the
+workload planned) and llm.csv (what was served; failed requests do not count):
+    complete       every planned step was served without error (a failed step ends the agent)
+    completion_s   common arrival (all agents arrive together: the first request of the run) -> last
+                   token of its last step; only for complete agents
     service_s      sum over steps of the engine time (request sent -> last token)
-    tool_s         sum of the tool times between steps (from the workload, the same in every run)
-    queue_s        sum over steps of (request sent - tool returned): waiting for the engine, which serves
-                   one request at a time
+    tool_s         sum of the tool times the agent waited before its steps (from the plan, the same
+                   in every run)
+    queue_s        waiting for the engine, which serves one request at a time: before the first step
+                   (request sent - arrival) and before each later step (request sent - tool returned)
+    short_gens     steps that generated fewer tokens than planned (should be 0: EOS is ignored)
     read_back_mib, recomputed_tokens, stall_s   restores and recomputes of its KV
-Per run: makespan (first request of any agent -> last token of the last agent), whether every agent
-finished (meta agents_done; a safety stop ends a run early and its unfinished agents have no
-completion time), swap written and SSD written.
+completion_s = service_s + tool_s + queue_s (up to the turn-end cache clear).
+Per run: all_agents_done (every agent complete and no safety stop), makespan (arrival -> last token of
+the last agent) and mean completion, only when all agents are done; swap written and SSD written.
 
 Figure (gantt.pdf/png): one panel per run, one lane per agent; a bar per LLM step from request to
 last token, coloured by what the step found (KV in memory / read back / partly recomputed / unknown
@@ -37,44 +42,54 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def analyse(d):
     r = load(d)
-    t = r["turns"].copy()
-    t = t[t["role"] == "chat"].sort_values(["conv", "turn"])
     meta = r["meta"]
     name = NAMES.get(r["label"], r["label"])
+    runname = os.path.basename(d.rstrip("/"))
+    plan = pd.read_csv(os.path.join(d, "agents_plan.csv"))
+    t = r["turns"].copy()                         # failed requests are already removed by load()
+    t = t[t["role"] == "chat"].sort_values(["conv", "turn"])
+    arrival = t["t"].min() if len(t) else 0.0
     steps, agents = [], []
-    for conv, g in t.groupby("conv"):
-        g = g.sort_values("turn").reset_index(drop=True)
-        ready = (g["t_done"] + g["think_s"].shift(-1).fillna(0)).shift(1)   # when the previous tool returned
-        g["tool_s"] = g["think_s"]
-        g["queue_s"] = (g["t"] - ready).clip(lower=0).fillna(0.0)
-        g["service_s"] = g["t_done"] - g["t"]
+    for conv, pl in plan.groupby("conv"):
+        pl = pl.sort_values("step").reset_index(drop=True)
+        g = t[t["conv"] == conv].sort_values("turn").reset_index(drop=True)
+        planned = int(pl["planned_steps"].iloc[0])
+        complete = len(g) == planned and list(g["turn"]) == list(range(planned))
+        if len(g):
+            ready = (g["t_done"] + g["think_s"].shift(-1).fillna(0)).shift(1)   # when the previous tool returned
+            ready.iloc[0] = arrival
+            g["queue_s"] = (g["t"] - ready).clip(lower=0)
+            g["service_s"] = g["t_done"] - g["t"]
+            want = pl.set_index("step")["gen_tokens"]
+            g["short"] = g["new_tokens"] < g["turn"].map(want)
         for _, x in g.iterrows():
-            steps.append({"run": os.path.basename(d.rstrip("/")), "strategy": name, "seed": r["s"].get("seed"),
-                          "agent": x["conv_hash"], "step": int(x["turn"]), "t_start": round(x["t"], 3),
-                          "t_done": round(x["t_done"], 3), "service_s": round(x["service_s"], 3),
-                          "queue_s": round(x["queue_s"], 3), "ttft_s": round(x["ttft_user"], 3), "kind": x["kind"],
+            steps.append({"run": runname, "strategy": name, "seed": r["s"].get("seed"), "agent": x["conv_hash"],
+                          "step": int(x["turn"]), "t_start": round(x["t"], 3), "t_done": round(x["t_done"], 3),
+                          "service_s": round(x["service_s"], 3), "queue_s": round(x["queue_s"], 3),
+                          "tool_before_s": round(x["think_s"], 3), "ttft_s": round(x["ttft_user"], 3), "kind": x["kind"],
+                          "new_tokens": int(x["new_tokens"]), "planned_tokens": int(want.get(int(x["turn"]), -1)),
                           "read_back_mib": round(float(x.get("restore_read_mib", 0) or 0), 1),
                           "recomputed_tokens": int(x.get("recomputed_tokens", 0) or 0)})
-        agents.append({"run": os.path.basename(d.rstrip("/")), "strategy": name, "seed": r["s"].get("seed"),
-                       "agent": g["conv_hash"].iloc[0], "steps_done": len(g),
-                       "first_start_s": round(g["t"].iloc[0], 2), "last_done_s": round(g["t_done"].iloc[-1], 2),
-                       "completion_s": round(g["t_done"].iloc[-1] - g["t"].iloc[0], 2),
-                       "service_s": round(g["service_s"].sum(), 2), "queue_s": round(g["queue_s"].sum(), 2),
-                       "tool_s": round(g["think_s"].iloc[:-1].sum(), 2),
-                       "read_back_mib": round(float(g.get("restore_read_mib", pd.Series(0)).fillna(0).sum()), 1),
-                       "recomputed_tokens": int(g.get("recomputed_tokens", pd.Series(0)).fillna(0).sum()),
-                       "stall_s": round(float(g.get("stall_s", pd.Series(0)).fillna(0).sum()), 3)})
+        col = lambda k: float(g[k].fillna(0).sum()) if len(g) and k in g else 0.0   # noqa: E731
+        agents.append({"run": runname, "strategy": name, "seed": r["s"].get("seed"), "agent": pl["agent"].iloc[0],
+                       "planned_steps": planned, "steps_done": len(g), "complete": complete,
+                       "last_done_s": round(g["t_done"].iloc[-1], 2) if len(g) else np.nan,
+                       "completion_s": round(g["t_done"].iloc[-1] - arrival, 2) if complete else np.nan,
+                       "service_s": round(col("service_s"), 2), "queue_s": round(col("queue_s"), 2),
+                       "tool_s": round(col("think_s"), 2), "short_gens": int(g["short"].sum()) if len(g) else 0,
+                       "read_back_mib": round(col("restore_read_mib"), 1),
+                       "recomputed_tokens": int(col("recomputed_tokens")), "stall_s": round(col("stall_s"), 3)})
     ag = pd.DataFrame(agents)
-    done = bool(meta.get("agents_done"))
+    done = bool(len(ag)) and bool(ag["complete"].all()) and not meta.get("abort_reason")
     sw = r["swap_at"](r["end"]) - r["swap_at"](0.0)
-    run = {"run": os.path.basename(d.rstrip("/")), "strategy": name, "seed": r["s"].get("seed"),
-           "all_agents_done": done, "safety_stop": meta.get("abort_reason") or "",
-           "makespan_s": round(ag["last_done_s"].max() - ag["first_start_s"].min(), 1) if done and len(ag) else np.nan,
-           "mean_completion_s": round(ag["completion_s"].mean(), 1) if done and len(ag) else np.nan,
-           "steps_served": int(ag["steps_done"].sum()) if len(ag) else 0,
-           "queue_s_total": round(ag["queue_s"].sum(), 1) if len(ag) else 0.0,
-           "read_back_mib": round(ag["read_back_mib"].sum(), 0) if len(ag) else 0.0,
-           "recomputed_tokens": int(ag["recomputed_tokens"].sum()) if len(ag) else 0,
+    run = {"run": runname, "strategy": name, "seed": r["s"].get("seed"),
+           "all_agents_done": done, "agents_complete": f"{int(ag['complete'].sum())}/{len(ag)}",
+           "safety_stop": meta.get("abort_reason") or "",
+           "makespan_s": round(ag["last_done_s"].max() - arrival, 1) if done else np.nan,
+           "mean_completion_s": round(ag["completion_s"].mean(), 1) if done else np.nan,
+           "steps_served": int(ag["steps_done"].sum()), "steps_planned": int(ag["planned_steps"].sum()),
+           "short_gens": int(ag["short_gens"].sum()), "queue_s_total": round(ag["queue_s"].sum(), 1),
+           "read_back_mib": round(ag["read_back_mib"].sum(), 0), "recomputed_tokens": int(ag["recomputed_tokens"].sum()),
            "swap_written_mib": round(sw, 0),
            "ssd_written_mib": round(float(r["checks"]["written_mib"].fillna(0).sum()), 0)
            if len(r["checks"]) and "written_mib" in r["checks"] else 0.0}
@@ -97,7 +112,7 @@ def gantt(plt, out, results):
                 if len(x):
                     ax.barh([i] * len(x), x["t_done"] - x["t_start"], left=x["t_start"], height=0.6, color=c,
                             lw=0, zorder=2, label=kind)
-            if not run["all_agents_done"]:
+            if not bool(ag.loc[ag["agent"] == a, "complete"].iloc[0]):
                 ax.scatter(s["t_done"].max(), i, marker="x", s=14, color="#B03A2E", lw=1.0, zorder=3)
         ax.set_yticks(range(len(lanes)))
         ax.set_yticklabels([f"agent {i + 1}" for i in range(len(lanes))])

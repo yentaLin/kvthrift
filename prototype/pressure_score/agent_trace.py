@@ -158,16 +158,43 @@ def add_args(ap):
     ap.add_argument("--gen-cap", type=int, default=64, help="swe-agent: generate min(recorded reply, this) tokens")
 
 
+def heldout_gaps(seed: int, exclude: set, scale: float = 1.0, path: str = SWE_AGENT, model: str = AGENT_MODEL) -> tuple:
+    """Tool times of the trajectories NOT replayed (same model, any length): KVThrift's return model is
+    fitted to these, so it never sees the test agents' own delays.  Returns (gaps, n_trajectories);
+    each trajectory ends once.  The delays come from the same TOOL_S table as the test agents."""
+    import pyarrow.parquet as pq
+    gaps, n = [], 0
+    for f in sorted(glob.glob(os.path.join(path, "*.parquet"))):
+        t = pq.read_table(f, columns=["instance_id", "model_name", "trajectory"]).to_pandas()
+        t = t[t.model_name == model]
+        for iid, traj in zip(t.instance_id, t.trajectory):
+            if iid in exclude:
+                continue
+            cmds = [command_of(m["text"]) for m in traj if m["role"] == "ai"]
+            gaps += [tool_delay(c, seed, f"held:{iid}:{n}", k, scale) for k, c in enumerate(cmds[:-1])]
+            n += 1
+    return gaps, n
+
+
 def workload(a, tokenizer):
     """(queue, think, gen) for --workload swe-agent: queue [(hash, prompts)], think(conv, step) = tool
-    time after the step, gen(conv, step) = tokens to generate.  None for WildChat."""
+    time after the step, gen(conv, step) = tokens to generate.  None for WildChat.  Writes the plan
+    (agents_plan.csv next to --out: every agent's steps, tool times and tokens to generate), so the
+    report can check that every planned step was served."""
     if getattr(a, "workload", "wildchat") != "swe-agent":
         return None
     agents = load_agents(tokenizer, a.agents, a.seed, a.agent_min_steps, a.agent_max_steps, a.agent_max_tokens,
                          a.tool_delay_scale)
     a._agents = agents
-    return ([(ag.hash, ag.prompts) for ag in agents], lambda conv, step: agents[conv].delays[step],
-            lambda conv, step: max(1, min(a.gen_cap, agents[conv].reply_tokens[step])))
+    gen = lambda conv, step: max(1, min(a.gen_cap, agents[conv].reply_tokens[step]))   # noqa: E731
+    import csv
+    with open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "agents_plan.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["conv", "agent", "planned_steps", "step", "prompt_tokens", "gen_tokens", "command", "tool_after_s"])
+        for i, ag in enumerate(agents):
+            for k in range(len(ag.prompts)):
+                w.writerow([i, ag.hash, len(ag.prompts), k, len(ag.prompts[k]), gen(i, k), ag.commands[k], ag.delays[k]])
+    return [(ag.hash, ag.prompts) for ag in agents], lambda conv, step: agents[conv].delays[step], gen
 
 
 def main():

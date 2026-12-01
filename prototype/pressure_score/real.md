@@ -881,7 +881,13 @@ TPOT 中位數在所有存活的策略都是 77–82 ms；vLLM-Metal 是 102–1
 3. **KVThrift vs 全部存 SSD**：makespan 相差不超過 10%（agent 幾乎一定會回來，預期 KVThrift 幾乎全部存起來，兩者接近）。SSD 寫入只描述。
 4. mzCache 式只描述。
 
-**1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB；機器本身已有 2.8 GB swap，所以第一次在 1 GiB swap 上限停止，放寬到 8 GiB 後完成）：兩個 agent 分別 10、9 步都做完，makespan 45.2 s；完成時間 = 服務 + 排隊 + 工具（40.45 ≈ 22.02 + 8.00 + 10.22 s），帳目對得上；讀回 1392 MiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。
+**1B plumbing**（2 個 agent、R = 7000 MiB 強迫釋放、app 256 MiB）：第一次開始時 swap 只有 78.9 MiB，是執行中新寫出 1,084 MiB swap 才碰到 1 GiB 上限而停止（更正：先前寫成「機器已有 2.8 GB swap」有誤）。放寬到 8 GiB 後的兩次，開始時 swap 是 2.8 / 2.7 GiB，被標為 `valid: false`，只能當接線證據。兩個 agent 分別 10、9 步都做完；讀回約 1.4 GiB、沒有重算；第二個 agent 的第一步讀回了第一個 agent 已放出的共用系統提示。
+
+**正式執行前的修正（2026-11-30，審查意見）**：
+- **完成的判準**：`run_real` 只記 `client_finished`（client 沒有工作了）；「做完」改由 `agent_report` 判斷：`agents_plan.csv`（workload 寫下每個 agent 的預定步驟、工具時間、要生成的 token 數）裡每一步都成功服務，才算這個 agent 完成。vLLM 的請求失敗後，該 agent 停止（下一步依賴這一步），不再往下推進。模擬刪掉最後一步：報表正確顯示 1/2 完成、不給 makespan。
+- **時間的起點**：四個 agent 同時到達；完成時間從共同到達（這次執行的第一個請求）算到最後一步的最後一個 token，第一步之前的排隊也計入。工具時間加總每一步之前的工具等待（先前漏掉最後一步之前那段）。1B 重跑：第二個 agent 完成 46.14 s = 服務 17.12 + 排隊 11.46 + 工具 17.56 s。
+- **生成長度一致**：MLX 生成時不在 EOS 停止（`stop=False`），vLLM 送 `ignore_eos`；報表逐步核對實際生成數與預定數（`short_gens`，1B 為 0）。
+- **回訪模型不偷看測試資料**：KVThrift 的回訪模型改用**沒有被重播的其他 swe-agent-llama-8b 軌跡**的工具時間擬合（同一張工具時間表、同一個 seed），不再用這次測試的 agent 自己的工具時間。工具時間表本身是同一個模型，所以這仍是「已知工作負載類型」的結果；要主張能推廣到新的 agent 框架，需要用不同來源的軌跡擬合、凍結後再測。
 
 ## 5. Plumbing（2026-11-28）
 
