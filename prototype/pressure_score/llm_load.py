@@ -53,7 +53,7 @@ FIELDS = ["t_mono", "conv", "conv_hash", "turn", "prompt_tokens", "new_tokens", 
           "restore_read_mib", "stall_s", "recomputed_tokens", "wait_s", "think_s", "clear_s", "since_release_s",
           "kv_full_mib", "kv_stored_mib", "kv_dropped_mib", "role",
           "conv_resident_mib", "conv_stored_mib", "conv_dropped_mib", "conv_full_mib"]
-GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "..", "..", "..", "Mac_mzcache", "results", "wildchat_gaps.json"))
+GAPS = os.environ.get("WILDCHAT_GAPS", os.path.join(HERE, "traces", "wildchat_gaps.json"))
 
 
 def kv_state_mib(kv) -> dict:
