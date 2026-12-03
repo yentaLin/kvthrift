@@ -78,13 +78,13 @@ def main():
 
     import tempfile
 
-    from engine import MzEngine
+    from engine import MacKVEngine
 
     profile = shared_profile(args.model)
     if profile is None:
         ap.error("Run benchmarks.sim.device_profile for this model first")
-    with tempfile.TemporaryDirectory(prefix="mzmac_agent_capture_") as cache:
-        engine = MzEngine(args.model, store_dir=cache, profile=profile, auto_profile=False)
+    with tempfile.TemporaryDirectory(prefix="kvthrift_agent_capture_") as cache:
+        engine = MacKVEngine(args.model, store_dir=cache, profile=profile, auto_profile=False)
         steps = []
         ready = []
         tools = []

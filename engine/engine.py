@@ -3,7 +3,7 @@ examples/mz_chat in mzCache: it owns the model, calls core.swapin_prefill at the
 request, decodes with the stock mlx_lm path, seals the new columns, and gives the policy a
 safe point (no request running, no MLX buffer in use) to release memory.
 
-    eng = MzEngine("mlx-community/Llama-3.2-1B-Instruct-4bit", policy=ThriftPolicy(...))
+    eng = MacKVEngine("mlx-community/Llama-3.2-1B-Instruct-4bit", policy=ThriftPolicy(...))
     r = eng.chat("conv-1", "hello")          # or eng.generate(ctx_id, token_ids)
     eng.maintain()                            # also runs after every request
 """
@@ -61,7 +61,7 @@ def resolve_model_path(model_id: str) -> str:
         return snapshot_download(model_id)
 
 
-class MzEngine:
+class MacKVEngine:
     def __init__(self, model_id: str, store_dir: str = None, policy=None, compression: str = "none",
                  manage_weights: bool = False, prefill_step: int = 512, overlap: bool = True,
                  clock=time.time, profile=None, auto_profile: bool = True, nocache: bool = True,
@@ -74,7 +74,7 @@ class MzEngine:
         heads = args.num_key_value_heads
         dim = getattr(args, "head_dim", None) or args.hidden_size // args.num_attention_heads
         n_layers = len(self.model.model.layers)
-        self.store_dir = store_dir or os.path.join(os.getcwd(), ".mzmac_store")
+        self.store_dir = store_dir or os.path.join(os.getcwd(), ".kvthrift_store")
         self.pool = ThreadPool()
         self.kv = KVStateManager(n_layers, heads, dim, self.store_dir, model_tag=model_id,
                                  thread_pool=self.pool, nocache=nocache)
@@ -84,7 +84,7 @@ class MzEngine:
         self.profile = profile or load_profile(ppath)
         if self.profile is None:
             if not auto_profile:      # mzCache refuses to start without a device profile
-                raise RuntimeError(f"device profile {ppath} missing: run examples/mz_device_profile.py")
+                raise RuntimeError(f"device profile {ppath} missing: run examples/device_profile.py")
             wfile = next((r[1] for r in (self.weights.index[0] if self.weights else [])), None)
             self.profile = run_device_profile(self.model, model_id, heads, dim, n_layers, self.store_dir,
                                               weight_file=wfile, starts=(0, 256, 768), io_mib=64,

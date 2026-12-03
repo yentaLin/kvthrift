@@ -43,7 +43,8 @@ benchmarks/
 examples/              interactive chat, multi-conversation demo, device profiling
 tests/                 self-tests (model-free, except test_engine.py)
 scripts/run.sh         one entry point for every experiment; settings in scripts/configs/
-results/               measurement/ pressure/ sim/ profiles/   (raw results, meta.json + CSV per run)
+scripts/figures.sh     figures and tables from finished runs, into results/figures/<UTC>_<set>/
+results/               pressure/ (runs, meta.json + CSV each; logs/), figures/ (figures and tables), profiles/
 docs/                  design.md, experiments.md
 tools/                 pressure_events.swift (macOS pressure notifications)
 data/                  datasets (git-ignored): WildChat, L-Eval, SWE-agent trajectories
@@ -66,7 +67,8 @@ scripts/run.sh list                                        # every experiment
 scripts/run.sh relief STRATEGY=kvthrift SEED=1             # main experiment, ~10 min, reboot first
 scripts/run.sh relief STRATEGY=volatile SEED=1             # the same with Volatile parking
 scripts/run.sh relief-all STRATEGIES="kvthrift volatile storeall dropall" SEEDS="1 2 3"
-scripts/run.sh relief-report                               # timelines and paired report
+scripts/run.sh relief-report                               # figures and tables (= scripts/figures.sh)
+FIG_FORMAT=pdf scripts/figures.sh                          # the same as vector PDF for the paper
 scripts/run.sh test-engine MODEL=mlx-community/Llama-3.2-1B-Instruct-4bit
 ```
 

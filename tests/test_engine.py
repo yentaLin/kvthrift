@@ -13,7 +13,7 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 import mlx.core as mx
 from mlx_lm.models.cache import make_prompt_cache
 
-from engine import KVState, MzEngine, SimClock
+from engine import KVState, MacKVEngine, SimClock
 from policy import BudgetController, ScriptedMonitor, SurvivalModel, ThriftPolicy, WriteBudget
 from engine.weights import WeightManager
 
@@ -44,9 +44,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="mlx-community/Llama-3.2-1B-Instruct-4bit")
     args = ap.parse_args()
-    tmp = tempfile.mkdtemp(prefix="mzmac_test_")
+    tmp = tempfile.mkdtemp(prefix="kvthrift_test_")
     clock = SimClock(1000.0)
-    eng = MzEngine(args.model, store_dir=tmp, prefill_step=8192, clock=clock, verbose=True)
+    eng = MacKVEngine(args.model, store_dir=tmp, prefill_step=8192, clock=clock, verbose=True)
     kv, core, tok = eng.kv, eng.core, eng.tokenizer
     gen = lambda cid, toks: eng.generate(cid, toks, max_tokens=N_OUT, stop=False)
 

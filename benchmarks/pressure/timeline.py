@@ -1,53 +1,29 @@
-"""The whole cycle on one time axis: KV builds up, pressure rises, KV is released (to the SSD or
-dropped), pressure goes away, KV comes back; with the LLM's TTFT and TPOT over the same time
-.
+"""One relief run on one time axis: KV builds up, the other app opens, KV is released (to the SSD,
+dropped or parked), the app closes, KV comes back.  Used by figures.py.
 
-    python -m benchmarks.pressure.timeline RUN_DIR [RUN_DIR ...]      one column per run (e.g. one per strategy)
+    load(run_dir)      the run's frames on a shared time axis (seconds since the workload started)
+    phases(r)          per phase (before the app opens / while it is open / after it closed): turns, TTFT,
+                       TPOT, goodput, KV read back, tokens recomputed, release asked / done, SSD written,
+                       seconds below floor + reserve, swap written, and the recovery time (seconds after the
+                       app closed until the rolling median TTFT of 5 turns is back within 20 % of its median
+                       before the app opened)
+    returns(r)         one row per long-conversation return (TTFT, what it found, its TTFT when first built)
+    figure(out, runs, name)   memory, KV location, TTFT and TPOT over time, one column per run
 
-Rows (shared time axis, seconds since the LLM workload started; shaded: the other app is open):
-    memory     available memory and the other app's memory (GiB)
-    KV         where the conversations' KV is: in memory / only on the SSD / dropped (GiB, stacked)
-    TTFT       every turn (marker: its KV was all in memory / read back from the SSD / partly
-               recomputed / unknown) and a rolling median
-    TPOT       every turn and a rolling median
-Runs of vLLM-Metal have no KV row data and their turns are "unknown": the client cannot see whether
-vLLM kept, evicted or recomputed a conversation's blocks.
-
-A turn belongs to the phase in which its request was sent (t_start), not the one in which it
-finished: a long turn sent before the app opened stays a "before" turn.  Turns are plotted at
-their request time too.
-
-Per phase (before the app opens / while it is open / after it closed) phases.csv gives turns, TTFT
-and TPOT medians, goodput (compare_policy's SLO), KV read back, tokens recomputed, what the
-controller asked to release and what it actually released (freed, of which written to the SSD;
-drop releases whole columns, store stops near the target, so the two differ), weights unloaded,
-seconds below floor + reserve and swap written in the phase, and the recovery time: seconds after
-the app closed until the rolling median TTFT (5 turns, by request time) is back within 20 % of its
-median before the app opened.
-
-Directed returns (run_real --return-convs) are kept out of the phase metrics and the
-rolling medians; returns.csv has one row per return (TTFT, KV read back, tokens recomputed, how long
-after the app closed, and the same conversation's TTFT when it was first built), and the TTFT row
-marks them with stars (prefill: plus signs).  The memory row's dashed line is floor + reserve.
-
-Writes results/<UTC>_1b_timeline/ (timeline.pdf/.png, phases.csv, returns.csv, turns.csv, kv.csv, meta.json).
+A turn belongs to the phase in which its request was sent.  The long returns are kept out of the
+phase metrics.  vLLM-Metal runs have no KV data: the client cannot see whether vLLM kept, evicted or
+recomputed a conversation's blocks, so their turns are "unknown".
 """
 
-import argparse
-import json
 import os
-import time
 
 import numpy as np
 import pandas as pd
-from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
 
 from .compare_policy import SLO, model_alpha, policy_label, run_frames
-from .paper_figs import COL2, paper_style, save
+from .plot_style import COL2, log_axis, paper_style, save
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS
-COLORS = {"in memory": "#2a78d6", "on SSD": "#eb6834", "dropped": "#1baf7a"}
+COLORS = {"in memory": "#2a78d6", "parked (Volatile)": "#6a4ce2", "on SSD": "#eb6834", "dropped": "#1baf7a"}
 TURN_KIND = {"in memory": ("o", "#52514e"), "read back": ("s", "#eb6834"), "recomputed": ("^", "#1baf7a"),
              "unknown": ("D", "#9b9890")}
 NAMES = {"watermark": "Watermark only", "watermark[admission never]": "Watermark, drop",
@@ -90,11 +66,13 @@ def load(d):
         if "kv_full_mib" in ck:
             ck = ck[(ck["t_mono"] >= t0) & (ck["t_mono"] <= t1)]
             kv.append(pd.DataFrame({"t": ck["t_mono"] - t0, "resident": ck["kv_resident_after_mib"],
+                                    "parked": ck.get("kv_volatile_mib", 0.0),
                                     "stored": ck["kv_stored_mib"], "dropped": ck["kv_dropped_mib"]}))
     if "kv_full_mib" in l:
-        kv.append(pd.DataFrame({"t": l["t_done"], "resident": l["kv_resident_mib"], "stored": l["kv_stored_mib"],
-                                "dropped": l["kv_dropped_mib"]}))
-    kv = pd.concat(kv).sort_values("t") if kv else pd.DataFrame(columns=["t", "resident", "stored", "dropped"])
+        kv.append(pd.DataFrame({"t": l["t_done"], "resident": l["kv_resident_mib"], "parked": l.get("kv_volatile_mib", 0.0),
+                                "stored": l["kv_stored_mib"], "dropped": l["kv_dropped_mib"]}))
+    kv = (pd.concat(kv).sort_values("t").fillna({"parked": 0.0}) if kv
+          else pd.DataFrame(columns=["t", "resident", "parked", "stored", "dropped"]))
     app = pd.DataFrame()
     ap_ = os.path.join(d, "app.csv")
     if os.path.exists(ap_) and os.path.getsize(ap_):
@@ -114,6 +92,11 @@ def load(d):
     return {"releases": rl, "checks": ck, "sig": sigt, "swap_at": swap_at, "line_mib": line, "dt": dt,
             "meta": meta, "s": s, "label": policy_label(s), "t_open": t_open, "t_close": t_close,
             "end": t1 - t0, "turns": l, "kv": kv, "app": app, "avail": pd.DataFrame({"t": w["t_mono"] - t0, "avail_mib": w["avail_mib"]})}
+
+
+def smooth(x, dt, seconds=2.0):
+    """Rolling median over a few seconds: the sampler's 0.25 s readings swing with every allocation."""
+    return x.rolling(max(1, int(round(seconds / dt))), center=True, min_periods=1).median()
 
 
 def returns(r) -> list:
@@ -203,10 +186,10 @@ def phases(r) -> list:
     return out
 
 
-def figure(out, runs):
+def figure(out, runs, name="timeline"):
     plt = paper_style()
     n = len(runs)
-    fig, axes = plt.subplots(4, n, figsize=(COL2 if n > 1 else 3.6, 5.4), sharex="col", squeeze=False,
+    fig, axes = plt.subplots(4, n, figsize=(COL2 if n > 1 else 3.6, 5.4), sharex="col", sharey="row", squeeze=False,
                              gridspec_kw={"height_ratios": [1, 1, 1.15, 0.9]})
     for j, r in enumerate(runs):
         a_mem, a_kv, a_ttft, a_tpot = axes[:, j]
@@ -214,15 +197,17 @@ def figure(out, runs):
             if np.isfinite(r["t_open"]):
                 b = r["t_close"] if np.isfinite(r["t_close"]) else r["end"]
                 ax.axvspan(r["t_open"], b, color="#e9e6df", lw=0, zorder=0)
-        a_mem.plot(r["avail"]["t"], r["avail"]["avail_mib"] / 1024, color="#2a78d6", lw=0.6, label="available")
+        a_mem.plot(r["avail"]["t"], smooth(r["avail"]["avail_mib"], r["dt"]) / 1024, color="#2a78d6", lw=0.6,
+                   label="available")
         if len(r["app"]):
             a_mem.plot(r["app"]["t"], r["app"]["held_mib"] / 1024, color="#52514e", lw=1.0, label="other app")
         a_mem.axhline(r["line_mib"] / 1024, color="#B03A2E", ls="--", lw=0.7, label="floor + reserve")
         kv = r["kv"]
         if len(kv):
-            a_kv.stackplot(kv["t"], kv["resident"] / 1024, kv["stored"] / 1024, kv["dropped"] / 1024,
-                           colors=[COLORS["in memory"], COLORS["on SSD"], COLORS["dropped"]],
-                           labels=["in memory", "on SSD", "dropped"], lw=0, step="post")
+            layers = [k for k in ("resident", "parked", "stored", "dropped") if k != "parked" or kv["parked"].any()]
+            names = dict(zip(("resident", "parked", "stored", "dropped"), COLORS))
+            a_kv.stackplot(kv["t"], *[kv[k] / 1024 for k in layers], colors=[COLORS[names[k]] for k in layers],
+                           labels=[names[k] for k in layers], lw=0, step="post")
         else:
             a_kv.text(0.5, 0.5, "not observable", transform=a_kv.transAxes, ha="center", va="center", fontsize=7, color="0.45")
         t = r["turns"][r["turns"]["role"] == "chat"]
@@ -240,10 +225,7 @@ def figure(out, runs):
         ts = t.sort_values("t")
         a_ttft.plot(ts["t"], ts["ttft_user"].rolling(5, min_periods=3).median(), color="0.1", lw=1.0)
         a_tpot.plot(ts["t"], ts["tpot_ms"].rolling(5, min_periods=3).median(), color="0.1", lw=1.0)
-        a_ttft.set_yscale("log")
-        a_ttft.yaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
-        a_ttft.yaxis.set_minor_locator(NullLocator())
-        a_ttft.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        log_axis(a_ttft)
         a_mem.set_title(NAMES.get(r["label"], r["label"]), loc="left", pad=2)
         a_tpot.set_xlabel("Time (s)")
         a_tpot.set_xlim(0, max(x["end"] for x in runs))
@@ -266,75 +248,5 @@ def figure(out, runs):
     fig.tight_layout(h_pad=0.3, w_pad=0.8, rect=(0, 0, 1, 1 - 0.035 * rows_))   # room above the titles
     fig.legend(hh, ll, loc="upper center", ncol=min(len(ll), 6), bbox_to_anchor=(0.5, 1.0), handlelength=1.4,
                columnspacing=1.0)
-    save(fig, out, "timeline")
+    save(fig, out, name)
     plt.close(fig)
-
-
-def returns_figure(out, rt):
-    """Directed returns: TTFT of each return (log), one column per strategy, marker = what it found;
-    the dashed line is the median TTFT when the same conversations were first built."""
-    plt = paper_style()
-    strat = list(dict.fromkeys(rt["strategy"]))
-    fig, ax = plt.subplots(figsize=(3.25, 2.0))
-    for i, st in enumerate(strat):
-        x = rt[rt["strategy"] == st].copy()
-        x["xpos"] = i + (np.arange(len(x)) - (len(x) - 1) / 2) * 0.12   # every return of the strategy side by side
-        for kind, (mk, c) in TURN_KIND.items():
-            y = x[x["kind"] == kind]
-            if len(y):
-                ax.scatter(y["xpos"], y["ttft_s"], marker=mk, s=22, color=c, lw=0.4, edgecolor="0.1", zorder=3,
-                           label=kind)
-    ax.axhline(rt["prefill_ttft_s"].median(), color="0.4", ls="--", lw=0.7, label="first build")
-    ax.set_yscale("log")
-    ax.set_ylim(1, 2 * max(rt["ttft_s"].max(), rt["prefill_ttft_s"].max()))
-    ax.yaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 2.0, 5.0)))
-    ax.yaxis.set_minor_locator(NullLocator())
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-    ax.set_xticks(range(len(strat)))
-    ax.set_xticklabels([s_.replace("Ours (Watermark + KVThrift)", "Ours") for s_ in strat], rotation=25, ha="right")
-    ax.set_ylabel("Return TTFT (s)")
-    h, l = ax.get_legend_handles_labels()
-    keep = dict(zip(l, h))
-    ax.legend(keep.values(), keep.keys(), loc="center left", bbox_to_anchor=(1.0, 0.5), frameon=False)
-    fig.tight_layout()
-    save(fig, out, "returns")
-    plt.close(fig)
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("runs", nargs="+")
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
-    a = ap.parse_args()
-    runs = [load(d) for d in a.runs]
-    out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1b_timeline")
-    os.makedirs(out)
-    rows, rets = [], []
-    for d, r in zip(a.runs, runs):
-        rets += [dict(x, run=os.path.basename(d)) for x in returns(r)]
-        for p in phases(r):
-            p["run"] = os.path.basename(d)
-            rows.append(p)
-        t = r["turns"].assign(run=os.path.basename(d))
-        t.to_csv(os.path.join(out, "turns.csv"), mode="a", header=not os.path.exists(os.path.join(out, "turns.csv")), index=False)
-        r["kv"].assign(run=os.path.basename(d)).to_csv(os.path.join(out, "kv.csv"), mode="a",
-                                                       header=not os.path.exists(os.path.join(out, "kv.csv")), index=False)
-    ph = pd.DataFrame(rows)
-    ph.to_csv(os.path.join(out, "phases.csv"), index=False)
-    rt = pd.DataFrame(rets)
-    rt.to_csv(os.path.join(out, "returns.csv"), index=False)
-    if len(rt):
-        returns_figure(out, rt)
-    figure(out, runs)
-    json.dump({"experiment": "1b_timeline", "runs": [os.path.basename(d) for d in a.runs], "slo": SLO},
-              open(os.path.join(out, "meta.json"), "w"), indent=2)
-    with pd.option_context("display.width", 220, "display.max_columns", 30):
-        print(ph.drop(columns=["run"]).to_string(index=False))
-        if len(rt):
-            print("\ndirected returns:")
-            print(rt.drop(columns=["run"]).to_string(index=False))
-    print(f"written: {out}")
-
-
-if __name__ == "__main__":
-    main()

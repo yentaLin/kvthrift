@@ -40,7 +40,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from .paper_figs import COL2, paper_style, save
+from .plot_style import COL2, paper_style, save
 from .timeline import NAMES, TURN_KIND, load
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -183,7 +183,7 @@ def makespan_fig(plt, out, runs):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="+")
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("--out-root", default=os.path.join(RESULTS, "figures"))
     ap.add_argument("--include-excluded", action="store_true",
                     help="draw the gantt for runs that are not comparable too (plumbing only; titles say so)")
     a = ap.parse_args()

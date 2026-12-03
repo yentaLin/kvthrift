@@ -21,7 +21,7 @@ import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-from engine import MzEngine, SimClock
+from engine import MacKVEngine, SimClock
 from policy import BudgetController, MzFixedStepPolicy, ScriptedMonitor, SurvivalModel, ThriftPolicy, WriteBudget
 
 MiB = 2**20
@@ -83,10 +83,10 @@ def run(name, eng, clock, mon, prompts, followup):
     return {"full": full, "after_p1": after_p1, "w1": w1, "w2": w2, "ttft": ttft, "after_p2": kv.resident_bytes()}
 
 
-tmp = tempfile.mkdtemp(prefix="mzmac_demo_")
+tmp = tempfile.mkdtemp(prefix="kvthrift_demo_")
 clock = SimClock(1e6)
 mon = ScriptedMonitor(clock)
-eng = MzEngine(a.model, store_dir=tmp, clock=clock, verbose=True)
+eng = MacKVEngine(a.model, store_dir=tmp, clock=clock, verbose=True)
 tok = eng.tokenizer
 system = tok.encode("You are a helpful assistant. " + " ".join(f"Rule {i}: answer briefly and cite rule {i}." for i in range(60)))[:300]
 prompts = {}

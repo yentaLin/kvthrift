@@ -249,9 +249,9 @@ def replay(backend, policy, clock, args, seed, variant, coverage, false_rate, tr
 
 
 def live_backend(profile, temp, write_limit):
-    from engine import MzEngine
+    from engine import MacKVEngine
 
-    engine = MzEngine(MODEL, store_dir=str(temp), profile=profile, auto_profile=False)
+    engine = MacKVEngine(MODEL, store_dir=str(temp), profile=profile, auto_profile=False)
     if (engine.kv.n_layers, engine.kv.kv_heads, engine.kv.head_dim) != (LAYERS, HEADS, DIM):
         raise RuntimeError("Unexpected 1B KV geometry")
     synthetic = {}

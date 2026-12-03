@@ -614,13 +614,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
 
-    from engine.engine import MzEngine
+    from engine.engine import MacKVEngine
     from engine.profile import load_profile
     store = a.store_dir or tempfile.mkdtemp(prefix="llm_load_")
     os.makedirs(store, exist_ok=True)
     try:
         prof = load_profile(os.path.join(PROFILES, f"device_profile_{a.model.split('/')[-1]}.json"))
-        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
+        eng = MacKVEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
                        manage_weights=a.allow_weights)    # weight layers can be unloaded (and reloaded per turn)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
         agentic = agent_trace.workload(a, eng.tokenizer)

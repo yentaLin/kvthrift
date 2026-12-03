@@ -1,6 +1,6 @@
 """One-time device profile (mzCache: examples/mz_device_profile).
 
-    python examples/mz_device_profile.py --model mlx-community/Llama-3.1-8B-Instruct-4bit
+    python examples/device_profile.py --model mlx-community/Llama-3.1-8B-Instruct-4bit
 
 Writes --io-mib MiB to the store directory, deletes it, and saves the profile next to the
 KV store.  The engine loads this file at start-up (and runs a shorter version if it is missing).
@@ -20,7 +20,7 @@ from engine.weights import WeightManager
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model", default="mlx-community/Llama-3.2-1B-Instruct-4bit")
-ap.add_argument("--store-dir", default=".mzmac_store")
+ap.add_argument("--store-dir", default=".kvthrift_store")
 ap.add_argument("--starts", type=int, nargs="+", default=[0, 256, 768, 1536])
 ap.add_argument("--io-mib", type=int, default=256)
 ap.add_argument("--reps", type=int, default=3)

@@ -24,7 +24,7 @@ experiments:
   test-engine    engine correctness on a real model, incl. Volatile (MODEL)
   relief         main experiment, one STRATEGY and SEED (~10 min; reboot first)
   relief-all     every STRATEGIES x SEEDS, seed-major
-  relief-report  timelines and paired report for the runs in RELIEF_ROOT
+  relief-report  figures and tables for the runs in RELIEF_ROOT (scripts/figures.sh relief)
   signal         1a pressure-signal study, PLAN = formal | stage0 | confirm (resumable)
   measure        cost measurements: recompute vs restore TTFT (MODEL, N, REPS)
   restore        engine: tests, device profile, restore vs recompute, q8 quality, figures
@@ -58,16 +58,18 @@ strategy_args() {
   esac
 }
 
-relief_one() {  # $1 strategy, $2 seed
+relief_one() {  # $1 strategy, $2 seed; console log in results/pressure/logs/
   need_ac
-  step "relief $1 seed $2"
+  mkdir -p results/pressure/logs
+  local log="results/pressure/logs/relief_$1_s$2_$(date -u +%Y%m%dT%H%M%SZ).log"
+  step "relief $1 seed $2 (log: $log)"
   "$PY" -m benchmarks.pressure.run_real $(strategy_args "$1") --seed "$2" --model "$MODEL" \
      --think-draw per-turn --app ramp --app-mib "$APP_MIB" --app-rate-mibps "$APP_RATE_MIBPS" \
      --app-start-s "$APP_START_S" --app-hold-s "$APP_HOLD_S" --app-close \
      --return-convs "$RETURN_CONVS" --return-tokens "$RETURN_TOKENS" --return-build-s "$RETURN_BUILD_S" \
      --victim idle-return --victim-data random --cold-every-s 20 --think wildchat \
      --window-s "$WINDOW_S" --recovery-s "$RECOVERY_S" --active "$ACTIVE" \
-     --max-swapout-mib "$MAX_SWAPOUT_MIB" --out-root "results/pressure/$RELIEF_ROOT/$1" $EXTRA
+     --max-swapout-mib "$MAX_SWAPOUT_MIB" --out-root "results/pressure/$RELIEF_ROOT/$1" $EXTRA 2>&1 | tee "$log"
 }
 
 case "$exp" in
@@ -85,9 +87,7 @@ case "$exp" in
   relief-all)
     for s in $SEEDS; do for st in $STRATEGIES; do relief_one "$st" "$s"; done; done ;;
   relief-report)
-    runs=$(find "results/pressure/$RELIEF_ROOT" -name meta.json -exec dirname {} \; | sort)
-    "$PY" -m benchmarks.pressure.timeline $runs
-    "$PY" -m benchmarks.pressure.compare_policy "results/pressure/$RELIEF_ROOT" ;;
+    "$ROOT/scripts/figures.sh" relief "results/pressure/$RELIEF_ROOT" ;;
   signal)
     need_ac
     case "$PLAN" in

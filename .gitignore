@@ -12,7 +12,6 @@ results/*
 *.log
 
 # KV written by the engine (default --store-dir) and temporary KV
-.mzmac_store/
 .kvthrift_store/
 
 # Datasets and built tools

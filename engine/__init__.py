@@ -2,11 +2,11 @@
 
 from .types import KVState, SwapinStats, SwapStats
 
-__all__ = ["MzEngine", "SimClock", "GenResult", "KVState", "SwapStats", "SwapinStats"]
+__all__ = ["MacKVEngine", "SimClock", "GenResult", "KVState", "SwapStats", "SwapinStats"]
 
 
 def __getattr__(name):
-    if name in ("MzEngine", "SimClock", "GenResult"):
+    if name in ("MacKVEngine", "SimClock", "GenResult"):
         from . import engine
         return getattr(engine, name)
     raise AttributeError(name)

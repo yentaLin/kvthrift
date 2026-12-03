@@ -28,7 +28,7 @@ def main():
     args = model.args
     dim = getattr(args, "head_dim", None) or args.hidden_size // args.num_attention_heads
     wm = WeightManager(model, resolve_model_path(a.model))
-    tmp = tempfile.mkdtemp(prefix="mzmac_profile_")
+    tmp = tempfile.mkdtemp(prefix="kvthrift_profile_")
     print("machine state:", env_note())
     runs = [run_device_profile(model, a.model, args.num_key_value_heads, dim, len(model.model.layers), tmp,
                                weight_file=wm.index[0][0][1], starts=(0, 256, 768, 1536), io_mib=128, reps=2, verbose=False)

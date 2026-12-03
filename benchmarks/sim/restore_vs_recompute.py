@@ -42,7 +42,7 @@ import time
 
 import mlx.core as mx
 
-from engine import MzEngine
+from engine import MacKVEngine
 from engine.types import KVState, SwapStats, TOKENS_PER_CHUNK
 from engine.weights import WeightManager
 
@@ -77,8 +77,8 @@ def compare_q8(a):
     rows = []
     note = env_note()
     print("machine state:", note, flush=True)
-    with tempfile.TemporaryDirectory(prefix="mzmac_restore_vs_recompute_q8_") as directory:
-        eng = MzEngine(a.model, store_dir=directory, prefill_step=512,
+    with tempfile.TemporaryDirectory(prefix="kvthrift_restore_vs_recompute_q8_") as directory:
+        eng = MacKVEngine(a.model, store_dir=directory, prefill_step=512,
                        profile=shared_profile(a.model), compression="q8")
         kv = eng.kv
         kv.write_limit_bytes = int(a.max_write_gb * 1e9)
@@ -151,8 +151,8 @@ def main():
         compare_q8(a)
         return
     cap = int(a.max_write_gb * 1e9)
-    tmp = tempfile.mkdtemp(prefix="mzmac_exp1_")
-    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, verbose=True, profile=shared_profile(a.model))
+    tmp = tempfile.mkdtemp(prefix="kvthrift_restore_vs_recompute_")
+    eng = MacKVEngine(a.model, store_dir=tmp, prefill_step=512, verbose=True, profile=shared_profile(a.model))
     kv, core = eng.kv, eng.core
     kv.write_limit_bytes = cap
     wm = WeightManager(eng.model, eng.model_path)

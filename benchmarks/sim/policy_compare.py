@@ -24,7 +24,7 @@ import random
 import shutil
 import tempfile
 
-from engine import MzEngine, SimClock
+from engine import MacKVEngine, SimClock
 from policy import ScriptedMonitor, ThriftPolicy, WriteBudget
 
 from .common import shared_profile, MiB, env_note, fitted_survival, wildchat_gaps, write_csv
@@ -91,9 +91,9 @@ def main():
     g = wildchat_gaps()
     surv = fitted_survival(g["fit"], H)
     eval_gaps = g["eval"]["gaps"]
-    tmp = tempfile.mkdtemp(prefix="mzmac_exp2_")
+    tmp = tempfile.mkdtemp(prefix="kvthrift_policy_compare_")
     clock = SimClock(1e6)
-    eng = MzEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock, profile=shared_profile(a.model))
+    eng = MacKVEngine(a.model, store_dir=tmp, prefill_step=512, clock=clock, profile=shared_profile(a.model))
     kv = eng.kv
     note = env_note()
     vocab = eng.model.args.vocab_size

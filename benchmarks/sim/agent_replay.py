@@ -189,7 +189,7 @@ def run(args):
     if args.scripted and args.hold_mib:
         raise ValueError("Scripted pressure and an external allocator are separate modes")
     trace, fingerprint = load_trace(args.trace)
-    from engine import MzEngine, osmem
+    from engine import MacKVEngine, osmem
     from policy import FeedbackController, PressureMonitor, ScriptedMonitor, ThriftPolicy, WriteBudget
     from policy.policy import MzFixedStepPolicy
 
@@ -231,10 +231,10 @@ def run(args):
     def log(t, event, **values):
         rows.append(dict(policy=args.policy, round=args.round, t=t, event=event, **values))
 
-    with tempfile.TemporaryDirectory(prefix="mzmac_agent_") as store:
+    with tempfile.TemporaryDirectory(prefix="kvthrift_agent_") as store:
         engine = None
         try:
-            engine = MzEngine(model, store_dir=store, profile=profile, auto_profile=False,
+            engine = MacKVEngine(model, store_dir=store, profile=profile, auto_profile=False,
                               manage_weights=False, compression="q8", **kwargs)
             engine.kv.write_limit_bytes = write_limit
             engine.kv.async_io = not args.sync_io

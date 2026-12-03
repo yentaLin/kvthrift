@@ -16,7 +16,7 @@ An MLX port of the mzCache architecture (MobiCom 2026), extended to several conv
 | `types.py` | `KVState`, `ChunkEntry` (one cell), `SwapStats` |
 | `kv_state.py` | the state table and every state transition; SSD files; Volatile regions |
 | `core.py` | swap-out ladder; swap-in overlapped with prefill; recompute of dropped columns |
-| `engine.py` | `MzEngine`: model, conversations, prefix sharing, safe points for the policy |
+| `engine.py` | `MacKVEngine`: model, conversations, prefix sharing, safe points for the policy |
 | `purgeable.py` | Mach purgeable memory (`mach_vm_allocate` + `mach_vm_purgable_control`) |
 | `profile.py` | device cost profile: recompute α/β, SSD read/write, q8 speed |
 | `kernels.py`, `weights.py`, `threadpool.py`, `osmem.py` | 8-bit KV, weight-layer unload, worker pool, macOS memory counters |

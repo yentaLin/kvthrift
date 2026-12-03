@@ -36,7 +36,7 @@ MiB = 2**20
 
 def plot(run: str):
     import pandas as pd
-    from .paper_figs import COL2, paper_style, save
+    from .plot_style import COL2, paper_style, save
     plt = paper_style()
     df = pd.read_csv(os.path.join(run, "restore.csv"))
     g = df.groupby(["context_tokens", "mode", "remaining"])["ttft_s"].agg(["mean", "min", "max"]).reset_index()
@@ -93,11 +93,11 @@ def main():
     fields = ["context_tokens", "mode", "remaining", "rep", "released_mib", "written_mib", "ttft_s", "read_mib",
               "stall_s", "recomputed_tokens", "compute_s", "release_s"]
     try:
-        from engine.engine import MzEngine
+        from engine.engine import MacKVEngine
         from engine.profile import load_profile
         from policy.policy import ThriftPolicy
         prof = load_profile(os.path.join(PROFILES, f"device_profile_{a.model.split('/')[-1]}.json"))
-        eng = MzEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None)
+        eng = MacKVEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
         rng = random.Random(a.seed)
         pols = {"store": ThriftPolicy(0, budget="fixed", admission="always", victim_order="lru"),

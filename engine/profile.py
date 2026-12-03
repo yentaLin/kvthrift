@@ -59,7 +59,7 @@ class DeviceProfile:
 
 
 def profile_path(store_dir: str, model: str) -> str:
-    return os.path.join(store_dir, f"mzmac_device_profile_{model.replace('/', '_')}.json")
+    return os.path.join(store_dir, f"kvthrift_device_profile_{model.replace('/', '_')}.json")
 
 
 def load_profile(path: str):

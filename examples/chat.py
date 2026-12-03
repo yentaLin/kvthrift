@@ -1,6 +1,6 @@
 """Interactive chat with the swap ladder (mzCache: examples/mz_chat).
 
-    python examples/mz_chat.py [--model REPO] [--q8] [--weights]
+    python examples/chat.py [--model REPO] [--q8] [--weights]
 
 Commands:  /out R    swap this conversation out until resident/full <= R  (e.g. /out 0.5)
            /table    print the state table      /mem   memory counters
@@ -13,17 +13,17 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from engine import MzEngine
+from engine import MacKVEngine
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model", default="mlx-community/Llama-3.2-1B-Instruct-4bit")
-ap.add_argument("--store-dir", default=".mzmac_store")
+ap.add_argument("--store-dir", default=".kvthrift_store")
 ap.add_argument("--q8", action="store_true", help="enable the Compressed state (lossy)")
 ap.add_argument("--weights", action="store_true", help="also unload weight layers")
 ap.add_argument("--max-tokens", type=int, default=200)
 a = ap.parse_args()
 
-eng = MzEngine(a.model, store_dir=a.store_dir, compression="q8" if a.q8 else "none",
+eng = MacKVEngine(a.model, store_dir=a.store_dir, compression="q8" if a.q8 else "none",
                manage_weights=a.weights, verbose=True)
 cid = "chat-1"
 MiB = 2**20
