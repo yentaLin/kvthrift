@@ -1,7 +1,27 @@
-results/
+# Python
 __pycache__/
 *.pyc
 .venv/
-.DS_Store
-tools/bin/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+
+# Run outputs: every run writes results/<area>/<run>/ (meta.json, CSVs, figures, logs)
+results/*
+!results/profiles/
+*.log
+
+# KV written by the engine (default --store-dir) and temporary KV
+.mzmac_store/
+.kvthrift_store/
+
+# Datasets and built tools
 data/
+tools/bin/
+
+# Local
+.DS_Store
+.vscode/
+.idea/
+CLAUDE.md
+.claude/

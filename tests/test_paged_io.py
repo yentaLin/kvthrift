@@ -1,4 +1,4 @@
-"""Self-tests for harness.paged_io (Phase 1b chunk files). No MLX, a few KiB of temp
+"""Self-tests for benchmarks.measurement.harness.paged_io (Phase 1b chunk files). No MLX, a few KiB of temp
 files, < 1 s.
 
     uv run python -m tests.test_paged_io
@@ -8,7 +8,7 @@ import os
 import random
 import tempfile
 
-from harness import paged_io
+from benchmarks.measurement.harness import paged_io
 
 
 class _Budget:

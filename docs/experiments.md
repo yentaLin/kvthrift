@@ -1,0 +1,105 @@
+# Experiments
+
+All runs: Apple M1, 16 GB unified memory, macOS 26, 16 KiB pages; MLX 0.32.4. Final numbers use Llama-3.1-8B-Instruct-4bit (FP16 KV, 128 KiB/token); 1B models are for debugging only. Every run writes `results/<area>/<UTC time>_<name>/` with `meta.json` and raw CSVs. Run anything with `scripts/run.sh <experiment> [KEY=VALUE ...]` (`scripts/run.sh list`).
+
+**Safety rules.** KV-writing scripts cap SSD writes (`--max-write-gb`, default 5) and delete temporary KV. Pressure runs stop at 2 GiB of swap written, at critical pressure, or when the sampler goes silent. Runs that start with more than 1 GiB of swap are marked invalid. MLX runs only on its own main thread; samplers, the other app and clients are separate processes. Long runs start after a reboot, on AC power.
+
+## 1. Cost measurements (`benchmarks/measurement/`, `run.sh measure`)
+
+The costs the policy builds on, measured on a contiguous `mlx_lm` KV cache. Timing in `harness/measure.py`, validity rules in `harness/validity.py` (a row is valid only if no swap-in and normal pressure fall inside its timed window, unless pressure is the variable).
+
+| Question | Script | Result |
+|---|---|---|
+| Restore from the SSD vs recompute (H2) | `recompute_vs_restore.py` | Restore 16.7× / 47× / 73× faster at N = 256 / 1024 / 2048 (cold restore 123–222 ms vs 2.1–16.2 s); recompute ≈ 7.9 ms/token, nearly constant in N |
+| Partial restore | same, `--partial-fracs` | time linear in the fraction read back |
+| The same under controlled pressure | `recompute_vs_restore_pressure.py`, `pressure_report.py` | at N = 2048 with 3–4.5 GiB held by another process: cold restore 213–231 ms, recompute 16.8 s, both nearly unchanged from idle |
+| Peak memory | same | recompute needs 0.6–0.74 GiB more temporary memory than restore at N = 2048 (all-position logits) |
+| Does the LLM push another app into compression (H1) | `victim_slowdown.py` | a victim slowed down (p50 8.2×) at normal pressure with no swap-out: pressure level and swap-out alone miss harm |
+| Does MLX's freed memory return to macOS (F2) | `mlx_memory.py` | yes, `mx.clear_cache()` lowers the footprint within 18–49 ms |
+| macOS pressure notifications (F3) | `pressure_events.py` | notifications never arrived; polling `kern.memorystatus_vm_pressure_level` caught every transition |
+| How well KV pages compress (F4) | `kv_compress.py` | per 16 KiB page: LZ4 0.1%, LZFSE 6.0%, ZLIB 7.3% saved; q8 halves file size |
+| End-to-end on vllm-metal | `vllm_offload_load.py`, `vllm_offload_ttft.py` | WildChat replay with vLLM's offloading on/off |
+| Reuse skew, write admission (H3, offline) | `wildchat_reuse.py` | WildChat timestamps are reply-completion times, not arrivals: usable for gap distributions, not as an arrival trace |
+
+Also seen: speed drifts within one boot (recompute 9.54 → 7.98 s at N = 1024), so comparisons interleave conditions. Reports: `report.py` (per run), `paper.py` (figures).
+
+Not done: N above 2048 on 8B, a raw `pread` baseline, a second final model (Qwen2.5-7B), and paged-layout restore (`paged_restore.py` exists, not run formally).
+
+## 2. Pressure-signal study (`benchmarks/pressure/`, `run.sh signal`)
+
+Which system signal predicts that another program is about to slow down? A victim process touches its memory and times every access; a slowdown is a second with access latency above a threshold. Controlled pressure comes from memory-holding processes started on a timetable (ramp, saw, step, burst; `pressure.py`, `hog.py`); a sampler records raw counters every 0.25 s (`sampler.py`). Candidate scores were frozen before a confirmation round (`freeze.py`, `frozen/candidates.json`).
+
+| Signal | Warned ≥ 2 s before a slowdown |
+|---|---|
+| `avail = free + inactive` | 9 of 28 |
+| hand-weighted pressure score (old controller) | 2 of 28 |
+| macOS pressure level | 0 of 28 |
+| any signal, sudden spikes | 0 of 14 |
+
+Outcome: the watermark uses `avail`; no signal is relied on to anticipate spikes, so the watermark keeps a reserve instead.
+
+## 3. Watermark rounds (`run_real.py`, `llm_load.py`)
+
+Our engine serves WildChat conversations (six at a time, think times from WildChat gaps × 0.1, clipped to 2–60 s) while another app (`app_load.py`) grows to 3 GiB and stays open.
+
+- **Watermark vs no release:** swap −64% to −85%, time below the line about halved, the other app's slow accesses during recovery 1681 / 686 → 348 / 296; chat TTFT −1% to +6%.
+- **Watermark vs mzCache-style:** time below the line 49.5 → 18.0 s and 37.3 → 16.5 s; swap 2050 → 1277 and 2057 → 318 MiB.
+- **KVThrift scoring vs store all:** 5–8% fewer SSD writes; store all reached the 5 GB write cap at 481–496 s, KVThrift lasted to 545–553 s.
+- **Extensions** (TTX, dynamic reserve, tiers + weight unload, protection, length-dependent T): no measurable gain; under steady serving there is no idle time to unload weights, and 5 s protection did not stop repeated release (3–4 GB read back within 30 s).
+
+## 4. Main experiment: pressure relief (`run.sh relief`)
+
+Six WildChat conversations; at 180 s another app grows to 2 GiB at 50 MiB/s, holds 60 s and closes; two long (~4.1k-token) L-Eval conversations built at 100 s return 5 s after it closes. Seeds 1 and 2, 8B.
+
+| | Ours (Watermark + KVThrift) | Store all | Drop all | No release | vLLM-Metal | mzCache-style |
+|---|---|---|---|---|---|---|
+| Survived the app (no 2 GiB swap stop) | 2 / 2 | 2 / 2 | 2 / 2 | 0 / 2 | 0 / 2 | 1 / 2 |
+| Return TTFT, long conversation | 2.45–4.89 s (read back) | 2.48–3.10 s | 34.1–35.2 s (recompute) | – | – | 2.70–2.83 s |
+| Swap while the app is open | 706 / 0 MiB | 573 / 0 MiB | 716 / 144 MiB | – | – | 182 MiB (s2) |
+| Goodput while open (turns/min) | 9.5 / 11.3 | 10.1 / 11.3 | 1.2 / 1.2 | – | – | 11.3 |
+| Recovery after close | 26.5 / 22.5 s | 22.4 / 19.6 s | 187 / 96 s | – | – | 24.2 s |
+| SSD written | 2.2 / 4.1 GiB | 3.6 / 4.6 GiB | 0 | 0 | 0 | – |
+
+- Reading back is 12× faster than recompute and costs almost nothing over KV still in memory (stall 7–9 ms; 2.5–3 s is the engine's cost to continue a 4k-token conversation).
+- KVThrift writes 10–37% less than store all at the same return latency; one 32 MiB column it dropped cost 256 recomputed tokens (4.89 s, still 7× faster than full recompute). Swap and recovery are not better than store all.
+- Systems that never release reach the swap stop before the app closes.
+
+**Restore sweep** (`restore_sweep.py`): read-back time barely grows with size (1 GiB adds 0.15 s over all-resident; stall 1–4 ms); recompute is ~8.5 ms/token (4,096 tokens: 35.8 s).
+
+**Harm to other programs** (post-hoc): the other app's accesses almost never exceed 1 ms under any strategy; the idle victim's slow accesses vary by thousands between seeds of the same strategy. Every strategy left ~1 GiB of the victim's cold data compressed. We reduce swap and time below the line; measured latency harm is small and does not separate strategies with two seeds.
+
+## 5. Agentic workload (`--workload swe-agent`)
+
+Four SWE-agent trajectories (8–12 steps, 2–6k tokens each) replayed as concurrent agents; tool times are modelled per command type (the data has no timestamps). 2 GiB app, swap stop 8 GiB.
+
+| | Makespan s1 / s2 | Read back | SSD written | Swap |
+|---|---|---|---|---|
+| Ours | 430.8 / 435.9 s | 6.5 / 8.9 GiB | 1.8 / 2.7 GiB | 2.6 / 2.5 GiB |
+| Store all | 408.6 / 412.2 s | 6.8 / 8.5 GiB | 2.4 / 2.9 GiB | 2.3 / 1.4 GiB |
+| No release | 402.6 / 406.5 s | 0 | 0 | 2.7 / 2.2 GiB |
+| vLLM-Metal | stopped / 548.5 s | – | 0 | – |
+
+Agents reuse their KV every 30–40 s, so releasing it only adds read-back; not releasing was fastest. The benefit of offloading depends on how long KV stays idle. Our single drop came from the return model treating an agent queued for the engine as idle.
+
+## 6. Simulations and engine pilots (`benchmarks/sim/`, `run.sh restore`, `run.sh agent-pilot`)
+
+1B, injected pressure; these validate mechanisms, not end-to-end benefit.
+
+| Script | Result |
+|---|---|
+| `restore_vs_recompute.py` | restore 10–38× faster than recompute; overlap with prefill cuts TTFT 20–45% |
+| `policy_compare.py`, `policy_sim.py` | KVThrift writes ~23% of write-everything at 2.1× its mean return latency; an oracle needs 29% — the gap is return prediction |
+| `return_calibration.py`, `return_history.py` | survival model on WildChat gaps: calibration error 0.002; per-conversation reuse history improves calibration but AUC stays 0.58–0.61 |
+| `q8_quality.py` | 8-bit KV: perplexity ratio 1.0004, top-1 agreement 99.3% |
+| `wildchat_replay.py`, `wildchat_replay_report.py` | WildChat replay: end-of-conversation hints cut writes ~75%; value admission ~4% more |
+| `agent_replay.py`, `agent_record.py` | agent trace record and replay (resident / mzCache-style / KVThrift) under scripted pressure |
+
+## 7. Volatile
+
+Engine checks: `tests/test_volatile.py` (model-free: park, take back, purge with and without SSD copies, release, watermark controller) and `tests/test_engine.py` check 10 (1B, see `design.md` §3). The 8B relief run is `scripts/run.sh relief STRATEGY=volatile`. The vllm-metal version of Volatile and its 8B results are in the `vllm-metal` repo (`dev_notes/results.md`).
+
+## Provenance
+
+The numbers in §1-6 come from runs made before 2026-12-03 (§4-5 on a teammate's Mac). Their raw folders were removed from `results/` on 2026-12-03 and remain in git history (`git show HEAD:<path>` until the removal is committed, then the commit before it). The final comparison is being rerun on one Mac.
+
+The pre-registered designs and run-by-run log of these experiments (in Chinese) are in git history: `prototype/pressure_score/real.md`, `1a_design.md`, `confirm.md`, `METHOD.md` and `docs/D1_*.md` at commit `07610d2`.

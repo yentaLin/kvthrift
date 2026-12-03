@@ -1,9 +1,0 @@
-block,metric,A,B,A_mean,B_mean,B_minus_A
-0,s_below_line,dynamic,tiers,0.0,0.0,0.0
-0,min_avail_mib,dynamic,tiers,2804.0,2829.5,25.5
-0,swap_written_mib,dynamic,tiers,150.0,75.5,-74.5
-0,kv_released_mib,dynamic,tiers,481.0,1121.5,640.5
-0,extra_released_mib,dynamic,tiers,289.0,833.5,544.5
-0,ssd_written_mib,dynamic,tiers,288.0,481.0,193.0
-0,weights_unloaded_mib,dynamic,tiers,0.0,409.5,409.5
-0,weights_out_max_mib,dynamic,tiers,0.0,409.5,409.5

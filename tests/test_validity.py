@@ -1,4 +1,4 @@
-"""Self-tests for harness.validity and the preflight shard check. No MLX, < 1 s.
+"""Self-tests for benchmarks.measurement.harness.validity and the preflight shard check. No MLX, < 1 s.
 
     uv run python -m tests.test_validity
 """
@@ -8,8 +8,8 @@ import json
 import os
 import tempfile
 
-from harness import validity
-from harness.preflight import check_model
+from benchmarks.measurement.harness import validity
+from benchmarks.measurement.harness.preflight import check_model
 
 MS = 1_000_000
 

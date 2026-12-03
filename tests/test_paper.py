@@ -6,8 +6,8 @@
 import tempfile
 from pathlib import Path
 
-from analysis import paper
-from tests.test_costmodel import make_run
+from benchmarks.measurement import paper
+from tests.test_cost_model import make_run
 
 
 def check(run: Path, expect_fit: bool):

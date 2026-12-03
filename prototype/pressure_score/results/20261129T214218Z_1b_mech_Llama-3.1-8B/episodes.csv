@@ -1,5 +1,0 @@
-episode,arm,complete,s_below_line,min_avail_mib,swap_written_mib,checks,checks_with_rate,kv_released_mib,extra_asked_batches,extra_released_mib,ssd_written_mib,max_level,checks_level3,weights_unloaded_mib,weights_out_max_mib,first_release_after_s,first_below_after_s
-0,dynamic,True,0.0,2793.0,56.0,43,12,576.0,1,192.0,576.0,0,0,0.0,0.0,21.17,
-1,tiers,True,0.0,2900.0,0.0,42,14,961.0,1,577.0,961.0,3,1,819.0,819.0,25.2,
-2,tiers,True,0.0,2759.0,151.0,42,11,1282.0,1,1090.0,1.0,2,0,0.0,0.0,14.99,
-3,dynamic,True,0.0,2815.0,244.0,43,12,386.0,2,386.0,0.0,0,0,0.0,0.0,24.76,

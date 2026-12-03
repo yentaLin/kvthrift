@@ -1,9 +1,0 @@
-strategy,seed,stopped_at_s,cause
-vLLM-Metal,1,206.8,swap limit
-vLLM-Metal,2,233.2,swap limit
-mzCache-style,1,263.3,swap limit
-mzCache-style,2,241.6,swap limit
-Watermark (ours),1,481.2,SSD write cap
-Watermark (ours),2,495.7,SSD write cap
-Watermark + KVThrift (ours),1,553.5,swap limit
-Watermark + KVThrift (ours),2,545.5,swap limit

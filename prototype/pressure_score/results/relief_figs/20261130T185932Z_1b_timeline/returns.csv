@@ -1,7 +1,0 @@
-strategy,seed,conv_hash,s_after_close,kind,prompt_tokens,ttft_s,tpot_ms,read_back_mib,recomputed_tokens,stall_s,found_resident_mib,found_ssd_mib,found_dropped_mib,released_before_open_mib,released_while_open_mib,released_after_close_mib,n_releases,resident_at_open_mib,window_min_avail_mib,window_s_below_reserve,window_swap_written_mib,prefill_ttft_s,run
-Watermark (ours),1,leval:natural_question:9,10.8,read back,4086,2.48,88.4,480.0,0.0,0.008,0.0,509.8,0.0,509.8,0.0,0.0,1,0.0,2736.0,0.0,0.0,35.605,
-Watermark (ours),1,leval:narrative_qa:18,14.6,read back,4123,3.102,87.6,480.0,0.0,0.007,0.0,512.1,0.0,192.1,320.0,0.0,2,320.0,2736.0,0.0,0.0,34.965,
-"Watermark, drop",1,leval:natural_question:9,5.4,recomputed,4086,34.887,101.4,0.0,3840.0,0.001,0.0,0.0,509.8,509.8,0.0,0.0,1,0.0,1862.0,3.2,195.0,35.569,
-"Watermark, drop",1,leval:narrative_qa:18,41.8,recomputed,4123,34.249,85.1,0.0,3840.0,0.0,0.0,0.0,512.1,512.1,0.0,0.0,1,0.0,1862.0,3.2,195.0,33.689,
-Watermark + KVThrift (ours),1,leval:natural_question:9,14.6,read back,4086,2.446,88.2,480.0,0.0,0.008,0.0,509.8,0.0,509.8,0.0,0.0,2,0.0,1895.0,0.2,0.0,35.784,
-Watermark + KVThrift (ours),1,leval:narrative_qa:18,18.4,recomputed,4123,4.893,87.1,448.0,256.0,0.007,0.0,480.1,32.0,473.1,39.0,0.0,3,39.0,1895.0,0.2,0.0,34.112,

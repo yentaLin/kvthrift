@@ -1,8 +1,0 @@
-run,policy,seed,window_s,r_raw_baseline_median,r_raw_baseline_p95,r_raw_pressure_median,r_raw_pressure_p95,r_ext_baseline_median,r_ext_baseline_p95,r_ext_pressure_median,r_ext_pressure_p95,fires_raw,fires_raw_useful,fires_raw_false,crossings_warned_raw,fires_ext,fires_ext_useful,fires_ext_false,crossings_warned_ext,decision_points,decision_points_M_le_0,crossings
-20261128T213515Z_1a_real_llm_Llama-3.1-8B_none_s1_v64mixed_cold1024_r1,none,1,146.7,0.0,1.7,0.0,563.9,0.0,1.7,0.0,531.6,6,1,5,1,6,1,5,1,25,9,1
-20261128T214236Z_1a_real_llm_Llama-3.1-8B_deficit_s1_v64mixed_cold1024_r1,deficit,1,485.3,3.1,49.7,0.6,502.7,3.1,49.7,0.0,496.0,30,10,20,11,21,9,12,10,97,10,12
-20261128T215555Z_1a_real_llm_Llama-3.1-8B_deficit_s2_v64mixed_cold1024_r1,deficit,2,406.1,0.0,6.7,11.9,528.2,0.0,6.7,0.0,494.6,22,7,15,6,20,6,14,6,74,6,7
-20261128T220818Z_1a_real_llm_Llama-3.1-8B_none_s2_v64mixed_cold1024_r1,none,2,129.4,0.0,6.0,9.5,536.1,0.0,6.0,0.0,506.0,8,1,7,1,7,1,6,1,20,7,1
-20261128T195826Z_1a_real_llm_Llama-3.1-8B_s1_v1024mixed_r1,none,1,146.3,0.0,4.9,11.3,583.1,0.0,4.9,0.0,551.2,6,3,3,2,5,3,2,2,25,12,2
-20261128T200829Z_1a_real_llm_Llama-3.1-8B_s2_v1024mixed_r1,none,2,127.2,0.0,7.8,4.1,538.4,0.0,7.8,0.0,509.1,3,0,3,1,3,0,3,1,20,8,1
-20261128T201844Z_1a_real_llm_Llama-3.1-8B_s3_v1024mixed_r1,none,3,119.5,0.0,10.5,13.2,536.4,0.0,10.5,0.0,499.0,4,0,4,1,4,0,4,1,21,9,1

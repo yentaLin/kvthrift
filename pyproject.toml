@@ -19,7 +19,7 @@ dependencies = [
 
 [tool.uv]
 # Not an installable package: run scripts from the repo root with
-#   uv run python -m bench.<script>
+#   scripts/run.sh <experiment>
 package = false
 
 [tool.uv.sources]

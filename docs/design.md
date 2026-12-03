@@ -1,0 +1,100 @@
+# Design
+
+KVThrift serves several LLM conversations on a 16 GB Apple Silicon Mac, where the model and every other app share one pool of unified memory. When another app needs memory, KVThrift gives KV cache back *before* macOS has to swap, and gets it back quickly when the conversation returns.
+
+- **When and how much**: a watermark on available memory (`policy/watermark.py`).
+- **Which KV and how**: KVThrift's block value decides, per 256-token column, whether to write it to the SSD or drop it (`policy/policy.py`).
+- **Getting it back**: the engine restores stored KV layer by layer, overlapped with prefill (`engine/core.py`).
+- **Volatile**: idle KV can also be handed to macOS as purgeable memory, so the OS can take it at once without asking us (`engine/purgeable.py`).
+
+## 1. Engine (`engine/`)
+
+An MLX port of the mzCache architecture (MobiCom 2026), extended to several conversations.
+
+| File | Contents |
+|---|---|
+| `types.py` | `KVState`, `ChunkEntry` (one cell), `SwapStats` |
+| `kv_state.py` | the state table and every state transition; SSD files; Volatile regions |
+| `core.py` | swap-out ladder; swap-in overlapped with prefill; recompute of dropped columns |
+| `engine.py` | `MzEngine`: model, conversations, prefix sharing, safe points for the policy |
+| `purgeable.py` | Mach purgeable memory (`mach_vm_allocate` + `mach_vm_purgable_control`) |
+| `profile.py` | device cost profile: recompute α/β, SSD read/write, q8 speed |
+| `kernels.py`, `weights.py`, `threadpool.py`, `osmem.py` | 8-bit KV, weight-layer unload, worker pool, macOS memory counters |
+
+**State table.** A *column* is up to 256 consecutive tokens of a conversation across all layers; a *cell* is one (layer, column). On Llama-3.1-8B (FP16 KV) a cell is 1 MiB, a column 32 MiB, a token 128 KiB.
+
+| State | Where the cell is | Origin |
+|---|---|---|
+| `RAW` | FP16 in MLX memory | mzCache |
+| `COMPRESSED` | 8-bit in RAM (lossy) | mzCache |
+| `STORED` | only on the SSD | mzCache |
+| `DROPPED` | nowhere; recomputed on return | KVThrift |
+| `VOLATILE` | FP16 in a purgeable region; macOS may purge it | Volatile |
+
+```
+RAW --store--> STORED --read back--> RAW      (the SSD copy is kept: releasing again writes nothing)
+RAW --drop---> DROPPED --recompute--> RAW
+RAW --park---> VOLATILE --take back--> RAW    (kept: one memcpy)
+               VOLATILE --purged--> STORED if every cell has an SSD copy, else DROPPED
+```
+
+**Differences from mzCache** (forced by MLX or added for several conversations): a conversation in use holds each layer as one contiguous array, cut into separately allocated chunks only when something must be released (MLX slices are views, so the cut copies); columns are immutable, so SSD copies never go stale; columns are keyed by a hash of the token prefix and shared between conversations; SSD files are kept after a restore (`backup`); optional background writes (`async_io`).
+
+**Restore.** `swapin_prefill` queues SSD reads per layer, front layers first; the prefill waits on a layer only right before computing it, so reading overlaps compute. Dropped columns are recomputed front to back as extra prefill segments.
+
+## 2. Policy (`policy/`)
+
+At every safe point (before each turn, and every second while all conversations are idle):
+
+```
+avail = (free + inactive) pages          read from the sampler process, every 0.25 s
+N     = new KV of the next turn + T      T = 512 MiB of per-turn temporary buffers
+M     = avail − F − R − N                F = 10% of RAM, R = 1 GiB reserve
+M ≤ 0 → release ceil(−M / Q) batches     Q = 192 MiB
+```
+
+Which KV goes, and how (`ThriftPolicy.release`, `--victim-order value --admission value`):
+
+```
+V = p (c − r) − W      p: return probability (survival model of think times)
+                       c: recompute time, r: read-back time
+                       W: write time + λ × bytes (λ rises as the write budget is used)
+V > 0 → write to the SSD, V ≤ 0 → drop; lowest expected loss per byte first
+```
+
+The conversation about to run is never released. Cells that already have an SSD copy are released for free.
+
+| File | Contents |
+|---|---|
+| `watermark.py` | the watermark rule (`BatchRule`) and its tried extensions |
+| `policy.py` | `ThriftPolicy` (block value, release, protection, Volatile parking); `MzFixedStepPolicy` (mzCache-style baseline) |
+| `survival.py`, `value.py`, `write_budget.py` | p, V and λ |
+| `pressure.py`, `background.py`, `price.py` | the earlier pressure-score controller (not part of the current method) |
+
+**Baselines.** No release; store all (watermark, LRU, always write); drop all (watermark, never write); mzCache-style (release 15% / 25% of all KV when macOS pressure rises to warning / critical); vLLM-Metal (stock server).
+
+**Tried and left off by default** (all behind flags): releasing one batch early when the time to the line is short (`--policy ttx`); a dynamic reserve (`--policy dynamic`); three release levels plus weight unloading (`--tiers --allow-weights`); protecting recently used conversations (`--protect-s`); T growing with prompt length. None improved the main results; see `experiments.md` §3.
+
+**Why the earlier controller was replaced.** The first design combined a hand-weighted pressure score with a feedback budget controller. In the signal study the score warned ≥ 2 s before only 2 of 28 slowdowns (avail: 9 of 28; macOS pressure level: 0 of 28), and an idle machine already scored above its release threshold.
+
+## 3. Volatile
+
+macOS can purge memory marked *volatile* at any time, without paging it out, and stops counting it in the owner's footprint. Volatile asks: can idle KV be memory the OS takes back by itself?
+
+**Mechanics** (`engine/kv_state.py`, `engine/purgeable.py`):
+- `park_columns` copies a column's cells out of MLX into one purgeable region per column and marks it volatile. The column is the unit because macOS purges a region whole and the column is also the unit of recompute. One memcpy; the MLX arrays are freed.
+- At the start of a turn, `reclaim_column` marks the region non-volatile, which reports whether it was purged. Kept: one memcpy back. Purged: the column becomes STORED (every cell has an SSD copy) or DROPPED (recompute).
+- `refresh_volatile` finds purged regions at each safe point, so resident-memory accounting stays exact.
+- A release writes or drops a VOLATILE column like a resident one, always the whole column, so the region is really freed.
+
+**Policy.** Volatile complements the watermark: when a check releases nothing and the margin `M` is within `--volatile-band-mib` of the line, conversations idle for `--volatile-idle-s` are parked (at most `--volatile-max-mib` per check). Parked KV still counts as ours until purged, so the watermark acts at the same line as before. Strategy `volatile` in `scripts/run.sh`.
+
+**Why not Volatile alone.** On vllm-metal (same idea, applied to its fixed KV pool), pure Volatile let macOS purge about half the KV and reached critical pressure in 1 of 3 runs, while Volatile + watermark tied KVThrift with no critical stops. macOS purges only under high pressure, later than our watermark acts.
+
+**Measured** (1B, `tests/test_engine.py` check 10): parking 22 MiB lowered `phys_footprint` by 68 MiB (the KV plus freed MLX buffers); taking it back took 4.9 ms with identical output; purged columns came back from the SSD bit-identical, or by recompute with 12/12 greedy tokens equal. Not yet run in the 8B relief experiment.
+
+## 4. Why this engine, not vllm-metal, for dynamic memory
+
+vllm-metal allocates a fixed paged KV pool at startup; offloading to the SSD goes through vLLM's CPU tier, a second pre-allocated pool that on unified memory duplicates KV in the same DRAM. Releasing memory therefore means emptying parts of a pool that still exists, and the host tier adds swap (measured: +0.5–0.8 GiB swap vs stock).
+
+This engine allocates KV per conversation, as it grows, and frees a released cell's MLX buffer (after `mx.clear_cache()`), so memory use follows the conversations. SSD copies are written directly, with no host tier. Volatile here costs one memcpy each way (MLX arrays cannot live in purgeable memory), which the vllm-metal port avoided, but the 1B check shows it is milliseconds per column.

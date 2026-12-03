@@ -1,9 +1,0 @@
-strategy,seed,stopped_at_s,reason
-Pure vllm-metal,1,206.8,swap safety stop (2 GiB)
-Pure vllm-metal,2,233.2,swap safety stop (2 GiB)
-mzCache-style,1,263.3,swap safety stop (2 GiB)
-mzCache-style,2,241.6,swap safety stop (2 GiB)
-Watermark (ours),1,481.2,SSD write cap (5 GB)
-Watermark (ours),2,495.7,SSD write cap (5 GB)
-Watermark + KVThrift scoring,1,553.5,swap safety stop (2 GiB)
-Watermark + KVThrift scoring,2,545.5,swap safety stop (2 GiB)
