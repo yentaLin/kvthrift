@@ -39,20 +39,20 @@ hit the 2 GiB swap safety stop. Arms that name no trigger release at the waterma
   `free + inactive` stayed above the line while macOS swapped, which the conservative signal targets.
 - **Store vs drop:** a returning conversation is 10-13x faster when its KV is read back from the SSD
   than when it is recomputed (1.6-1.9 s vs 20 s).
-- **Which KV first:** value order is about the same as LRU, because the return probability depends only
-  on idle time and falls as idle time grows, so ranking by it is close to ranking by recency.
+- **Which KV first:** value order is about the same as LRU, in return TTFT; value order ranks by expected loss per byte
+  (columns with an SSD copy first), and p knows only idle time.
 - **Where it goes:** in these runs the value rule stored almost every released column (KVThrift dropped
-  at most 0.07 GiB in a seed, Value Admission at most 0.35 GiB), because recomputing a column (~2 s) costs
-  ~100x more than reading it back (24 ms). On the same three seeds KVThrift and Store All are not clearly
+  at most 0.07 GiB in a seed, Value Admission at most 0.35 GiB), under a 10 GB write cap that
+  also prices writes (4.1-8.8 s/GiB: store when p > 7-14%). On the same three seeds KVThrift and Store All are not clearly
   different: KVThrift returned faster and wrote less on average (1.65 vs 1.90 s, 4.3 vs 4.7 GiB) but not in
   seed 3, and Store All swapped less after the app opened in all three seeds.
-- **Write budget (2 GB):** both stayed within it and both dropped the long conversations (19-20 s
-  returns); the value rule did not recompute fewer tokens than Store All (11.1k vs 11.7k), and KVThrift
-  swapped more (844 vs 125 MiB). With idle-time-only p, the value rule adds no clear benefit.
+- **Write budget (2 GB, 2 seeds):** no consistent advantage. KVThrift read released KV back in 79% / 62% of
+  the chat turns that needed it (Store All 75% / 25%), but the logs do not show that selective writing caused
+  it. At least one long conversation per run was recomputed (17-20 s); Store All read the other one back in
+  both seeds, KVThrift in one. KVThrift swapped more (844 vs 125 MiB).
 - **Restart:** after an engine restart, reading stored KV back gives a 1.8 s first turn vs 19.0 s to recompute.
 
-Still running (2026-12-03): Value Admission, the 2 GB write budget, mzCache Full seed 2, Fixed KV Cap,
-conservative signal; see `dev_notes/2026-12-03_remaining_runs.md`. The poster (V7) numbers came from a
+The poster (V7) numbers came from a
 teammate's Mac and are not mixed with these.
 
 ## Layout
@@ -110,6 +110,7 @@ Strategies (name in figures): `kvthrift` (KVThrift), `volatile` (KVThrift + Vola
 
 ## Limitations
 
+The device profile in `results/profiles/` was measured on a teammate's Mac, not the M1 Pro used for the runs; it predicts 34.7 s for a 4.1k-token prompt that takes about 19 s here, and KVThrift used it.
 One Mac, one model, 2-3 seeds per arm, run in a fixed order rather than randomized; a synthetic app (2 GiB ramp, hold, close); warm start depends on
 swap left by earlier runs, so start state varies between runs; the 2 GiB swap stop is our cutoff, not a
 measured user threshold; `free + inactive` undercounts pressure while macOS swaps; the return model uses

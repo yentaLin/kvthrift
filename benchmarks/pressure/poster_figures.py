@@ -15,7 +15,7 @@ Panels, as on the poster:
   fig3_return_model return probability p vs idle time (the model the relief runs use; with reuse history dashed)
   figA1_timeline_seed1  appendix: seed 1 of KVThrift, Store All, Drop All, mzCache Trigger, No Release over time
                     (memory, where the KV is, cumulative macOS swap, TTFT)
-  fig6_vs_storeall  KVThrift vs Store All seed by seed: no budget (return TTFT, KV written, swap) and
+  fig6_vs_storeall  KVThrift vs Store All seed by seed: 10 GB write cap (return TTFT, KV written, swap) and
                     2 GB write budget (share of released-KV turns read from SSD, KV written, swap)
   w4_restart        first turn after an engine restart: KV in RAM / read back from the SSD / recomputed
 Writes results/reports/<UTC>_poster/: figures/ (PNG 300 dpi and PDF), numbers.csv, meta.json.
@@ -130,7 +130,7 @@ def fig_order_where(plt, out, loaded, rows):
            "kvthrift": "value · choose", "dropall": "LRU · drop"}
     h = [plt.Rectangle((0, 0), 1, 1, color=ARM[a][1], label=f"{ARM[a][0]} ({sub[a]})") for a in arms]
     fig.legend(handles=h, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06), handlelength=1.4, fontsize=8.5)
-    fig.text(0.5, -0.13, "(order · where)   order: which KV is released first, LRU = longest idle, value = lowest p(c − r) per byte;   "
+    fig.text(0.5, -0.13, "(order · where)   order: which KV is released first, LRU = longest idle, value = lowest expected loss per byte;   "
              "where: store = write to SSD, drop = no copy, choose = store if p(c − r) − W > 0, else drop",
              ha="center", fontsize=7.5, color="#555555")
     fig.tight_layout(rect=(0, 0.1, 1, 1), w_pad=2.5)
@@ -140,7 +140,7 @@ def fig_order_where(plt, out, loaded, rows):
 
 
 def fig_vs_storeall(plt, out, rows, budget_rows):
-    """Fig 6: KVThrift vs Store All. Bar = mean; points = seeds; arrow in the title: lower / higher is better. No budget (relief_warm, seeds 1-3) and 2 GB write budget
+    """Fig 6: KVThrift vs Store All. Bar = mean; points = seeds; arrow in the title: lower / higher is better. 10 GB write cap (relief_warm, seeds 1-3) and 2 GB write budget
     (relief_budget2, seeds 1-2)."""
     arms = ["kvthrift", "storeall"]
     panels = [(rows, "return_ttft_max_s", 1, "Long-return TTFT (s) $\\downarrow$", "{:.2f}"),
@@ -169,7 +169,7 @@ def fig_vs_storeall(plt, out, rows, budget_rows):
         ax.set_ylim(0, top)
         out_nums[f"{k}_{col}"] = {a: per[a].round(3).to_dict() for a in arms}
     fig.tight_layout(rect=(0, 0, 1, 0.9), w_pad=1.2)
-    for x0, x1, label in ((axes[0], axes[2], "No write budget (seeds 1-3)"),
+    for x0, x1, label in ((axes[0], axes[2], "10 GB write cap (seeds 1-3)"),
                           (axes[3], axes[5], "2 GB write budget (seeds 1-2)")):
         l, r = x0.get_position().x0, x1.get_position().x1
         fig.text((l + r) / 2, 0.97, label, ha="center", va="top", fontsize=9, fontweight="bold")
@@ -448,8 +448,8 @@ def fig_released_share(plt, out, rows):
 
 def fig_value(plt, out):
     """Appendix: value of keeping one 32 MiB column vs idle time (deck slide 18, right), V = p(c - r) - W, with
-    the measured device profile (Llama-3.1-8B, column at the start of a conversation): no write budget,
-    a full budget, and 10 % of the budget left (shadow price lambda0 / fill, lambda0 = 4 s/GiB)."""
+    the device profile the runs used (measured on a teammate's Mac; Llama-3.1-8B, column at the start of a
+    conversation): no write price, a full budget, the highest price in the 10 GB runs (8.84 s/GiB), and 10 % of the budget left (shadow price lambda0 / fill, lambda0 = 4 s/GiB)."""
     from types import SimpleNamespace
     from .llm_load import kvthrift_parts
     a = SimpleNamespace(write_budget_gb=None, max_write_gb=10.0, victim_order="value", admission="value",
@@ -464,26 +464,27 @@ def fig_value(plt, out):
     x = np.unique(np.round(np.logspace(0, np.log10(600), 160), 2))
     p = np.array([m.p_return(v) for v in x])
     fig, ax = plt.subplots(figsize=(4.6, 2.8))
-    curves = (("no write budget", w, "#555555", "-"), ("budget full", w + lam_gib / 32, DECK_KV, "-"),
+    curves = (("no write price", w, "#555555", "-"), ("budget full (4 s/GiB)", w + lam_gib / 32, DECK_KV, "-"),
+              ("highest in 10 GB runs (8.8 s/GiB)", w + 8.84 / 32, DECK_RECOMP, "-"),
               ("10% of the budget left", w + lam_gib / 32 / 0.1, DECK_SSD, "-"))
     for lab, W, col, ls in curves:
         ax.plot(x, p * (c - r_) - W, color=col, lw=1.6, ls=ls, label=lab)
     ax.axhline(0, color="#222222", lw=0.8)
     ax.text(1.1, 0.06, "V > 0: write to SSD", ha="left", va="bottom", fontsize=7.5, fontweight="bold")
-    ax.text(590, -0.25, "V \u2264 0: drop", ha="right", va="top", fontsize=7.5, fontweight="bold")
+    ax.text(590, -0.38, "V \u2264 0: drop", ha="right", va="top", fontsize=7.5, fontweight="bold")
     ax.set_xscale("log")
     ax.set_xticks([1, 10, 60, 300, 600])
     ax.set_xticklabels(["1 s", "10 s", "1 min", "5 min", "10 min"])
     ax.set_xlim(1, 600)
     ax.set_xlabel("Idle time of the conversation")
     ax.set_ylabel("V = p(c - r) - W (s)")
-    ax.legend(loc="upper right", fontsize=7.5, frameon=False, bbox_to_anchor=(1.0, 0.93))
+    ax.legend(loc="lower center", fontsize=7.5, frameon=False, ncol=2, bbox_to_anchor=(0.5, 1.0))
     ax.grid(False)
     fig.tight_layout()
     save(fig, out, "figA4_value")
     plt.close(fig)
     return {"c_s": round(c, 3), "r_s": round(r_, 4), "w_s": round(w, 4),
-            "p_threshold_no_budget": round(w / (c - r_), 4), "p_threshold_full": round((w + lam_gib / 32) / (c - r_), 3),
+            "p_threshold_10gb_max": round((w + 8.84 / 32) / (c - r_), 3), "p_threshold_no_price": round(w / (c - r_), 4), "p_threshold_full": round((w + lam_gib / 32) / (c - r_), 3),
             "p_threshold_10pct": round((w + lam_gib / 32 / 0.1) / (c - r_), 3)}
 
 

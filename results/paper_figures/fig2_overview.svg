@@ -42,7 +42,7 @@
   <rect x="6" y="92" width="108" height="38" rx="2" fill="#fdf0ea" stroke="#ed9879" stroke-width="0.9"/>
   <text class="t" x="12" y="102">1. Which KV first</text>
   <text class="b" x="12" y="112">LRU, or lowest</text>
-  <text class="b" x="12" y="121">p(c − r) per byte</text>
+  <text class="b" x="12" y="121">expected loss per byte</text>
   <rect x="126" y="92" width="108" height="38" rx="2" fill="#fdf0ea" stroke="#ed9879" stroke-width="0.9"/>
   <text class="t" x="132" y="102">2. Where it goes</text>
   <text class="b" x="132" y="112">V = p(c − r) − W</text>
