@@ -67,11 +67,11 @@ The conversation about to run is never released. Cells that already have an SSD 
 | File | Contents |
 |---|---|
 | `watermark.py` | the watermark rule (`BatchRule`) and its tried extensions |
-| `policy.py` | `ThriftPolicy` (block value, release, protection, Volatile); `MzFixedStepPolicy` (mzCache-style baseline) |
+| `policy.py` | `ThriftPolicy` (block value, release, protection, Volatile); `MzFixedStepPolicy` (mzCache Trigger / Full baselines) |
 | `survival.py`, `value.py`, `write_budget.py` | p, V and λ |
 | `pressure.py`, `background.py`, `price.py` | the earlier pressure-score controller (not part of the current method) |
 
-**Baselines.** No release; store all (watermark, LRU, always write); drop all (watermark, never write); mzCache-style (release 15% / 25% of all KV when macOS pressure rises to warning / critical); vLLM-Metal (stock server).
+**Baselines and ablations** (names as in the paper). No Release; vLLM-Metal (stock server, fixed KV pool); mzCache Trigger (release 15% / 25% of all KV, LRU, write, when macOS pressure rises to warning / critical) and mzCache Full (the same, with an 8-bit in-RAM tier first); Fixed KV Cap (release whenever KV exceeds 2 GiB); Store All (watermark, LRU, always write); Drop All (watermark, never write); Value Order (watermark, value order, always write); Value Admission (watermark, LRU, write if V > 0). KVThrift is watermark, value order, write if V > 0.
 
 **Tried and left off by default** (all behind flags): releasing one batch early when the time to the line is short (`--policy ttx`); a dynamic reserve (`--policy dynamic`); three release levels plus weight unloading (`--tiers --allow-weights`); protecting recently used conversations (`--protect-s`); T growing with prompt length. None improved the main results; see `experiments.md` §3.
 

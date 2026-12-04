@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240pt" height="222pt" viewBox="0 0 240 222"
+     font-family="Helvetica, Arial, sans-serif" fill="#222">
+  <defs>
+    <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#555"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-size: 7.6px; font-weight: bold; }
+    .b { font-size: 7px; }
+    .s { font-size: 6.2px; fill: #333; }
+    .ar { stroke: #555; stroke-width: 0.9; fill: none; marker-end: url(#a); }
+  </style>
+
+  <!-- shared memory -->
+  <text class="t" x="6" y="9">Unified memory, shared with other apps</text>
+  <rect x="6"   y="13" width="44" height="14" fill="#e6e6e6" stroke="#888" stroke-width="0.5"/>
+  <rect x="50"  y="13" width="30" height="14" fill="#ed9879" stroke="#888" stroke-width="0.5"/>
+  <rect x="80"  y="13" width="52" height="14" fill="#f8d3c2" stroke="#888" stroke-width="0.5"/>
+  <rect x="132" y="13" width="62" height="14" fill="#c3e0f2" stroke="#888" stroke-width="0.5"/>
+  <rect x="194" y="13" width="40" height="14" fill="#ffffff" stroke="#888" stroke-width="0.5"/>
+  <text class="s" x="28"  y="22.3" text-anchor="middle">weights</text>
+  <text class="s" x="65"  y="22.3" text-anchor="middle">active</text>
+  <text class="s" x="106" y="22.3" text-anchor="middle">idle KV</text>
+  <text class="s" x="163" y="22.3" text-anchor="middle">other apps</text>
+  <text class="s" x="204" y="22.3" text-anchor="middle">free</text>
+  <line x1="214" y1="11" x2="214" y2="29" stroke="#26a095" stroke-width="0.9" stroke-dasharray="2,1.5"/>
+  <text class="s" x="234" y="36" text-anchor="end" style="fill:#26a095">reserve F + R + N</text>
+  <text class="s" x="6" y="36">LLM: weights + KV of each conversation</text>
+
+  <line class="ar" x1="120" y1="38" x2="120" y2="48"/>
+
+  <!-- watermark -->
+  <rect x="6" y="48" width="228" height="34" rx="2" fill="#e9f6f4" stroke="#26a095" stroke-width="0.9"/>
+  <text class="t" x="12" y="58">Watermark: when and how much</text>
+  <text class="b" x="12" y="68">M = free + inactive − F − R − N, checked between turns</text>
+  <text class="b" x="12" y="77">M &lt; 0: release |M| of idle KV, in 192 MiB batches</text>
+
+  <line class="ar" x1="60" y1="82" x2="60" y2="92"/>
+
+  <!-- release pass -->
+  <rect x="6" y="92" width="108" height="38" rx="2" fill="#fdf0ea" stroke="#ed9879" stroke-width="0.9"/>
+  <text class="t" x="12" y="102">1. Which KV first</text>
+  <text class="b" x="12" y="112">LRU, or lowest</text>
+  <text class="b" x="12" y="121">p(c − r) per byte</text>
+  <rect x="126" y="92" width="108" height="38" rx="2" fill="#fdf0ea" stroke="#ed9879" stroke-width="0.9"/>
+  <text class="t" x="132" y="102">2. Where it goes</text>
+  <text class="b" x="132" y="112">V = p(c − r) − W</text>
+  <text class="b" x="132" y="121">V &gt; 0: store, else drop</text>
+  <line class="ar" x1="114" y1="111" x2="126" y2="111"/>
+
+  <line class="ar" x1="170" y1="130" x2="70" y2="144"/>
+  <line class="ar" x1="190" y1="130" x2="190" y2="144"/>
+
+  <!-- outcomes -->
+  <rect x="6" y="144" width="108" height="22" rx="2" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+  <text class="b" x="60" y="157.5" text-anchor="middle">Stored on the SSD, RAM freed</text>
+  <rect x="126" y="144" width="108" height="22" rx="2" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+  <text class="b" x="180" y="157.5" text-anchor="middle">Dropped, RAM freed</text>
+
+  <line class="ar" x1="60"  y1="166" x2="60"  y2="180"/>
+  <line class="ar" x1="180" y1="166" x2="180" y2="180"/>
+
+  <!-- return -->
+  <rect x="6" y="180" width="228" height="36" rx="2" fill="#eef3fb" stroke="#799ed2" stroke-width="0.9"/>
+  <text class="t" x="12" y="190">When the conversation returns</text>
+  <text class="b" x="12" y="200">stored: read back layer by layer, overlapped with prefill</text>
+  <text class="b" x="12" y="209">dropped: recomputed by prefill</text>
+</svg>

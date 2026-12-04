@@ -49,22 +49,28 @@ Our engine serves WildChat conversations (six at a time, think times from WildCh
 
 ## 4. Main experiment: pressure relief (`run.sh relief`)
 
-Six WildChat conversations; at 180 s another app grows to 2 GiB at 50 MiB/s, holds 60 s and closes; two long (~4.1k-token) L-Eval conversations built at 100 s return 5 s after it closes. Seeds 1 and 2, 8B.
+Six WildChat conversations; at 180 s another app grows to 2 GiB at 50 MiB/s, holds 60 s and closes; two long (~4.1k-token) L-Eval conversations built at 100 s return 5 s after it closes. 8B. Final results (warm start, below): seeds 1-3 for the main arms, 1-2 for Drop All, mzCache Full and vLLM-Metal.
 
 **Two start conditions (2026-12-03).** *Cold*: after a reboot, swap 0 (`results/runs/relief/`). *Warm*: back to back without a reboot, valid only with 1.0–2.5 GiB of swap in use at start, as on a Mac that has been in use (`results/runs/relief_warm/`, `CONFIG=scripts/configs/relief_warm.env`). The start state changes the results, so the two are reported separately: in the warm runs macOS had already swapped out idle memory, and swap while the app was open was 3–7× lower than in the cold runs. Seven runs made back to back on 2026-12-03 were first marked invalid by the cold rule (start swap > 1 GiB); they were re-checked under the warm rule and moved to `relief_warm/` (`meta.json` `revalidated` keeps the original verdict).
 
-| | Ours (Watermark + KVThrift) | Store all | Drop all | No release | vLLM-Metal | mzCache-style |
-|---|---|---|---|---|---|---|
-| Survived the app (no 2 GiB swap stop) | 2 / 2 | 2 / 2 | 2 / 2 | 0 / 2 | 0 / 2 | 1 / 2 |
-| Return TTFT, long conversation | 2.45–4.89 s (read back) | 2.48–3.10 s | 34.1–35.2 s (recompute) | – | – | 2.70–2.83 s |
-| Swap while the app is open | 706 / 0 MiB | 573 / 0 MiB | 716 / 144 MiB | – | – | 182 MiB (s2) |
-| Goodput while open (turns/min) | 9.5 / 11.3 | 10.1 / 11.3 | 1.2 / 1.2 | – | – | 11.3 |
-| Recovery after close | 26.5 / 22.5 s | 22.4 / 19.6 s | 187 / 96 s | – | – | 24.2 s |
-| SSD written | 2.2 / 4.1 GiB | 3.6 / 4.6 GiB | 0 | 0 | 0 | – |
+Final comparison, warm start (one M1 Pro, 2026-12-03; mean over seeds, range in `dev_notes/current_results.md`; figures in `results/paper_figures/`). "Stopped" = reached the 2 GiB swap stop after the app launched; a stopped run is a valid result.
 
-- Reading back is 12× faster than recompute and costs almost nothing over KV still in memory (stall 7–9 ms; 2.5–3 s is the engine's cost to continue a 4k-token conversation).
-- KVThrift writes 10–37% less than store all at the same return latency; one 32 MiB column it dropped cost 256 recomputed tokens (4.89 s, still 7× faster than full recompute). Swap and recovery are not better than store all.
-- Systems that never release reach the swap stop before the app closes.
+| | KVThrift | Store All | Value Admission | Value Order | Drop All | mzCache Trigger | mzCache Full | Fixed KV Cap | No Release | vLLM-Metal |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Seeds (stopped) | 3 (0) | 3 (0) | 3 (0) | 3 (1) | 2 (0) | 3 (1) | 2 (1) | 2 (1) | 3 (3) | 2 (2) |
+| Swap, first 60 s of the app (GiB) | 0.16 | 0.06 | 0.49 | 0.71 | 0.36 | 1.35 | 1.11 | – | 1.76 | 1.45 |
+| Swap while the app is open (MiB) | 518 | 65 | 786 | 730 | 422 | 1449 | 1441 | 1437 | 2141 | 2105 |
+| Long-return TTFT, slower of 2 (s) | 1.65 | 1.90 | 1.87 | 1.77 | 20.0 | 1.56 | 1.63 | 2.23 | stopped | stopped |
+| Goodput, app open (turns/min) | 11.7 | 12.3 | 11.9 | 11.7 | 9.2 | 11.2 | 11.6 | 9.8 | 10.1 | 12.6 |
+| KV written to SSD (GiB) | 4.25 | 4.65 | 4.70 | 4.24 | 0 | 2.84 | 2.13 | 2.69 | 0 | 0 |
+
+- **When:** releasing at the watermark kept swap low with no run stopped; waiting for the macOS pressure level (mzCache), a fixed 2 GiB KV cap, or never releasing let macOS swap 1.1-1.8 GiB in the first minute, and 8 of those 12 runs were stopped.
+- **Store vs drop:** reading released KV back makes a returning conversation 10-13x faster than recomputing it (1.6-1.9 s vs 20 s); about half of the released KV is needed again (`figA2a_released_share`).
+- **Order and admission:** with p from idle time only, value order is close to LRU, and V > 0 for almost every column (recompute ~2 s vs read back 24 ms per 32 MiB column), so admission stores nearly everything. On seeds 1-3 KVThrift and Store All are not clearly different (KVThrift faster and fewer writes on average, not in seed 3; Store All swapped less in all three seeds).
+- **2 GB write budget** (seeds 1-2): both stayed within it and both dropped the long conversations (19-20 s returns); the value rule did not recompute less than Store All (11.1k vs 11.7k tokens).
+- **Conservative signal** (file-backed inactive pages only): swap not reliably lower (1213 / 122 MiB), and it wrote more KV (6.9 vs 4.7 GiB).
+
+The earlier two-seed comparison on a teammate's Mac (cold start, 5 GB write cap, older names: "Ours (Watermark + KVThrift)", "store all", "mzCache-style") is in git history; its findings agree on store vs drop and on when to release.
 
 **Restore sweep** (`restore_sweep.py`): read-back time barely grows with size (1 GiB adds 0.15 s over all-resident; stall 1–4 ms); recompute is ~8.5 ms/token (4,096 tokens: 35.8 s).
 
@@ -102,6 +108,6 @@ Engine checks: `tests/test_volatile.py` (model-free: purgeable regions, take bac
 
 ## Provenance
 
-The numbers in §1-6 come from runs made before 2026-12-03 (§4-5 on a teammate's Mac). Their raw folders were removed from `results/` on 2026-12-03 and remain in git history (`git show HEAD:<path>` until the removal is committed, then the commit before it). The final comparison is being rerun on one Mac.
+The numbers in §1-6 come from runs made before 2026-12-03 (§4-5 on a teammate's Mac). Their raw folders were removed from `results/` on 2026-12-03 and remain in git history (`git show HEAD:<path>` until the removal is committed, then the commit before it). The final comparison in §4 was rerun on one Mac on 2026-12-03 (`results/runs/relief_warm/`, `relief_budget2/`).
 
 The pre-registered designs and run-by-run log of these experiments (in Chinese) are in git history: `prototype/pressure_score/real.md`, `1a_design.md`, `confirm.md`, `METHOD.md` and `docs/D1_*.md` at commit `07610d2`.

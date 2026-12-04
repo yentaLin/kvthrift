@@ -9,6 +9,7 @@ __pycache__/
 # Run outputs: every run writes results/<area>/<run>/ (meta.json, CSVs, figures, logs)
 results/*
 !results/profiles/
+!results/paper_figures/
 *.log
 
 # KV written by the engine (default --store-dir) and temporary KV
@@ -24,3 +25,6 @@ tools/bin/
 .idea/
 .claude/
 dev_notes/
+
+# local experiment queue (reboot/warm-up/swap-stop driver)
+scripts/resume_queue.sh
