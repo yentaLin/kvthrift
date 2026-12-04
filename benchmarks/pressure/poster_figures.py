@@ -10,11 +10,13 @@ Panels, as on the poster:
                     bar = mean of seeds, points = seeds (x = stopped by the 2 GiB swap limit):
                     Store All, KVThrift, mzCache Trigger, No Release
   fig1_swap_over_time Cumulative macOS swap written, seed 1: vLLM-Metal, mzCache Trigger,
-                    Store All, KVThrift (not on the poster's panel);
+                    KVThrift (not on the poster's panel);
                     x marks where a run stopped (2 GiB swap limit)
   fig3_return_model return probability p vs idle time (the model the relief runs use; with reuse history dashed)
   figA1_timeline_seed1  appendix: seed 1 of KVThrift, Store All, Drop All, mzCache Trigger, No Release over time
                     (memory, where the KV is, cumulative macOS swap, TTFT)
+  fig6_vs_storeall  KVThrift vs Store All seed by seed: no budget (return TTFT, KV written, swap) and
+                    2 GB write budget (share of released-KV turns read from SSD, KV written, swap)
   w4_restart        first turn after an engine restart: KV in RAM / read back from the SSD / recomputed
 Writes results/reports/<UTC>_poster/: figures/ (PNG 300 dpi and PDF), numbers.csv, meta.json.
 """
@@ -137,6 +139,46 @@ def fig_order_where(plt, out, loaded, rows):
     return {"return_ttft_s": ret, "kv_released_gib": rel, "kv_written_gib": kv}
 
 
+def fig_vs_storeall(plt, out, rows, budget_rows):
+    """Fig 6: KVThrift vs Store All. Bar = mean; points = seeds; arrow in the title: lower / higher is better. No budget (relief_warm, seeds 1-3) and 2 GB write budget
+    (relief_budget2, seeds 1-2)."""
+    arms = ["kvthrift", "storeall"]
+    panels = [(rows, "return_ttft_max_s", 1, "Long-return TTFT (s) $\\downarrow$", "{:.2f}"),
+              (rows, "ssd_written_mib", 1 / 1024, "KV written (GiB) $\\downarrow$", "{:.2f}"),
+              (rows, "swap_during_mib", 1, "Swap, app open (MiB) $\\downarrow$", "{:.0f}"),
+              (budget_rows, "from_ssd_pct", 1, "From SSD (% of turns) $\\uparrow$", "{:.0f}"),
+              (budget_rows, "ssd_written_mib", 1 / 1024, "KV written (GiB) $\\downarrow$", "{:.2f}"),
+              (budget_rows, "swap_during_mib", 1, "Swap, app open (MiB) $\\downarrow$", "{:.0f}")]
+    fig, axes = plt.subplots(1, 6, figsize=(10.4, 2.7))
+    out_nums = {}
+    for k, (ax, (df, col, scale, title, fmt)) in enumerate(zip(axes, panels)):
+        per = {a: df.loc[df.strategy == a].set_index("seed")[col] * scale for a in arms}
+        ax.set_title(title, fontsize=8.2, pad=6)
+        ax.grid(axis="x", visible=False)
+        hi = max(v.max() for v in per.values())
+        top = hi * 1.3 + 1e-9
+        for i, a in enumerate(arms):
+            m = per[a].mean()
+            ax.bar(i, m, width=0.6, color=ARM[a][1], zorder=2)
+            ax.text(i, max(m, per[a].max()) + 0.04 * top, fmt.format(m), ha="center", va="bottom",
+                    fontsize=8, fontweight="bold")
+        for i, a in enumerate(arms):
+            dots(ax, i, list(per[a]))
+        ax.set_xticks([0, 1], [ARM[a][0] for a in arms], fontsize=7.5)
+        ax.set_xlim(-0.55, 1.45)
+        ax.set_ylim(0, top)
+        out_nums[f"{k}_{col}"] = {a: per[a].round(3).to_dict() for a in arms}
+    fig.tight_layout(rect=(0, 0, 1, 0.9), w_pad=1.2)
+    for x0, x1, label in ((axes[0], axes[2], "No write budget (seeds 1-3)"),
+                          (axes[3], axes[5], "2 GB write budget (seeds 1-2)")):
+        l, r = x0.get_position().x0, x1.get_position().x1
+        fig.text((l + r) / 2, 0.97, label, ha="center", va="top", fontsize=9, fontweight="bold")
+        fig.add_artist(plt.Line2D([l, r], [0.915, 0.915], color="#999999", lw=0.8))
+    save(fig, out, "fig6_vs_storeall")
+    plt.close(fig)
+    return out_nums
+
+
 def below_reserve(r, first_s=59.5):
     sig, t0 = r["sig"], r["t_open"]
     end = min(t0 + first_s, r["end"]) if first_s else r["end"]   # a stopped run: only until the stop (the engine
@@ -208,7 +250,7 @@ def fig_below_reserve(plt, out, loaded):
 
 
 def fig_swap(plt, out, loaded, rows, seed=1):
-    arms = [a for a in ("kvthrift", "storeall", "mzcache", "vllm") if (a, seed) in loaded]
+    arms = [a for a in ("kvthrift", "mzcache", "vllm") if (a, seed) in loaded]   # Store All is an ablation: Fig 4-6
     ls = {"vllm": (0, (2, 1.5)), "mzcache": (0, (7, 3)), "storeall": "-", "kvthrift": "-"}
     col = {"vllm": BLUE, "mzcache": MID, "storeall": TEAL, "kvthrift": SALMON}
     ends = []
@@ -240,7 +282,7 @@ def fig_swap(plt, out, loaded, rows, seed=1):
     ax.set_xlabel("Time since LLM start (s)")
     ax.set_ylabel("Swap written (GiB)")
     ax.grid(axis="y", visible=False)
-    ax.set_title(f"Cumulative macOS swap · Seed {seed}", pad=8)
+    # no title inside the graphic (MLSys style); the caption names the seed
     fig.tight_layout()
     save(fig, out, "fig1_swap_over_time" if seed == 1 else f"fig1_swap_over_time_seed{seed}")
     plt.close(fig)
@@ -498,9 +540,7 @@ def fig_return_model(plt, out):
     ax.set_ylim(0, 0.8)
     ax.set_xlabel("Idle time since the last reply")
     ax.set_ylabel("p (returns within H)")
-    ax.set_title("Return probability vs idle time", pad=22)
-    ax.text(0, 1.03, f"WildChat gaps x 0.1 ({len(m.gaps):,} gaps, min 2 s), pi0 = {m.pi0():.3f}, H = {m.horizon_s:.0f} s",
-            transform=ax.transAxes, fontsize=7.5, color="#555555")
+    # no title inside the graphic (MLSys style); the caption gives the data (gaps, pi0, H)
     ax.legend(loc="upper right", fontsize=8, frameon=False)
     ax.grid(axis="x", visible=False)
     fig.tight_layout()
@@ -514,6 +554,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("root", nargs="?", default=os.path.join(RUNS, "relief_warm"))
     ap.add_argument("--restart", default=os.path.join(RUNS, "restart"))
+    ap.add_argument("--budget", default=os.path.join(RUNS, "relief_budget2"))
     ap.add_argument("--out-root", default=str(REPORTS))
     a = ap.parse_args()
     found, left = find_runs(a.root)
@@ -537,6 +578,11 @@ def main():
     nums["w4"] = fig_restart(plt, out, a.restart)
     nums["return_model"] = fig_return_model(plt, out)
     nums["order_where"] = fig_order_where(plt, out, loaded, rows)
+    bfound, _ = find_runs(a.budget)
+    brows = pd.DataFrame([summarize(arm, d)[0] for (arm, seed), d in sorted(bfound.items())])
+    # share, not count: the arms had different numbers of turns whose KV had been released
+    brows["from_ssd_pct"] = 100 * brows.released_from_back / brows.released_turns
+    nums["vs_storeall"] = fig_vs_storeall(plt, out, rows, brows)
     rows.to_csv(os.path.join(tab, "numbers.csv"), index=False)
     json.dump({"experiment": "poster_figures", "root": a.root, "numbers": nums,
                "runs": {f"{k[0]} s{k[1]}": os.path.basename(d) for k, d in found.items()},

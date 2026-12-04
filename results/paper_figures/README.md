@@ -10,6 +10,7 @@ paper. The paper itself embeds the vector PDF versions, which `poster_figures.py
 | Fig 3 | `fig3_return_model` | return probability p vs idle time (model used; reuse-history variant) | `poster_figures.py` `fig_return_model` |
 | Fig 4 | `fig4_below_reserve` | RQ1: time below reserve and swap in the first 60 s after app launch | `poster_figures.py` `fig_below_reserve` |
 | Fig 5 | `fig5_order_where` | RQ2: order x where, return TTFT, KV released, KV written | `poster_figures.py` `fig_order_where` |
+| Fig 6 | `fig6_vs_storeall` | KVThrift vs Store All seed by seed: no budget (return TTFT, KV written, swap) and 2 GB budget (share of released-KV turns read from SSD, KV written, swap) | `poster_figures.py` `fig_vs_storeall` |
 | Fig A1 (a) | `figA1a_workload` | workload of one run: chat turns, long conversations, app ramp / hold / close | `poster_figures.py` `fig_workload` |
 | Fig A1 (b) | `figA1b_timeline_seed1` | one run per arm over time: memory, KV location, swap, TTFT | `poster_figures.py` `fig_timeline` |
 | Fig A2 (a) | `figA2a_released_share` | share of released KV read back / recomputed / not needed | `poster_figures.py` `fig_released_share` |

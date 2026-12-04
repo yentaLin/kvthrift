@@ -15,6 +15,7 @@ copy fig1_swap_over_time      fig1_swap_over_time
 copy fig3_return_model        fig3_return_model
 copy fig4_below_reserve       fig4_below_reserve
 copy fig5_order_where         fig5_order_where
+copy fig6_vs_storeall         fig6_vs_storeall
 copy figA2_workload           figA1a_workload
 copy figA1_timeline_seed1     figA1b_timeline_seed1
 copy figA3_released_share     figA2a_released_share
