@@ -101,6 +101,6 @@ Free memory protects other apps better than purgeable memory, which is why KVThr
 
 ## 4. Why this engine, not vllm-metal, for dynamic memory
 
-vllm-metal allocates a fixed paged KV pool at startup; offloading to the SSD goes through vLLM's CPU tier, a second pre-allocated pool that on unified memory duplicates KV in the same DRAM. Releasing memory therefore means emptying parts of a pool that still exists, and the host tier adds swap (measured: +0.5–0.8 GiB swap vs stock).
+vllm-metal allocates a fixed paged KV pool at startup; offloading to the SSD goes through vLLM's CPU tier, a second pre-allocated pool that on unified memory duplicates KV in the same DRAM. Releasing memory therefore means emptying parts of a pool that still exists, and the host tier adds swap (KVThrift on vllm-metal with a 0.75 GiB host pool swapped 0.5–0.8 GiB more than stock during the app hold, three seeds; the two arms differ in policy as well).
 
 This engine allocates KV per conversation, as it grows, and frees a released cell's MLX buffer (after `mx.clear_cache()`), so memory use follows the conversations. SSD copies are written directly, with no host tier. Volatile costs one memcpy each way (MLX arrays cannot live in purgeable memory); the 1B check shows it is milliseconds per column.

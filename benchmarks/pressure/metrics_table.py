@@ -108,7 +108,9 @@ def latex(runs: pd.DataFrame, src: str) -> str:
            "\\begin{table}[H]",
            "\\caption{All report metrics, warm start: mean over the valid seeds of each arm. \\textbf{Bold}: best "
            "among arms with at least one run not stopped (lower is better, except goodput); no bold where most arms tie. "
-           "n/a: the arm never releases KV. Stopped runs cover only part of the window.}",
+           "n/a: the arm never releases KV. Stopped runs cover only part of the window. Fixed KV Cap releases "
+           "whenever the KV exceeds 2\\,GiB, whatever the free memory; Cons. (conservative signal) counts only "
+           "file-backed inactive pages as available.}",
            "\\label{tab:a1}", "\\centering\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
            "\\resizebox{\\textwidth}{!}{%",
            "\\begin{tabular}{@{}l" + "r" * len(arms) + "@{}}", "\\toprule",

@@ -107,11 +107,3 @@ scripts/run.sh test-engine MODEL=mlx-community/Llama-3.2-1B-Instruct-4bit
 ```
 
 Strategies (name in figures): `kvthrift` (KVThrift), `volatile` (KVThrift + Volatile), `storeall` (Store All), `dropall` (Drop All), `valueorder` (Value Order), `lruvalue` (Value Admission), `fixedcap` (Fixed KV Cap), `storeall_cons` (Store All, Conservative), `kvthrift_hist`, `lruvalue_hist`, `lruvalue_cons`, `mzcache` (mzCache Trigger), `mzcache_full` (mzCache Full), `none` (No Release), `vllm` (vLLM-Metal); definitions in `dev_notes/2026-12-03_release_decisions.md` section 3. Defaults are in `scripts/configs/<experiment>.env`; any `KEY=VALUE` on the command line overrides them, and `CONFIG=<file>` loads another set.
-
-## Limitations
-
-The device profile in `results/profiles/` was measured on a teammate's Mac, not the M1 Pro used for the runs; it predicts 34.7 s for a 4.1k-token prompt that takes about 19 s here, and KVThrift used it.
-One Mac, one model, 2-3 seeds per arm, run in a fixed order rather than randomized; a synthetic app (2 GiB ramp, hold, close); warm start depends on
-swap left by earlier runs, so start state varies between runs; the 2 GiB swap stop is our cutoff, not a
-measured user threshold; `free + inactive` undercounts pressure while macOS swaps; the return model uses
-idle time only (reuse history is implemented but not evaluated end to end); clients are closed-loop.

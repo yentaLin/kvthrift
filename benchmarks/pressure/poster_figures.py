@@ -525,7 +525,7 @@ def fig_return_model(plt, out):
     mh = kvthrift_parts(a)["survival"]
     x = np.unique(np.round(np.logspace(0, np.log10(600), 160), 2))
     fig, ax = plt.subplots(figsize=(4.4, 2.7))
-    ax.plot(x, [m.p_return(v) for v in x], color=SALMON, lw=2.0, zorder=3, label="used in all runs (idle time only)")
+    ax.plot(x, [m.p_return(v) for v in x], color=SALMON, lw=2.0, zorder=3, label="used in warm runs (idle time only)")
     for r, ls in ((0, (0, (5, 2))), (3, (0, (1.5, 1.5)))):
         ax.plot(x, [mh.p_return(v, reuse=r) for v in x], color=BLUE, lw=1.3, ls=ls, zorder=2,
                 label=f"reuse history, R = {r}" + (" (never returned)" if r == 0 else " (returned 3 times)"))
