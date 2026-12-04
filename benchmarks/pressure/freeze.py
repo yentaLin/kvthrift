@@ -3,7 +3,7 @@
     python -m benchmarks.pressure.freeze                  fit on the first batch, write frozen/candidates.json
     python -m benchmarks.pressure.freeze --check          refit and compare with the committed file
 
-Fitted on every complete run of the first batch (results/pressure/*_1a_control_*, the
+Fitted on every complete run of the first batch (results/runs/pressure/*_1a_control_*, the
 2026-11-27/28 runs; not results/stage0 or results/confirm), labels cut at safety stops, harm =
 p99 over 1 s above 1 ms.  The first batch's validity flags used a 4 GiB swap limit (run_batch
 docstring), so they are ignored here: this is training data, used as it is.
@@ -27,7 +27,7 @@ from . import evaluate as ev
 from . import frozen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS
+from benchmarks.paths import RUNS
 
 RULES = {
     "harm": "abs", "abs_us": 1000.0, "p99_window_s": 1.0, "min_touches": 100, "calm_s": 3.0,
@@ -97,7 +97,7 @@ def zmean_candidate(calm, far, cols) -> dict:
 
 
 def training_runs() -> list:
-    return sorted(os.path.dirname(m) for m in glob.glob(os.path.join(RESULTS, "pressure", "*_1a_control_*", "meta.json")))
+    return sorted(os.path.dirname(m) for m in glob.glob(os.path.join(RUNS, "pressure", "*_1a_control_*", "meta.json")))
 
 
 def git(*args) -> str:

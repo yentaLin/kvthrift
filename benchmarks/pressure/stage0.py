@@ -1,6 +1,6 @@
 """Stage 0 of the 1a confirmation round: pick the loads.
 
-    python -m benchmarks.pressure.stage0 [results/pressure/stage0]
+    python -m benchmarks.pressure.stage0 [results/runs/pressure/stage0]
 
 For every stage-0 run: swap in use at the start and the end, swap written during the run
 (cumulative swap-out counter), whether and when the safety stop fired, and whether the victim
@@ -29,7 +29,7 @@ import pandas as pd
 from . import dataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS
+from benchmarks.paths import REPORTS, RUNS
 MiB = 2**20
 
 
@@ -92,8 +92,8 @@ def block_growth(table: pd.DataFrame, best: dict):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("paths", nargs="*", default=[os.path.join(RESULTS, "pressure", "stage0")])
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("paths", nargs="*", default=[os.path.join(RUNS, "pressure", "stage0")])
+    ap.add_argument("--out-root", default=str(REPORTS))
     a = ap.parse_args()
     runs = dataset.find_runs(a.paths)
     if not runs:

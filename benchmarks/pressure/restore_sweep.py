@@ -30,7 +30,7 @@ import shutil
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import PROFILES, RESULTS
+from benchmarks.paths import PROFILES, RUNS
 MiB = 2**20
 
 
@@ -72,7 +72,7 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-write-gb", type=float, default=5.0)
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("--out-root", default=os.path.join(RUNS, "pressure"))
     ap.add_argument("--allow-battery", action="store_true")
     a = ap.parse_args()
 

@@ -13,13 +13,13 @@ from benchmarks.measurement.harness.preflight import REPO_ROOT
 
 
 class RunDir:
-    """results/<timestamp>_<name>/ (CLAUDE.md rule 6). Runs whose preflight failed
+    """results/runs/measurement/<timestamp>_<name>/ (CLAUDE.md rule 6). Runs whose preflight failed
     (run_class 'forced') get a _FORCED suffix so they are never mistaken for data."""
 
     def __init__(self, name: str, run_class: str = "formal"):
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         suffix = "" if run_class == "formal" else f"_{run_class.upper()}"
-        self.path = REPO_ROOT / "results" / "measurement" / f"{ts}_{name}{suffix}"
+        self.path = REPO_ROOT / "results" / "runs" / "measurement" / f"{ts}_{name}{suffix}"
         self.path.mkdir(parents=True, exist_ok=False)
 
     def file(self, name: str) -> str:

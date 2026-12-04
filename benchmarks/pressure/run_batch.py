@@ -48,7 +48,7 @@ from engine import osmem
 from .run_control import on_ac
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS, ROOT
+from benchmarks.paths import ROOT, RUNS
 GiB = 2**30
 SEED = 20261127
 CONFIRM_SEED = 20261128
@@ -180,13 +180,13 @@ def wait_normal(timeout_s: float = 60.0) -> bool:
 def plan_for(a) -> tuple:
     """(plan, results folder)."""
     if a.plan == "explore":
-        return build_plan(), a.results or os.path.join(RESULTS, "pressure")
+        return build_plan(), a.results or os.path.join(RUNS, "pressure")
     if a.plan == "stage0":
-        return build_stage0_plan(), a.results or os.path.join(RESULTS, "pressure", "stage0")
+        return build_stage0_plan(), a.results or os.path.join(RUNS, "pressure", "stage0")
     if a.sudden_frac is None or a.gradual_frac is None:
         raise SystemExit("--plan confirm needs --sudden-frac and --gradual-frac (the loads chosen in stage 0)")
     return (build_confirm_plan(a.sudden_frac, a.gradual_frac, a.blocks),
-            a.results or os.path.join(RESULTS, "pressure", "confirm"))
+            a.results or os.path.join(RUNS, "pressure", "confirm"))
 
 
 def main():

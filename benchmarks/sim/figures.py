@@ -1,4 +1,4 @@
-"""Figures from results/*.csv -> results/figs/*.png.   python -m benchmarks.sim.figures"""
+"""Figures from results/runs/sim/*.csv -> results/reports/sim/figures/*.png.   python -m benchmarks.sim.figures"""
 
 import csv
 import os
@@ -8,9 +8,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from benchmarks.paths import REPORTS
+
 from .common import RESULTS
 
-FIGS = os.path.join(RESULTS, "figs")
+FIGS = os.path.join(REPORTS, "sim", "figures")
 SURFACE, INK, INK2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
 C = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]      # categorical slots, fixed order
 plt.rcParams.update({

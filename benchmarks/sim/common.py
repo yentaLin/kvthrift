@@ -6,9 +6,9 @@ import os
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-from benchmarks.paths import DATA, PROFILES, RESULTS as _RESULTS
+from benchmarks.paths import DATA, PROFILES, RUNS
 
-RESULTS = str(_RESULTS / "sim")
+RESULTS = str(RUNS / "sim")
 WILDCHAT = os.environ.get("WILDCHAT_PARQUET", str(DATA / "wildchat" / "data" / "train-00000-of-00014.parquet"))
 MiB = 2**20
 

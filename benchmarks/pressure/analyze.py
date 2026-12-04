@@ -1,9 +1,9 @@
 """Analysis of the 1a control runs (design section 5): which signals make up the pressure score.
 
-    python -m benchmarks.pressure.analyze results/pressure [more run dirs ...] \\
+    python -m benchmarks.pressure.analyze results/runs/pressure [more run dirs ...] \\
         [--k 5] [--harm p99|abs|slowfrac] [--abs-us 1000] [--horizon 3] [--lead 2] [--fa 0.05] [--include-invalid]
 
-Writes results/pressure/<UTC time>_1a_analysis/:
+Writes results/reports/<UTC time>_1a_analysis/:
 
     meta.json            inputs, parameters, commit
     runs.csv             every run found: used or not and why, stale share, onsets, baseline p99
@@ -44,7 +44,7 @@ from . import evaluate as ev
 from .features import GROUPS, HAND_VALUES
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS
+from benchmarks.paths import REPORTS
 REPRESENTATIVE = {g: (cols[1] if len(cols) > 1 and cols[1].endswith("__ma1") else cols[0]) for g, cols in GROUPS.items()}
 CONDITIONS = ("shape", "method", "victim_data", "victim_mib", "target_frac")
 
@@ -397,7 +397,7 @@ def main():
     ap.add_argument("--far", type=float, default=10.0, help="far negative: no onset within this many s")
     ap.add_argument("--include-invalid", action="store_true")
     ap.add_argument("--max-timelines", type=int, default=12)
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("--out-root", default=str(REPORTS))
     a = ap.parse_args()
 
     rows, runs = dataset.load_runs(a.paths, include_invalid=a.include_invalid, k=a.k, harm=a.harm,

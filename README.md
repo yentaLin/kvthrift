@@ -7,33 +7,50 @@ On a Mac the LLM and every other app share one pool of unified memory. When anot
 - **Watermark** decides *how much* and *when*: at safe points it releases the shortfall below `free + inactive − (10% of RAM + 1 GiB + the next turn's need)`, in 192 MiB batches.
 - **KVThrift scoring** decides *which* KV and *how*: each 256-token column is written to the SSD if `V = p(c − r) − W > 0` (expected recompute saved minus write cost), dropped otherwise.
 - **Restore** reads stored KV back layer by layer, overlapped with prefill.
-- **Volatile** (new): idle KV can be parked in purgeable memory that macOS reclaims by itself under pressure.
+- **Volatile** (tested, not used): keeping released KV in purgeable memory instead of freeing it. macOS reclaims purgeable memory only when free memory is nearly gone, together with compression and swap, so it protected the other app less than freeing (see `docs/design.md` §3).
 
 Design: [docs/design.md](docs/design.md). Experiments and results: [docs/experiments.md](docs/experiments.md).
 
 ## Results at a glance
 
-Llama-3.1-8B-Instruct (4-bit, MLX) on a 16 GB Mac, six WildChat conversations at a time; another app grows to 2 GiB, holds it for 60 s and closes; two long (~4.1k-token) conversations return after it closes. Seeds 1 and 2. These are the earlier runs (a teammate's Mac); the final comparison is being rerun on one machine.
+Llama-3.1-8B-Instruct (4-bit, MLX) on one Apple M1 Pro with 16 GB, six WildChat conversations at a time;
+another app ramps to 2 GiB, holds it for 60 s and closes; two long (~4.1k-token) conversations return after
+it closes. Warm start (1.0-2.5 GiB of swap in use when the LLM starts). Mean of seeds; "stopped" = the run
+hit the 2 GiB swap safety stop. Arms that name no trigger release at the watermark.
 
-| | Ours (Watermark + KVThrift) | Store all (LRU) | Drop all | vLLM-Metal | mzCache-style |
+| Arm | Seeds (stopped) | Swap, first 60 s of the app (GiB) | Long-return TTFT, slower of 2 (s) | Goodput, app open (turns/min) | KV written to SSD (GiB) |
 |---|---|---|---|---|---|
-| Return TTFT of a long conversation | **2.8 s** (read back) | 2.9 s | 34.6 s (recompute) | stopped before return | 2.7–2.8 s (1 seed) |
-| Swap written after the app opens | 706 / 0 MiB | 605 / 0 MiB | 911 / 286 MiB | 1852 / 1943 MiB (stopped at 46–52 s) | 1155 (stopped) / 450 MiB |
-| Goodput while the app is open (turns/min) | 9.5 / 11.3 | 10.1 / 11.3 | 1.2 / 1.2 | — | 8.7 / 11.3 |
-| Recovery after the app closes | 27 / 23 s | 22 / 20 s | 187 / 96 s | — | — / 24 s |
-| SSD written by the engine | 2.2 / 4.1 GiB | 3.6 / 4.6 GiB | 0 | 0 | 1.1 / 1.5 GiB |
+| **KVThrift** (value order, value admission) | 2 (0) | 0.14 | 1.5 | 11.9 | 3.8 |
+| Store All (LRU, always write) | 3 (0) | 0.06 | 1.9 | 12.3 | 4.7 |
+| Value Order (value order, always write) | 2 (1) | 0.88 | 1.7 | 11.0 | 3.8 |
+| Drop All (LRU, never write) | 2 (0) | 0.36 | 20.0 | 9.2 | 0 |
+| mzCache Trigger (macOS warning, LRU, write) | 3 (1) | 1.35 | 1.6 | 11.2 | 2.8 |
+| mzCache Full (macOS warning, 8-bit, then write) | 1 (1) | 1.49 | 1.7 | 13.1 | 2.0 |
+| No Release | 3 (3) | 1.76 | stopped first | 10.1 | 0 |
+| vLLM-Metal | 2 (2) | 1.45 | stopped first | 12.6 | 0 |
 
-- **Store vs drop:** returning conversations are 12× faster when their KV is read back from the SSD than when it is recomputed.
-- **Releasing vs keeping:** systems that do not give memory back (vLLM-Metal, no release) reach the 2 GiB swap safety stop before the app closes.
-- **KVThrift vs LRU:** 5–37% fewer SSD writes at the same return latency; swap and recovery are not better.
-- **Signal:** `avail = free + inactive` warned ≥ 2 s before 9 of 28 slowdowns (hand-tuned score 2/28, macOS pressure level 0/28); nothing warned of sudden spikes.
+- **When to release:** Store All and KVThrift (watermark) kept swap near zero in every seed; waiting for
+  macOS's pressure warning (mzCache) or never releasing (No Release, vLLM-Metal) let macOS swap 1.35-1.76 GiB
+  on average, and 7 of their 9 runs were stopped. One watermark run (Value Order s1) was also stopped:
+  `free + inactive` stayed above the line while macOS swapped, which the conservative signal targets.
+- **Store vs drop:** a returning conversation is 10-13x faster when its KV is read back from the SSD
+  than when it is recomputed (1.5-1.9 s vs 20 s).
+- **Which KV first:** value order is about the same as LRU, because the return probability depends only
+  on idle time and falls as idle time grows, so ranking by it is close to ranking by recency.
+- **Where it goes:** KVThrift writes about 20% less KV than Store All (3.8 vs 4.7 GiB) at similar return
+  TTFT; Value Admission alone (LRU order) is still running.
+- **Restart:** after an engine restart, reading stored KV back gives a 1.8 s first turn vs 19.0 s to recompute.
+
+Still running (2026-12-03): Value Admission, the 2 GB write budget, mzCache Full seed 2, Fixed KV Cap,
+conservative signal; see `dev_notes/2026-12-03_remaining_runs.md`. The poster (V7) numbers came from a
+teammate's Mac and are not mixed with these.
 
 ## Layout
 
 Organized like vLLM: library packages, then benchmarks, examples, tests and docs.
 
 ```
-engine/                MLX serving engine: KV state table, SSD store, restore overlapped with prefill, Volatile
+engine/                MLX serving engine: KV state table, SSD store, restore overlapped with prefill, purgeable regions
 policy/                KVThrift policy: watermark, block value, return model, write budget, baselines
 benchmarks/
   measurement/         cost measurements: recompute vs restore, MLX memory, pressure events (+ harness/)
@@ -43,8 +60,13 @@ benchmarks/
 examples/              interactive chat, multi-conversation demo, device profiling
 tests/                 self-tests (model-free, except test_engine.py)
 scripts/run.sh         one entry point for every experiment; settings in scripts/configs/
-scripts/figures.sh     figures and tables from finished runs, into results/figures/<UTC>_<set>/
-results/               pressure/ (runs, meta.json + CSV each; logs/), figures/ (figures and tables), profiles/
+scripts/figures.sh     figures and tables from finished runs, into results/reports/<UTC>_<set>/
+results/
+  runs/                raw data, one folder per run (meta.json + CSVs), never edited: relief/<strategy>/, pressure/, measurement/, sim/
+  logs/                console log of each run
+  reports/             derived, regenerable: <UTC>_<set>/ with figures/ (PNG), csv/, tables.md, meta.json
+  excluded/            runs kept but left out of every report, each with a REASON.md
+  profiles/            device profiles (inputs, tracked in git)
 docs/                  design.md, experiments.md
 tools/                 pressure_events.swift (macOS pressure notifications)
 data/                  datasets (git-ignored): WildChat, L-Eval, SWE-agent trajectories
@@ -52,7 +74,7 @@ data/                  datasets (git-ignored): WildChat, L-Eval, SWE-agent traje
 
 ## Setup
 
-Apple Silicon Mac on AC power, [uv](https://docs.astral.sh/uv/), Python 3.12, and a `vllm-metal` checkout next to this repo (`../vllm-metal`, used as a baseline).
+Apple Silicon Mac on AC power, [uv](https://docs.astral.sh/uv/), Python 3.12, and, only for the pure vLLM-Metal baseline arm (`STRATEGY=vllm`), a `vllm-metal` checkout next to this repo (`../vllm-metal`).
 
 ```bash
 uv sync
@@ -64,16 +86,20 @@ scripts/run.sh test
 
 ```bash
 scripts/run.sh list                                        # every experiment
-scripts/run.sh relief STRATEGY=kvthrift SEED=1             # main experiment, ~10 min, reboot first
-scripts/run.sh relief STRATEGY=volatile SEED=1             # the same with Volatile parking
-scripts/run.sh relief-all STRATEGIES="kvthrift volatile storeall dropall" SEEDS="1 2 3"
+CONFIG=scripts/configs/relief_warm.env scripts/run.sh relief STRATEGY=kvthrift SEED=1   # main (warm start), ~9 min
+scripts/resume_queue.sh                                    # the remaining runs, with swap checks (dev_notes)
+scripts/run.sh relief STRATEGY=storeall SEED=1             # an ablation (strategies below)
+scripts/run.sh relief-all STRATEGIES="kvthrift storeall dropall" SEEDS="1 2 3"
 scripts/run.sh relief-report                               # figures and tables (= scripts/figures.sh)
-FIG_FORMAT=pdf scripts/figures.sh                          # the same as vector PDF for the paper
+.venv/bin/python -m benchmarks.pressure.poster_figures     # paper/poster figures, results/reports/<UTC>_poster/
 scripts/run.sh test-engine MODEL=mlx-community/Llama-3.2-1B-Instruct-4bit
 ```
 
-Strategies: `kvthrift`, `volatile`, `storeall`, `dropall`, `none`, `mzcache`, `vllm`. Defaults are in `scripts/configs/<experiment>.env`; any `KEY=VALUE` on the command line overrides them, and `CONFIG=<file>` loads another set.
+Strategies (name in figures): `kvthrift` (KVThrift), `volatile` (KVThrift + Volatile), `storeall` (Store All), `dropall` (Drop All), `valueorder` (Value Order), `lruvalue` (Value Admission), `fixedcap` (Fixed KV Cap), `storeall_cons` (Store All, Conservative), `kvthrift_hist`, `lruvalue_hist`, `lruvalue_cons`, `mzcache` (mzCache Trigger), `mzcache_full` (mzCache Full), `none` (No Release), `vllm` (vLLM-Metal); definitions in `dev_notes/2026-12-03_release_decisions.md` section 3. Defaults are in `scripts/configs/<experiment>.env`; any `KEY=VALUE` on the command line overrides them, and `CONFIG=<file>` loads another set.
 
 ## Limitations
 
-Two seeds and one model; the machine is near the watermark before the other app opens; the 2 GiB swap stop ends the baselines before the relief phase; the return model has no reply gaps over 60 s; clients are closed-loop; Volatile on this engine has passed its correctness checks but has not been run in the 8B relief experiment yet.
+One Mac, one model, 2-3 seeds per arm; a synthetic app (2 GiB ramp, hold, close); warm start depends on
+swap left by earlier runs, so start state varies between runs; the 2 GiB swap stop is our cutoff, not a
+measured user threshold; `free + inactive` undercounts pressure while macOS swaps; the return model uses
+idle time only (reuse history is implemented but not evaluated end to end); clients are closed-loop.

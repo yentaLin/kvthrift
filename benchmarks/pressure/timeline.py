@@ -23,13 +23,13 @@ import pandas as pd
 from .compare_policy import SLO, model_alpha, policy_label, run_frames
 from .plot_style import COL2, log_axis, paper_style, save
 
-COLORS = {"in memory": "#2a78d6", "parked (Volatile)": "#6a4ce2", "on SSD": "#eb6834", "dropped": "#1baf7a"}
-TURN_KIND = {"in memory": ("o", "#52514e"), "read back": ("s", "#eb6834"), "recomputed": ("^", "#1baf7a"),
-             "unknown": ("D", "#9b9890")}
-NAMES = {"watermark": "Watermark only", "watermark[admission never]": "Watermark, drop",
-         "watermark[order value,admission value]": "Ours (Watermark + KVThrift)",
-         "watermark[order value,admission value,volatile]": "Ours + Volatile", "mzcache": "mzCache-style",
-         "vllm-metal[kv 16384 tok]": "vLLM-Metal", "none": "No release"}
+COLORS = {"in memory": "#2a78d6", "purgeable": "#6a4ce2", "on SSD": "#eb6834", "dropped": "#1baf7a"}
+TURN_KIND = {"in memory": ("o", "#52514e"), "from purgeable": ("v", "#6a4ce2"), "read back": ("s", "#eb6834"),
+             "recomputed": ("^", "#1baf7a"), "unknown": ("D", "#9b9890")}
+NAMES = {"watermark": "Store All", "watermark[admission never]": "Drop All",
+         "watermark[order value,admission value]": "KVThrift",
+         "watermark[order value,admission value,volatile]": "KVThrift + Volatile", "mzcache": "mzCache Trigger",
+         "vllm-metal[kv 16384 tok]": "vLLM-Metal", "none": "No Release"}
 
 
 def load(d):
@@ -48,7 +48,10 @@ def load(d):
     l["tpot_ms"] = (l["tpot_s"] if "tpot_s" in l else (l["total_s"] - l["ttft_s"]) / (l["new_tokens"] - 1).clip(lower=1)) * 1e3
     rec = l["recomputed_tokens"].fillna(0) if "recomputed_tokens" in l else pd.Series(0, index=l.index)
     rd = l["restore_read_mib"].fillna(0) if "restore_read_mib" in l else pd.Series(0, index=l.index)
-    l["kind"] = np.where(rec > 0, "recomputed", np.where(rd > 0, "read back", "in memory"))
+    kept = l["volatile_kept_cols"].fillna(0) if "volatile_kept_cols" in l else pd.Series(0, index=l.index)
+    # where the turn's released KV came from, slowest source first; "in memory": nothing was released
+    l["kind"] = np.where(rec > 0, "recomputed", np.where(rd > 0, "read back",
+                                                         np.where(kept > 0, "from purgeable", "in memory")))
     if s.get("engine") == "vllm" or "restore_read_mib" not in l:
         l["kind"] = "unknown"                 # no restore / recompute fields: the source is not observable
     if "conv" in l:
@@ -169,6 +172,7 @@ def phases(r) -> list:
                     "read_back_mib": round(float(x["restore_read_mib"].sum()), 0) if "restore_read_mib" in x else np.nan,
                     "recomputed_tokens": int(x["recomputed_tokens"].sum()) if "recomputed_tokens" in x else 0,
                     "turns_read_back": int((x["kind"] == "read back").sum()),
+                    "turns_from_purgeable": int((x["kind"] == "from purgeable").sum()),
                     "turns_recomputed": int((x["kind"] == "recomputed").sum()),
                     "releases": len(c),
                     "release_asked_mib": col("release_mib"), "released_mib": col("freed_mib"),

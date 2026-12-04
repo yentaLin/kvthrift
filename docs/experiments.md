@@ -1,8 +1,8 @@
 # Experiments
 
-All runs: Apple M1, 16 GB unified memory, macOS 26, 16 KiB pages; MLX 0.32.4. Final numbers use Llama-3.1-8B-Instruct-4bit (FP16 KV, 128 KiB/token); 1B models are for debugging only. Every run writes `results/<area>/<UTC time>_<name>/` with `meta.json` and raw CSVs. Run anything with `scripts/run.sh <experiment> [KEY=VALUE ...]` (`scripts/run.sh list`).
+All runs: Apple M1 Pro, 16 GB unified memory, macOS 26, 16 KiB pages; MLX 0.32.4. Final numbers use Llama-3.1-8B-Instruct-4bit (FP16 KV, 128 KiB/token); 1B models are for debugging only. Every run writes `results/runs/<area>/<UTC time>_<name>/` with `meta.json` and raw CSVs; figures and tables are derived from them into `results/reports/` (`scripts/figures.sh`). Run anything with `scripts/run.sh <experiment> [KEY=VALUE ...]` (`scripts/run.sh list`).
 
-**Safety rules.** KV-writing scripts cap SSD writes (`--max-write-gb`, default 5) and delete temporary KV. Pressure runs stop at 2 GiB of swap written, at critical pressure, or when the sampler goes silent. Runs that start with more than 1 GiB of swap are marked invalid. MLX runs only on its own main thread; samplers, the other app and clients are separate processes. Long runs start after a reboot, on AC power.
+**Safety rules.** KV-writing scripts cap SSD writes (`--max-write-gb`, default 5) and delete temporary KV. Pressure runs stop at 2 GiB of swap written, at critical pressure, or when the sampler goes silent. Runs that start with more than 1 GiB of swap are marked invalid, except in the warm-start condition below. MLX runs only on its own main thread; samplers, the other app and clients are separate processes. Long runs start on AC power, after a reboot (cold start) or right after the previous run (warm start).
 
 ## 1. Cost measurements (`benchmarks/measurement/`, `run.sh measure`)
 
@@ -51,6 +51,8 @@ Our engine serves WildChat conversations (six at a time, think times from WildCh
 
 Six WildChat conversations; at 180 s another app grows to 2 GiB at 50 MiB/s, holds 60 s and closes; two long (~4.1k-token) L-Eval conversations built at 100 s return 5 s after it closes. Seeds 1 and 2, 8B.
 
+**Two start conditions (2026-12-03).** *Cold*: after a reboot, swap 0 (`results/runs/relief/`). *Warm*: back to back without a reboot, valid only with 1.0–2.5 GiB of swap in use at start, as on a Mac that has been in use (`results/runs/relief_warm/`, `CONFIG=scripts/configs/relief_warm.env`). The start state changes the results, so the two are reported separately: in the warm runs macOS had already swapped out idle memory, and swap while the app was open was 3–7× lower than in the cold runs. Seven runs made back to back on 2026-12-03 were first marked invalid by the cold rule (start swap > 1 GiB); they were re-checked under the warm rule and moved to `relief_warm/` (`meta.json` `revalidated` keeps the original verdict).
+
 | | Ours (Watermark + KVThrift) | Store all | Drop all | No release | vLLM-Metal | mzCache-style |
 |---|---|---|---|---|---|---|
 | Survived the app (no 2 GiB swap stop) | 2 / 2 | 2 / 2 | 2 / 2 | 0 / 2 | 0 / 2 | 1 / 2 |
@@ -96,7 +98,7 @@ Agents reuse their KV every 30–40 s, so releasing it only adds read-back; not 
 
 ## 7. Volatile
 
-Engine checks: `tests/test_volatile.py` (model-free: park, take back, purge with and without SSD copies, release, watermark controller) and `tests/test_engine.py` check 10 (1B, see `design.md` §3). The 8B relief run is `scripts/run.sh relief STRATEGY=volatile`. The vllm-metal version of Volatile and its 8B results are in the `vllm-metal` repo (`dev_notes/results.md`).
+Engine checks: `tests/test_volatile.py` (model-free: purgeable regions, take back, purge with and without SSD copies, release to Volatile, watermark accounting) and `tests/test_engine.py` check 10 (1B, see `design.md` §3). Two designs were run in the 8B relief experiment (seed 1) and were worse than KVThrift, so neither is in the main comparison: idle KV marked purgeable near the line (`results/excluded/relief/volatile_idle/`, design removed), and released KV kept purgeable (`results/excluded/relief/volatile_release/`, strategy `volatile`). Both folders' `REASON.md` give the numbers; `design.md` §3 the explanation.
 
 ## Provenance
 

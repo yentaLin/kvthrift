@@ -1,23 +1,28 @@
 """Every figure and table of the relief comparison, from the runs' CSVs.
 
-    python -m benchmarks.pressure.figures [results/pressure/relief]
+    python -m benchmarks.pressure.figures [results/runs/relief]
 
 Runs are found as <root>/<strategy>/<run>/ (scripts/run.sh relief writes them there); the latest
 valid run per strategy and seed is used, and a run whose workload differs from the others' is left
-out.  Writes results/figures/<UTC>_relief/ (FIG_FORMAT=png, the default, or pdf):
+out.  Writes one report, results/reports/<UTC>_<name>/ (default name relief):
 
+  figures/        PNG, 300 dpi
     tradeoff        swap written while the app is open vs the slower long return; marker size = SSD written
     memory          available memory (2 s rolling median) and swap written over time, one column per seed
     slowdown        normalized TTFT over time: TTFT / (alpha x new tokens + 0.5 s), rolling median of 5 turns
     phases          goodput, TTFT p90 and swap written before / while / after the app is open
+    metrics_<group> every per-run metric, one panel each (bar = mean of seeds, dots = seeds), in three groups:
+                    memory (harm to the rest of the Mac), serving (the LLM's service), kv (cost of releasing KV),
+                    volatile (where released KV came back from; purgeable counters; only with a Volatile run)
     returns         TTFT of each long-conversation return, marker = what it found
     cdf             TTFT of the chat turns while the app is open and after it closes
     timeline_s<n>   memory, KV location, TTFT and TPOT over time, one column per strategy
+  csv/
     runs.csv        one row per run: every number in the figures and tables
     phases.csv      one row per run and phase
     long_returns.csv  one row per long-conversation return
-    tables.md       Table 1 (systems) and Table 2 (ablations); a cell is "seed 1 / seed 2"
-    meta.json
+  tables.md       Table 1 (systems) and Table 2 (ablations); a cell is "seed 1 / seed 2"
+  meta.json         which runs went in, which were left out and why
 """
 
 import argparse
@@ -30,32 +35,42 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
-from benchmarks.paths import RESULTS
+from benchmarks.paths import REPORTS, RUNS
 from . import timeline
 from .compare_policy import SLO, metrics, model_alpha, run_frames, workload
 from .plot_style import COL1, COL2, log_axis, paper_style, save
 
-# strategy folder -> name, colour (fixed categorical order), marker
+# strategy folder -> name, colour (seaborn "deep" palette), marker
 ARMS = {
-    "kvthrift": ("KVThrift", "#257de0", "o"),
-    "volatile": ("KVThrift + Volatile", "#f47230", "D"),
-    "mzcache": ("mzCache policy", "#00b894", "s"),
-    "vllm": ("vLLM-Metal", "#f2a600", "v"),
-    "storeall": ("Store all (LRU)", "#ee7fac", "^"),
-    "dropall": ("Drop all", "#008a17", "P"),
-    "none": ("No release", "#6a4ce2", "X"),
+    "kvthrift": ("KVThrift", "#4c72b0", "o"),
+    "lruvalue": ("Value Admission", "#ccb974", ">"),
+    "kvthrift_hist": ("KVThrift + History", "#2a4d8f", "p"),
+    "lruvalue_hist": ("Value Admission + History", "#a08a3c", "*"),
+    "fixedcap": ("Fixed KV Cap", "#5f5f5f", "d"),
+    "storeall_cons": ("Store All, Conservative", "#b25d33", "1"),
+    "lruvalue_cons": ("Value Admission, Conservative", "#6b8e23", "2"),
+    "valueorder": ("Value Order", "#da8bc3", "<"),
+    "volatile": ("KVThrift + Volatile", "#8172b3", "D"),
+    "mzcache": ("mzCache Trigger", "#55a868", "s"),
+    "mzcache_full": ("mzCache Full", "#64b5cd", "h"),
+    "vllm": ("vLLM-Metal", "#c44e52", "v"),
+    "storeall": ("Store All", "#dd8452", "^"),
+    "dropall": ("Drop All", "#937860", "P"),
+    "none": ("No Release", "#8c8c8c", "X"),
 }
-SYSTEMS = ["vllm", "mzcache", "kvthrift", "volatile"]
-ABLATIONS = ["mzcache", "storeall", "dropall", "none", "kvthrift", "volatile"]
+SYSTEMS = ["vllm", "mzcache_full", "mzcache", "kvthrift", "volatile"]
+ABLATIONS = ["mzcache_full", "mzcache", "fixedcap", "storeall", "storeall_cons", "lruvalue_cons", "valueorder", "lruvalue", "lruvalue_hist", "kvthrift_hist", "dropall", "none", "kvthrift", "volatile"]
 PHASES = {"before": "Before the app", "during": "App open", "after": "After it closes"}
-KIND_MARK = {"in memory": "o", "read back": "s", "recomputed": "^", "unknown": "D"}
+KIND_MARK = {"in memory": "o", "from purgeable": "v", "read back": "s", "recomputed": "^", "unknown": "D"}
 SHADE = "#e9e6df"
 
 
-def find_runs(root):
-    """{(strategy, seed): run dir} and the runs left out, with the reason."""
+def find_runs(root, add=()):
+    """{(strategy, seed): run dir} and the runs left out, with the reason.  add: extra run dirs (e.g. from
+    results/excluded/), strategy = their parent folder; they replace a root run of the same strategy and seed."""
     found, left = {}, []
-    for m in sorted(glob.glob(os.path.join(root, "*", "*", "meta.json"))):   # UTC-named: the latest wins
+    metas = sorted(glob.glob(os.path.join(root, "*", "*", "meta.json"))) + [os.path.join(d.rstrip("/"), "meta.json") for d in add]
+    for m in metas:   # UTC-named: the latest wins within root
         d = os.path.dirname(m)
         arm, meta = os.path.basename(os.path.dirname(d)), json.load(open(m))
         if arm not in ARMS:
@@ -75,7 +90,7 @@ def find_runs(root):
 
 
 def volatile_stats(d, s):
-    if s.get("volatile_idle_s") is None:
+    if not s.get("release_to_volatile"):
         return {}
     meta, s, sig, llm, ret, onsets, t0, t1, total = run_frames(d)
     ck = pd.read_csv(os.path.join(d, "checks.csv"))
@@ -89,20 +104,29 @@ def volatile_stats(d, s):
             "volatile_reclaim_max_ms": round(float(l["volatile_reclaim_s"].max()) * 1e3, 1)}
 
 
+def disk_written(meta):
+    a, b = meta.get("start_state", {}).get("disk_bytes_written"), meta.get("end_state", {}).get("disk_bytes_written")
+    return round((b - a) / 2**20) if a is not None and b is not None and a >= 0 and b >= a else np.nan
+
+
 def summarize(arm, d):
     r = timeline.load(d)
     r["label"] = ARMS[arm][0]
     ph, rt, m = timeline.phases(r), timeline.returns(r), metrics(d)
     p = {x["phase"]: x for x in ph}
     g = lambda phase, k: p.get(phase, {}).get(k, np.nan)
-    tot = lambda k: float(sum(x.get(k, 0) or 0 for x in ph))
+    tot = lambda k: float(np.nansum([x.get(k, 0) or 0 for x in ph]))   # vLLM-Metal has no KV counters: NaN
     ret = pd.DataFrame(rt)
     after = r["meta"].get("after_load_state", {})
     chat = r["turns"][r["turns"]["role"] == "chat"]
+    rel = chat[chat["kind"].isin(["from purgeable", "read back", "recomputed"])]   # turns whose KV had been released
     row = {"strategy": arm, "name": ARMS[arm][0], "seed": r["s"].get("seed"), "run": os.path.basename(d),
            "avail_after_load_mib": round(after.get("available_mib", np.nan)),
            "pressure_after_load": after.get("pressure_level"),
-           "survived": not m["safety_stop"], "safety_stop": m["safety_stop"],
+           # a stop is an outcome: the swap safety stop, or the engine exiting (e.g. the --max-write-gb cap)
+           "survived": not (m["safety_stop"] or m["engine_exit"]),
+           "stop": "swap limit" if m["safety_stop"] else ("SSD write cap" if "max-write-gb" in m["engine_exit"]
+                                                         else m["engine_exit"][:60]),
            "s_after_app_open": round(r["end"] - r["t_open"], 1) if np.isfinite(r["t_open"]) else np.nan,
            "max_pressure_level": m["max_pressure_level"],
            **{f"swap_{k}_mib": g(k, "swap_written_mib") for k in PHASES},
@@ -111,6 +135,15 @@ def summarize(arm, d):
            **{f"goodput_{k}": g(k, "goodput_turns_per_min") for k in PHASES},
            **{f"ttft_p90_{k}_s": g(k, "ttft_p90_s") for k in PHASES},
            "tpot_median_ms": round(float(chat["tpot_ms"].median()), 1) if len(chat) else np.nan,
+           "chat_turns": len(chat), "released_turns": len(rel),
+           "released_ttft_median_s": round(float(rel["ttft_user"].median()), 2) if len(rel) else np.nan,
+           # midterm: p50 / p99 of returning turns; with 10-30 such turns per run the p99 is their maximum
+           "released_ttft_max_s": round(float(rel["ttft_user"].max()), 2) if len(rel) else np.nan,
+           # OS counter of bytes written to every disk over the run (swap and other processes included):
+           # an upper bound on the engine's own SSD writes (the midterm's NVMe check)
+           "disk_written_mib": disk_written(r["meta"]),
+           **{f"released_from_{k.split()[-1]}": int((rel["kind"] == k).sum())
+              for k in ("from purgeable", "read back", "recomputed")},
            "recovery_s": g("before", "recovery_s"),
            "app_slow_touches": m.get("app_slow_touches", np.nan),
            "victim_slow_returns": m.get("slow_returns_p99_over_1ms", np.nan),
@@ -257,6 +290,72 @@ def fig_phases(plt, out, runs):
     plt.close(fig)
 
 
+# every per-run number of Tables 1-2 and the released-turns table, by category: (column, panel title, scale)
+METRICS = {
+    "memory": [("swap_during_mib", "Swap written, app open (MiB)", 1), ("swap_total_mib", "Swap written, whole run (MiB)", 1),
+               ("s_below_line", "Time below the line (s)", 1), ("recovery_s", "Recovery after close (s)", 1),
+               ("app_slow_touches", "App slow touches", 1), ("victim_slow_returns", "Victim slow returns", 1)],
+    "serving": [("goodput_during", "Goodput, app open (turns/min)", 1), ("ttft_p90_during_s", "Chat TTFT p90, app open (s)", 1),
+                ("ttft_p90_after_s", "Chat TTFT p90, after close (s)", 1), ("tpot_median_ms", "TPOT median (ms)", 1),
+                ("return_ttft_max_s", "Long return TTFT, slower (s)", 1),
+                ("return_slowdown_max", "Long return / first build (x)", 1),
+                ("released_ttft_median_s", "TTFT, turns with released KV (s)", 1),
+                ("released_ttft_max_s", "TTFT, turns with released KV, max (s)", 1)],
+    "kv": [("kv_released_mib", "KV released (GiB)", 1 / 1024), ("kv_read_back_mib", "KV read back (GiB)", 1 / 1024),
+           ("ssd_written_mib", "SSD written (GiB)", 1 / 1024), ("disk_written_mib", "All disk writes, OS counter (GiB)", 1 / 1024), ("recomputed_tokens", "Tokens recomputed (k)", 1 / 1000)],
+    # where released KV came back from, and the purgeable-memory counters (KVThrift + Volatile only)
+    "volatile": [("released_turns", "Turns with released KV", 1), ("released_from_purgeable", "Released KV: from purgeable", 1),
+                 ("released_from_back", "Released KV: read from SSD", 1), ("released_from_recomputed", "Released KV: recomputed", 1),
+                 ("volatile_parked_cols", "Columns made purgeable", 1), ("volatile_purged_cols", "Purged by macOS", 1),
+                 ("volatile_kept_cols", "Taken back intact", 1), ("volatile_peak_mib", "Peak purgeable (MiB)", 1),
+                 ("volatile_reclaim_max_ms", "Slowest take-back (ms)", 1)],
+}
+
+
+def fig_metrics(plt, out, runs, group):
+    """One panel per metric of a group: bar = mean of the seeds, dots = each seed; hollow dot = that run hit a stop."""
+    arms = ordered(set(runs["strategy"]))
+    cols = [m for m in METRICS[group] if m[0] in runs and runs[m[0]].notna().any()]
+    if group == "volatile":
+        if "volatile_parked_cols" not in runs:
+            return                                    # no Volatile run in this report
+        arms = [a for a in arms if a not in ("none", "vllm")]   # nothing released: no panel content
+    if not cols:
+        return
+    nc = 4 if len(cols) != 6 else 3
+    nr = -(-len(cols) // nc)
+    fig, axes = plt.subplots(nr, nc, figsize=(COL2, 1.45 * nr))
+    axes = np.atleast_1d(axes).ravel()
+    for ax, (col, title, k) in zip(axes, cols):
+        ax.grid(axis="x", visible=False)
+        for i, arm in enumerate(arms):
+            x = runs[runs["strategy"] == arm]
+            v = x[col].astype(float) * k
+            if v.notna().any():
+                ax.bar(i, v.mean(), width=0.75, color=ARMS[arm][1], edgecolor="white", linewidth=0.5)
+            else:
+                ax.text(i, 0, "–", ha="center", va="bottom", fontsize=6, color="0.4")
+            for j, (val, ok) in enumerate(zip(v, x["survived"])):
+                if np.isfinite(val):
+                    ax.scatter(i + (j - (len(v) - 1) / 2) * 0.22, val, s=7, zorder=3, linewidths=0.6,
+                               color="0.15" if ok else "white", edgecolors="0.15")
+        ax.set_title(title, fontsize=6.5, pad=2)
+        ax.set_xticks([])
+        ax.tick_params(axis="y", labelsize=6)
+        ax.set_ylim(bottom=0)
+        ax.set_xlim(-0.6, len(arms) - 0.4)
+    for ax in axes[len(cols):]:
+        ax.axis("off")
+    h = [plt.Rectangle((0, 0), 1, 1, color=ARMS[a][1], label=ARMS[a][0]) for a in arms]
+    h += [plt.Line2D([], [], marker="o", ls="", color="0.15", markersize=3, label="one seed"),
+          plt.Line2D([], [], marker="o", ls="", mfc="white", mec="0.15", markersize=3, label="seed hit a stop")]
+    fig.tight_layout(h_pad=0.8, w_pad=0.8, rect=(0, 0, 1, 1 - 0.25 / nr))
+    fig.legend(handles=h, loc="upper center", ncol=min(len(h), 5), bbox_to_anchor=(0.5, 1.0),
+               columnspacing=1.0, fontsize=6.5)
+    save(fig, out, f"metrics_{group}")
+    plt.close(fig)
+
+
 def fig_returns(plt, out, rets):
     arms = ordered(set(rets["strategy"]))
     fig, ax = plt.subplots(figsize=(COL1, 2.0))
@@ -342,8 +441,12 @@ TABLE2 = [("Survived", "survived", None), ("Swap, app open (MiB)", "swap_during_
           ("KV read back (GiB)", "kv_read_back_mib", GIB), ("SSD written (GiB)", "ssd_written_mib", GIB),
           ("Tokens recomputed", "recomputed_tokens", INT), ("Return TTFT (s)", "return_ttft_max_s", TWO),
           ("Goodput, app open (turns/min)", "goodput_during", ONE), ("Recovery (s)", "recovery_s", ONE)]
-VOLATILE = [("Columns parked", "volatile_parked_cols", INT), ("Purged by macOS", "volatile_purged_cols", INT),
-            ("Taken back intact", "volatile_kept_cols", INT), ("Peak parked (MiB)", "volatile_peak_mib", MIB),
+RELEASED = [("Chat turns", "chat_turns", INT), ("Turns with released KV", "released_turns", INT),
+            ("From purgeable", "released_from_purgeable", INT), ("Read from SSD", "released_from_back", INT),
+            ("Recomputed", "released_from_recomputed", INT), ("Median TTFT, those turns (s)", "released_ttft_median_s", TWO),
+            ("Max TTFT, those turns (s)", "released_ttft_max_s", TWO)]
+VOLATILE = [("Columns made purgeable", "volatile_parked_cols", INT), ("Purged by macOS", "volatile_purged_cols", INT),
+            ("Taken back intact", "volatile_kept_cols", INT), ("Peak purgeable (MiB)", "volatile_peak_mib", MIB),
             ("Slowest take-back (ms)", "volatile_reclaim_max_ms", ONE)]
 
 
@@ -352,8 +455,12 @@ def tables(runs):
            "## Table 1: systems", "", table(runs, SYSTEMS, TABLE1), "",
            "*Absolute TTFT is comparable only between the MLX arms (vLLM-Metal is timed at the HTTP client).", "",
            "## Table 2: ablations (same engine)", "", table(runs, ABLATIONS, TABLE2), "",
-           "Comparisons: watermark = mzCache policy vs Store all; value choice = Store all vs Drop all vs KVThrift; "
-           "Volatile = KVThrift vs KVThrift + Volatile; releasing = No release vs KVThrift.", ""]
+           "Arm names: see dev_notes/2026-12-03_release_decisions.md section 3. Comparisons: trigger = mzCache Trigger vs Store All; order = Store All vs Value Order; admission = Store All vs Drop All vs Value Admission; "
+           "Volatile = KVThrift vs KVThrift + Volatile; "
+           "releasing = No release vs KVThrift.", ""]
+    out += ["## Turns whose KV had been released", "",
+            "How each chat turn got its released KV back (slowest source if mixed), and their median TTFT.", "",
+            table(runs, ["kvthrift", "kvthrift_hist", "lruvalue", "lruvalue_hist", "lruvalue_cons", "storeall_cons", "fixedcap", "valueorder", "volatile", "storeall", "dropall", "mzcache_full", "mzcache"], RELEASED), ""]
     if "volatile_parked_cols" in runs:
         out += ["## Volatile", "", table(runs, ["volatile"], VOLATILE), ""]
     return "\n".join(out)
@@ -361,10 +468,12 @@ def tables(runs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("root", nargs="?", default=os.path.join(RESULTS, "pressure", "relief"))
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "figures"))
+    ap.add_argument("root", nargs="?", default=os.path.join(RUNS, "relief"))
+    ap.add_argument("--out-root", default=str(REPORTS))
+    ap.add_argument("--add", nargs="*", default=[], help="extra run dirs (strategy = parent folder name)")
+    ap.add_argument("--name", default="relief", help="report folder suffix")
     a = ap.parse_args()
-    found, left = find_runs(a.root)
+    found, left = find_runs(a.root, a.add)
     for d, why in left:
         print(f"left out ({why}): {os.path.relpath(d, a.root)}")
     if not found:
@@ -377,29 +486,34 @@ def main():
         rets += rt
         loaded[(arm, seed)] = r
     runs, rets = pd.DataFrame(rows), pd.DataFrame(rets)
-    out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_relief")
-    os.makedirs(out)
-    runs.to_csv(os.path.join(out, "runs.csv"), index=False)
-    pd.DataFrame(phs).to_csv(os.path.join(out, "phases.csv"), index=False)
-    rets.to_csv(os.path.join(out, "long_returns.csv"), index=False)
-    open(os.path.join(out, "tables.md"), "w").write(tables(runs))
+    name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_" + a.name
+    tab = os.path.join(a.out_root, name)
+    out, csv = os.path.join(tab, "figures"), os.path.join(tab, "csv")
+    for d in (out, csv):
+        os.makedirs(d)
+    runs.to_csv(os.path.join(csv, "runs.csv"), index=False)
+    pd.DataFrame(phs).to_csv(os.path.join(csv, "phases.csv"), index=False)
+    rets.to_csv(os.path.join(csv, "long_returns.csv"), index=False)
+    open(os.path.join(tab, "tables.md"), "w").write(tables(runs))
     plt = paper_style()
     survived = {(x.strategy, x.seed): x.survived for x in runs.itertuples()}
     fig_tradeoff(plt, out, runs)
     fig_memory(plt, out, loaded, survived)
     fig_slowdown(plt, out, loaded)
     fig_phases(plt, out, runs)
+    for group in METRICS:
+        fig_metrics(plt, out, runs, group)
     if len(rets):
         fig_returns(plt, out, rets)
     fig_cdf(plt, out, loaded)
     for seed, col in by_seed(loaded)[1].items():
         timeline.figure(out, [r for _, r in col], name=f"timeline_s{seed}")
-    json.dump({"experiment": "relief_figures", "root": a.root, "slo": SLO,
+    json.dump({"experiment": "relief_figures", "root": a.root, "added": a.add, "slo": SLO,
                "runs": {f"{arm} s{seed}": os.path.basename(d) for (arm, seed), d in found.items()},
                "left_out": [[os.path.relpath(d, a.root), why] for d, why in left]},
-              open(os.path.join(out, "meta.json"), "w"), indent=2)
+              open(os.path.join(tab, "meta.json"), "w"), indent=2)
     print(tables(runs))
-    print(f"\nwritten: {out}")
+    print(f"\nwritten: {tab}")
 
 
 if __name__ == "__main__":

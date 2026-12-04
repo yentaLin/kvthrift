@@ -1,7 +1,7 @@
 """Confirmation analysis for 1a: apply the frozen candidates to new runs.
 
-    python -m benchmarks.pressure.confirm [results/pressure/confirm]
-    python -m benchmarks.pressure.confirm results/pressure/real --primary llm     real-workload runs
+    python -m benchmarks.pressure.confirm [results/runs/pressure/confirm]
+    python -m benchmarks.pressure.confirm results/runs/pressure/real --primary llm     real-workload runs
 
 Reads benchmarks/pressure/frozen/candidates.json and fits nothing: labels, decision points, false-alarm
 definitions, thresholds and hypotheses all come from that file.  Runs count when complete and
@@ -35,7 +35,7 @@ from . import evaluate as ev
 from . import frozen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS
+from benchmarks.paths import REPORTS, RUNS
 MAX_START_SWAP_MIB = 1024.0
 
 
@@ -337,11 +337,11 @@ def analyse(paths, frozen_path=frozen.FROZEN, primary=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("paths", nargs="*", default=[os.path.join(RESULTS, "pressure", "confirm")])
+    ap.add_argument("paths", nargs="*", default=[os.path.join(RUNS, "pressure", "confirm")])
     ap.add_argument("--frozen", default=frozen.FROZEN)
     ap.add_argument("--primary", nargs="+", default=None,
                     help="shapes scored as the primary population (default: the frozen rules' ramp, saw)")
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("--out-root", default=str(REPORTS))
     a = ap.parse_args()
     r = analyse(a.paths, a.frozen, a.primary)
     out = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_1a_confirm")

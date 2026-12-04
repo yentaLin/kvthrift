@@ -22,5 +22,5 @@ tools/bin/
 .DS_Store
 .vscode/
 .idea/
-CLAUDE.md
 .claude/
+dev_notes/

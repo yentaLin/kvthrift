@@ -21,8 +21,11 @@ hint_done marks a finished task: return probability 0, so it goes first and is n
 In the 8B agent pilot without this, a long conversation was restored and released again
 about a second later, three times.
 
-Volatile: park_idle makes idle KV purgeable.  It still counts as resident until purged, so the
-release rules are unchanged; a VOLATILE column is released whole.
+Release to purgeable (release_to_volatile, 2026-12-03): the release keeps KVThrift's decisions but
+does not free the memory.  A "store" column is made purgeable and its SSD copy written from there;
+a "drop" column is made purgeable with no copy.  If macOS purges it, the result is exactly
+KVThrift's (read the copy / recompute); if it returns first, it is copied back from memory.
+Needs kv.volatile_free (purgeable bytes count as free, see engine/kv_state.py).
 """
 
 import time
@@ -40,7 +43,7 @@ class ThriftPolicy:
                  budget: str = "adaptive", victim_order: str = "value", admission: str = "value",
                  use_q8: bool = False, q8_hot_p: float = 0.5, clock=None,
                  probation: bool = False, max_recompute_s: float = None, store_fmt: str = "f16",
-                 protect_s: float = None, max_pass_s: float = None, volatile_idle_s: float = None):
+                 protect_s: float = None, max_pass_s: float = None, release_to_volatile: bool = False):
         assert budget in ("adaptive", "fixed") and victim_order in ("value", "lru")
         assert admission in ("value", "always", "never")
         self.monitor = monitor or PressureMonitor()
@@ -60,7 +63,7 @@ class ThriftPolicy:
         # protect_s: see the module docstring.  max_pass_s: main-thread time cap of one release
         #   pass; what is left is released by the next maintain() (needs kv.async_io to pay off).
         self.protect_s, self.max_pass_s = protect_s, max_pass_s
-        self.volatile_idle_s = volatile_idle_s
+        self.release_to_volatile = release_to_volatile
         self.hints = {}              # ctx_id -> protected until (application said: waiting for a tool)
         self.done = set()            # ctx_ids the application said are finished
         self.fixed_budget = max_idle_kv_bytes
@@ -129,8 +132,6 @@ class ThriftPolicy:
         if need <= 0:
             if hasattr(self.controller, "released"):
                 self.controller.released(0)
-            if self.volatile_idle_s is not None:
-                self.park_idle(engine, now, self.volatile_idle_s, exclude=keep)
             return None
         stats = self.release(engine, need, now, reversible_only=(stage == "reversible"), exclude=keep)
         if hasattr(self.controller, "released"):
@@ -254,13 +255,20 @@ class ThriftPolicy:
                 dropped_s[r] + cand.c <= self.max_recompute_s for r in col.refs
             )
             can_drop = can_drop and cand.p * cand.c / cand.resident < theta
+            to_volatile = self.release_to_volatile and kv.can_park(col)
             if cand.action == "drop" and can_drop:
                 for r in col.refs:
                     dropped_s[r] += cand.c
-                core.apply("drop", col, stats=stats)
+                core.apply("park" if to_volatile else "drop", col, stats=stats)
                 continue
             storing = cand.action in ("drop", "store")
             if storing and (cand.p * cand.r + cand.W) / cand.resident >= theta:
+                continue
+            if (to_volatile and cand.action == "store"
+                    and (cand.unbacked == 0 or self.write_budget.can_write(cand.unbacked))):
+                core.apply("park", col, stats=stats)       # the whole column, freed at once
+                for layer in range(core.n_layers):
+                    core.apply("backup_volatile", col, layer, stats)
                 continue
             denied = False
             whole = any(e.state == KVState.VOLATILE for e in col.entries)
@@ -288,26 +296,6 @@ class ThriftPolicy:
                 for r in col.refs:
                     dropped_s[r] += cand.c
                 core.apply("drop", col, stats=stats)
-
-
-    def park_idle(self, engine, now: float, idle_s: float, max_bytes: float = float("inf"),
-                  exclude=frozenset()) -> SwapStats:
-        """Park columns of conversations idle >= idle_s, longest idle first, up to ~max_bytes."""
-        kv, stats, moved = engine.kv, SwapStats(), 0
-        started = time.perf_counter()
-        for ctx in sorted(kv.contexts.values(), key=lambda c: c.last_used):
-            if moved >= max_bytes:
-                break
-            if ctx.running or now - ctx.last_used < idle_s or self.protected(ctx, now):
-                continue
-            cols = [c for c in ctx.columns if id(c) not in exclude and kv.can_park(c)
-                    and all(not kv.contexts[r].running and now - kv.contexts[r].last_used >= idle_s
-                            for r in c.refs)]
-            if cols:
-                moved += kv.park_columns(cols)
-                stats.parked_cols += len(cols)
-        stats.pass_s = time.perf_counter() - started
-        return stats
 
 
 class MzFixedStepPolicy:

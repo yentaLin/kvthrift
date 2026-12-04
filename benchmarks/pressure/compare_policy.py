@@ -1,6 +1,6 @@
 """Paired comparison of release policies on real-workload runs.
 
-    python -m benchmarks.pressure.compare_policy [results/pressure/policy]
+    python -m benchmarks.pressure.compare_policy [results/runs/pressure/policy]
 
 Reads every run_real run under the path.  Runs with the same seed, rep and setting (other app,
 think time) form a group, one run per policy (none, deficit, watermark, ttx, ...).  Inside a group
@@ -9,7 +9,7 @@ starting one batch early help?).  Each run is cut at its safety stop (or at the 
 pressure window); a comparison uses the seconds both runs lasted ("common window"), because the
 run without a rule may stop earlier.
 
-Writes results/<UTC>_1a_policy_compare/ with
+Writes results/reports/<UTC>_1a_policy_compare/ with
     runs.csv     one row per run (whole window)
     paired.csv   one row per comparison and metric: a, b, a - b (common window)
     fig_policy.png   avail, victim returns and the other app's touches over time, one column per group
@@ -36,7 +36,7 @@ import pandas as pd
 from . import dataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import PROFILES, RESULTS
+from benchmarks.paths import PROFILES, REPORTS, RUNS
 COLORS = {"none": "#9AA3AE", "deficit": "#2B63C9", "watermark": "#2B63C9", "ttx": "#E07B39", "dynamic": "#E07B39"}
 SHOW = ["s_below_reserve", "s_below_floor", "min_avail_mib", "swap_written_mib", "slow_returns_p99_over_1ms",
         "slow_returns_after_app", "s_below_reserve_after_app", "swap_written_after_app_mib", "return_slow_touches", "return_max_us", "harm_onsets", "app_rounds_p99_over_1ms", "app_p99_max_us",
@@ -96,9 +96,9 @@ def run_frames(d):
 WORKLOAD_KEYS = ["model", "active", "max_conv_tokens", "think", "think_s", "think_scale", "think_min_s", "think_max_s",
                  "think_draw", "app", "app_mib", "app_rate_mibps", "app_start_s", "app_episodes", "app_close", "app_hold_s", "app_off_s",
                  "victim", "victim_mib", "victim_data", "cold_mib", "cold_every_s", "baseline_s", "window_s",
-                 "recovery_s", "max_swapout_mib", "clear_cache", "return_convs", "return_tokens", "return_delay_s", "return_build_s",
+                 "recovery_s", "max_swapout_mib", "max_write_gb", "clear_cache", "return_convs", "return_tokens", "return_delay_s", "return_build_s",
                  "workload", "agents", "agent_min_steps", "agent_max_steps", "agent_max_tokens", "tool_delay_scale", "gen_cap"]
-DEFAULTS = {"workload": "wildchat", "think_draw": "sequence", "app_episodes": 1, "app_close": False, "return_convs": 0, "return_build_s": 0.0, "clear_cache": True, "engine": "engine"}   # runs older than these options
+DEFAULTS = {"workload": "wildchat", "think_draw": "sequence", "app_episodes": 1, "app_close": False, "return_convs": 0, "return_build_s": 0.0, "clear_cache": True, "engine": "engine", "max_write_gb": 5.0}   # runs older than these options
 
 
 def workload(s) -> tuple:
@@ -137,8 +137,18 @@ def policy_label(s) -> str:
         extra.append(f"admission {s['admission']}")
     if s.get("transient_per_token_mib"):
         extra.append(f"T {s['transient_per_token_mib']:g}/token")
-    if s.get("volatile_idle_s") is not None:
+    if s.get("release_to_volatile"):
         extra.append("volatile")
+    if s.get("avail_signal", "free_inactive") != "free_inactive":
+        extra.append(f"signal {s['avail_signal']}")
+    if s.get("return_history"):
+        extra.append("history")
+    if s.get("fixed_kv_mib"):
+        extra.append(f"fixed KV {s['fixed_kv_mib']:g} MiB")
+    if s.get("write_budget_gb"):
+        extra.append(f"write budget {s['write_budget_gb']:g} GB")
+    if s.get("compression", "none") != "none":
+        extra.append(f"compression {s['compression']}")
     for k, d in (("reserve_mib", 1024.0), ("floor_frac", 0.10), ("transient_mib", 512.0), ("batch_mib", 192.0)):
         if p not in ("none", "vllm-metal", "mzcache") and k in s and s[k] != d:
             extra.append(f"{k} {s[k]:g}")
@@ -413,8 +423,8 @@ def figure(out, groups):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("paths", nargs="*", default=[os.path.join(RESULTS, "pressure", "policy")])
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("paths", nargs="*", default=[os.path.join(RUNS, "pressure", "policy")])
+    ap.add_argument("--out-root", default=str(REPORTS))
     ap.add_argument("--slo-k-ttft", type=float, default=SLO["k_ttft"])
     ap.add_argument("--slo-base-s", type=float, default=SLO["base_s"])
     ap.add_argument("--slo-tpot-ms", type=float, default=SLO["tpot_ms"])

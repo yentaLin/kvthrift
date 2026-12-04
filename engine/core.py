@@ -68,7 +68,10 @@ class MzCore:
 
     def _apply(self, op: str, col, layer: int, stats: SwapStats) -> SwapStats:
         if op == "park":
-            stats.parked_cols += 1 if self.kv.park_columns([col]) else 0
+            moved = self.kv.park_columns([col])
+            stats.parked_cols += 1 if moved else 0
+            if self.kv.volatile_free:      # release to purgeable: the bytes now count as free
+                stats.freed_bytes += moved
             return stats
         if op == "drop":
             freed = self.kv.drop_column(col)
@@ -78,7 +81,8 @@ class MzCore:
         if op == "store_q8":           # compress, then write the 8-bit file (one job with kv.async_io)
             results = self.kv.store_q8_chunk(col, layer)
         else:
-            results = [(self.kv.compress_chunk if op == "compress" else self.kv.store_chunk)(col, layer)]
+            fn = {"compress": self.kv.compress_chunk, "backup_volatile": self.kv.backup_volatile}.get(op, self.kv.store_chunk)
+            results = [fn(col, layer)]
         for freed, written, kind in results:
             stats.freed_bytes += freed
             stats.written_bytes += written

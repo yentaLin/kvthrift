@@ -10,7 +10,7 @@ Run from the repository root:
 
     python -m benchmarks.pressure.run_real --rep 1
     python -m benchmarks.pressure.run_real --policy deficit --victim idle-return --seed 1 \
-        --out-root results/pressure/policy                      the paired test
+        --out-root results/runs/pressure/policy                      the paired test
 
 --policy deficit applies the MiB-deficit rule before every engine turn (llm_load.DeficitRule);
 --policy none only logs what it would have asked for.  --policy watermark / ttx use the batch rule
@@ -22,15 +22,17 @@ window (app.csv: its own touch latency).  A plateau is a ramp with a smaller --a
 --victim idle-return holds a small region
 that is touched all the time plus a --cold-mib region revisited every 10 s (victim.py).
 
-Output: results/pressure/real/<UTC time>_1a_real_llm_<model>_s<seed>_r<rep>/ with the same
+Output: results/runs/pressure/real/<UTC time>_1a_real_llm_<model>_s<seed>_r<rep>/ with the same
 files as a control run (meta.json, signals.csv, victim.csv, touches.csv, pressure.csv,
 phases.csv), so dataset.load_run, freeze and confirm read it unchanged (shape "llm"), plus
 llm.csv (one row per engine turn) and llm_stderr.log.
 
 Safety is the control runs': the window stops when the level reaches critical, when more than
---max-swapout-mib has been swapped out since the sampler's first row, or when the sampler has
+--max-swapout-mib has been swapped out since the sampler's first row (--swap-stop-from start) or since
+the other app opened (--swap-stop-from app), or when the sampler has
 been silent for 2 s; the engine is then sent SIGTERM (SIGKILL after 5 s), and labels stop there.
-Runs that start with more than --valid-swap-gib of swap in use are kept but marked valid: false.
+Runs that start with more than --valid-swap-gib (or less than --min-swap-gib) of swap in use are kept
+but marked valid: false.  The warm-start condition (scripts/configs/relief_warm.env) uses 1.0-2.5 GiB.
 This run takes longer than 2 minutes: you launch it.
 """
 
@@ -51,7 +53,7 @@ from engine import osmem
 from .run_control import MiB, SamplerTail, git, machine_state, on_ac, stop_child, wait_ready
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS, ROOT
+from benchmarks.paths import ROOT, RUNS
 
 
 VLLM_BIN = os.path.join(ROOT, "..", "vllm-metal", ".venv-vllm-metal", "bin", "vllm")
@@ -146,10 +148,16 @@ def main():
     ap.add_argument("--vllm-port", type=int, default=8000)
     ap.add_argument("--vllm-max-model-len", type=int, default=8448)
     ap.add_argument("--server-cmd", default=None, help="exact `vllm serve ...` line (overrides the three options above)")
-    ap.add_argument("--volatile-idle-s", type=float, default=None,
-                    help="batch policies: park idle KV as VOLATILE (llm_load.BatchController); default off")
-    ap.add_argument("--volatile-band-mib", type=float, default=float("inf"))
-    ap.add_argument("--volatile-max-mib", type=float, default=512.0)
+    ap.add_argument("--return-history", action="store_true", help="return model uses each conversation's reuse count")
+    ap.add_argument("--fixed-kv-mib", type=float, default=None, help="fixed KV budget instead of the watermark (RQ1)")
+    ap.add_argument("--avail-signal", choices=["free_inactive", "conservative"], default="free_inactive",
+                    help="watermark's available memory (llm_load.py)")
+    ap.add_argument("--write-budget-gb", type=float, default=None,
+                    help="release policy's SSD write budget for every watermark arm (llm_load.py); hard cap stays --max-write-gb")
+    ap.add_argument("--compression", choices=["none", "q8"], default="none",
+                    help="q8: 8-bit compression in RAM before the SSD, in mzCache's order (llm_load.py)")
+    ap.add_argument("--release-to-volatile", action="store_true",
+                    help="batch policies: releases make KV purgeable instead of freeing it (llm_load.BatchController)")
     ap.add_argument("--mz-step-warn", type=float, default=0.15)
     ap.add_argument("--mz-step-critical", type=float, default=0.25)
     ap.add_argument("--protect-s", type=float, default=0.0)
@@ -181,10 +189,15 @@ def main():
     ap.add_argument("--window-s", type=float, default=480.0)
     ap.add_argument("--recovery-s", type=float, default=20.0)
     ap.add_argument("--max-swapout-mib", type=float, default=1024.0)
+    ap.add_argument("--swap-stop-from", choices=["start", "app"], default="start",
+                    help="count --max-swapout-mib from the start of the window, or from when the other app opens "
+                         "(so swap from the workload's own start-up, e.g. building the long conversations, does not "
+                         "decide whether a policy survives the app)")
     ap.add_argument("--max-write-gb", type=float, default=5.0)
     ap.add_argument("--valid-swap-gib", type=float, default=1.0)
+    ap.add_argument("--min-swap-gib", type=float, default=0.0, help="warm start: at least this much swap in use")
     ap.add_argument("--load-timeout-s", type=float, default=300.0)
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure", "real"))
+    ap.add_argument("--out-root", default=os.path.join(RUNS, "pressure", "real"))
     ap.add_argument("--allow-battery", action="store_true")
     a = ap.parse_args()
     if a.victim_mib is None:
@@ -216,19 +229,22 @@ def main():
         vtag += f"_agents{a.agents}"
     elif a.think != "none":
         vtag += f"_think{a.think}"
-    ptag = a.policy + ("_volatile" if a.volatile_idle_s is not None else "")
+    ptag = a.policy + ("_volatile" if a.release_to_volatile else "") + ("_q8" if a.compression == "q8" else "") \
+        + (f"_wb{a.write_budget_gb:g}" if a.write_budget_gb else "") \
+        + ("_hist" if a.return_history else "") + ("_cons" if a.avail_signal == "conservative" else "") + (f"_fixed{a.fixed_kv_mib:g}" if a.fixed_kv_mib else "")
     name = f"{ts}_1a_real_llm_{tag}_{ptag}_s{a.seed}_{vtag}_r{a.rep}"
     run = os.path.join(a.out_root, name)
     os.makedirs(run)
     start_state = machine_state()
-    ok = start_state["swap_used_mib"] <= a.valid_swap_gib * 1024
+    ok = a.min_swap_gib * 1024 <= start_state["swap_used_mib"] <= a.valid_swap_gib * 1024
     settings = {**vars(a), "shape": "llm", "method": "wildchat", "target_frac": None}
     meta = {"name": name, "experiment": "1a_real", "settings": settings,
             "commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
             "boot": subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True).stdout.strip(),
             "machine": {"total_mib": osmem.total_memory() / MiB, "page_size": osmem.PAGE},
             "start_state": start_state, "valid": ok,
-            "invalid_reasons": [] if ok else [f"swap in use at start {start_state['swap_used_mib']:.0f} MiB > {a.valid_swap_gib} GiB"],
+            "invalid_reasons": [] if ok else [f"swap in use at start {start_state['swap_used_mib']:.0f} MiB outside "
+                                              f"{a.min_swap_gib}-{a.valid_swap_gib} GiB"],
             "dataset": "allenai/WildChat (public), non-toxic conversations with >= 3 turns and >= 8000 characters"}
     print(f"run: {run}")
     if not ok:
@@ -297,9 +313,12 @@ def main():
                                    "--transient-per-token-mib", str(a.transient_per_token_mib),
                                    "--mz-step-warn", str(a.mz_step_warn), "--mz-step-critical", str(a.mz_step_critical)]
                                   + (["--tiers"] if a.tiers else []) + (["--allow-weights"] if a.allow_weights else [])
-                                  + (["--volatile-idle-s", str(a.volatile_idle_s), "--volatile-band-mib",
-                                      str(a.volatile_band_mib), "--volatile-max-mib", str(a.volatile_max_mib)]
-                                     if a.volatile_idle_s is not None else [])
+                                  + (["--release-to-volatile"] if a.release_to_volatile else [])
+                                  + ["--compression", a.compression]
+                                  + (["--write-budget-gb", str(a.write_budget_gb)] if a.write_budget_gb else [])
+                                  + (["--return-history"] if a.return_history else [])
+                                  + ["--avail-signal", a.avail_signal]
+                                  + (["--fixed-kv-mib", str(a.fixed_kv_mib)] if a.fixed_kv_mib else [])
                                   + ["--return-convs", str(a.return_convs), "--return-tokens", str(a.return_tokens),
                                     "--return-delay-s", str(a.return_delay_s), "--return-build-s", str(a.return_build_s), "--app-events", os.path.join(run, "app_events.csv")]
                                   + ["--workload", a.workload, "--agents", str(a.agents), "--agent-min-steps", str(a.agent_min_steps),
@@ -332,6 +351,7 @@ def main():
         engine.stdin.write("go\n")
         engine.stdin.flush()
         reason, t_end = None, time.monotonic() + a.window_s
+        swapped_at_app = None
         t_app = t_end - a.window_s + a.app_start_s if a.app != "none" else None
         while time.monotonic() < t_end:
             if t_app is not None and app is None and time.monotonic() >= t_app:
@@ -342,6 +362,8 @@ def main():
                                         "--out", os.path.join(run, "app.csv")] + (["--close"] if a.app_close else []),
                                        cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
                 meta["app_pid"] = int(wait_ready(app, "app").split()[1])
+                swapped_at_app = tail.swapped_out_mib()
+                meta["swapped_out_at_app_mib"] = swapped_at_app
                 phase("app")
             time.sleep(0.25)
             level = osmem.pressure_level()
@@ -354,8 +376,12 @@ def main():
                          "swap_growth_mib": osmem.swap_used(default=-1) / MiB - swap0})
             if level >= 4:
                 reason = "critical pressure level"
-            elif swapped > a.max_swapout_mib:
+            elif a.swap_stop_from == "start" and swapped > a.max_swapout_mib:
                 reason = f"swapped out {swapped:.0f} MiB > {a.max_swapout_mib:.0f} MiB since the run started"
+            elif (a.swap_stop_from == "app" and swapped_at_app is not None
+                  and swapped - swapped_at_app > a.max_swapout_mib):
+                reason = (f"swapped out {swapped - swapped_at_app:.0f} MiB > {a.max_swapout_mib:.0f} MiB "
+                          f"since the app opened")
             elif tail.silent_s() > 2.0:
                 reason = f"sampler wrote no row for {tail.silent_s():.1f} s: swap-out cannot be checked"
             elif not running:

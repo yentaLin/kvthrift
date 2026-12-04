@@ -1,7 +1,7 @@
 """Real memory pressure for 1a: our MLX engine serving WildChat conversations.
 
     python -m benchmarks.pressure.llm_load --model mlx-community/Llama-3.1-8B-Instruct-4bit \\
-        --out results/pressure/real/<run>/llm.csv
+        --out results/runs/pressure/real/<run>/llm.csv
 
 WildChat (allenai/WildChat, public) conversations are replayed in the engine with no release
 policy, so every conversation's KV stays resident and memory use grows with real text.
@@ -98,10 +98,12 @@ class ReleaseLog:
     writes one row per conversation it changed to releases.csv:
         t_mono, ctx, freed_mib, to_ssd_mib, dropped_mib (what this call did to it),
         resident_mib, stored_mib, dropped_total_mib, full_mib (its state afterwards)
+        shared_freed_mib: the part of freed_mib in columns other conversations also hold (shared
+        prefix); a shared column released once appears in the row of every conversation holding it
     The checks log only how many conversations a release touched; this says which, when and how much."""
 
     FIELDS = ["t_mono", "ctx", "freed_mib", "to_ssd_mib", "dropped_mib", "resident_mib", "stored_mib",
-              "dropped_total_mib", "full_mib"]
+              "dropped_total_mib", "full_mib", "shared_freed_mib"]
 
     def __init__(self, eng, policy, method: str, path: str):
         self.eng, self.f = eng, open(path, "w", newline="")
@@ -113,6 +115,8 @@ class ReleaseLog:
         def wrapped(*args, **kw):
             kv = self.eng.kv
             before = {cid: ctx_state_mib(kv, c) for cid, c in kv.contexts.items()}
+            shared = lambda c: sum(kv.col_resident_bytes(x) for x in c.columns if len(x.refs) > 1) / 2**20
+            sh_before = {cid: shared(c) for cid, c in kv.contexts.items()}
             out = orig(*args, **kw)
             t = time.monotonic()
             for cid, c in kv.contexts.items():
@@ -123,7 +127,8 @@ class ReleaseLog:
                                  "to_ssd_mib": max(0.0, a["stored_mib"] - b["stored_mib"]),
                                  "dropped_mib": max(0.0, a["dropped_mib"] - b["dropped_mib"]),
                                  "resident_mib": a["resident_mib"], "stored_mib": a["stored_mib"],
-                                 "dropped_total_mib": a["dropped_mib"], "full_mib": a["full_mib"]})
+                                 "dropped_total_mib": a["dropped_mib"], "full_mib": a["full_mib"],
+                                 "shared_freed_mib": max(0.0, sh_before.get(cid, 0.0) - shared(c))})
             self.f.flush()
             return out
 
@@ -192,8 +197,11 @@ class BatchController:
     --checks; each turn logs how long ago its conversation was last released (since_release_s), so
     the analysis can count KV read back soon after it was released.
 
-    --volatile-idle-s: when a check releases nothing and M < --volatile-band-mib, idle KV is
-    parked as VOLATILE (at most --volatile-max-mib per check)."""
+    --release-to-volatile: every release makes its columns purgeable instead of freeing them
+    (policy.ThriftPolicy).  avail then counts our purgeable KV as free, because macOS purges it
+    when it needs pages, before it swaps (seed-1 volatile run, 2026-12-03: of 1,735 MiB swapped,
+    89 MiB while we held purgeable KV, and macOS had already purged it then).  avail_os_mib is the
+    plain free + inactive; swap_delta_mib the swap since the previous check, to verify this."""
 
     FIELDS = ["t_mono", "kind", "mode", "ctx", "avail_mib", "own_mib", "need_mib", "M_mib", "r_mibps", "r_slopes", "ttx_s",
               "L_s", "extra_mib", "extra_batches", "base_release_mib", "extra_released_mib", "projected_need_mib", "releasable_mib", "protected_mib",
@@ -203,12 +211,12 @@ class BatchController:
               "stored_cells", "stored_clean_cells", "dropped_cols", "write_price_s_per_gib",
               "kv_resident_after_mib", "kv_full_mib", "kv_stored_mib", "kv_dropped_mib",
               "transient_mib", "weights_deferred_mib",
-              "kv_volatile_mib", "parked_cols", "park_s", "volatile_purged_cols"]
+              "kv_volatile_mib", "parked_cols", "park_s", "volatile_purged_cols",
+              "avail_os_mib", "swap_delta_mib"]
 
     def __init__(self, eng, signals: str, policy: str, checks_path: str, protect_s: float = 0.0,
                  victim_order: str = "lru", admission: str = "always", survival=None, write_budget=None,
-                 volatile_idle_s: float = None, volatile_band_mib: float = float("inf"),
-                 volatile_max_mib: float = 512.0, **kw):
+                 release_to_volatile: bool = False, **kw):
         from policy.policy import ThriftPolicy
         from .run_control import SamplerTail
         self.eng, self.tail = eng, SamplerTail(signals)
@@ -218,7 +226,11 @@ class BatchController:
         # store (the default), or KVThrift's block value (victim_order / admission "value")
         self.policy = ThriftPolicy(0, budget="fixed", admission=admission, victim_order=victim_order,
                                    survival=survival, write_budget=write_budget,
-                                   protect_s=protect_s if protect_s > 0 else None)
+                                   protect_s=protect_s if protect_s > 0 else None,
+                                   release_to_volatile=release_to_volatile)
+        self.release_to_volatile = release_to_volatile
+        eng.kv.volatile_free = release_to_volatile
+        self.prev_swapouts = None
         self.policy.attach(eng)
         self.last_release = {}                    # ctx_id -> time.monotonic() of the last release that hit it
         self.prev_w_out = 0.0                     # weights out at the previous check: a drop means they came back
@@ -227,8 +239,8 @@ class BatchController:
         self.w = csv.DictWriter(self.log, fieldnames=self.FIELDS)
         self.w.writeheader()
         self.decode_s = 0.0                       # last turn's time after the first token
-        self.volatile_idle_s, self.volatile_band_mib = volatile_idle_s, volatile_band_mib
-        self.volatile_max_mib = volatile_max_mib
+        self.fixed_kv_mib = None                  # set by main for the fixed-budget ablation
+        self.avail_signal = "free_inactive"       # set by main: "conservative" counts only file-backed inactive pages
 
     def turn_s(self, new_tokens: int) -> float:
         """Expected time to the next safe point if a turn with new_tokens starts now."""
@@ -243,9 +255,22 @@ class BatchController:
         page = int(row["page_size"])
         if self.rule is None:
             self.rule = BatchRule(self.policy_name, int(row["total_pages"]) * page / 2**20, **self.kw)
-        avail = (int(row["free_count"]) + int(row["inactive_count"])) * page / 2**20
+        inactive = int(row["inactive_count"])
+        if self.avail_signal == "conservative" and row.get("external_page_count") not in (None, ""):
+            # only file-backed inactive pages can be dropped without a write; inactive anonymous pages
+            # must be compressed or swapped (2026-12-03: 'free + inactive' stayed above the line while
+            # macOS swapped 1.6 GiB in the value-order seed 1 run)
+            inactive = min(inactive, int(row["external_page_count"]))
+        avail = (int(row["free_count"]) + inactive) * page / 2**20
+        avail_os = avail
         kv = self.eng.kv
         purged = kv.refresh_volatile() if kv.regions else 0
+        swapouts = int(row["swapouts"]) if row.get("swapouts") not in (None, "") else None
+        swap_delta = (0.0 if swapouts is None or self.prev_swapouts is None
+                      else max(0, swapouts - self.prev_swapouts) * page / 2**20)
+        self.prev_swapouts = swapouts
+        if self.release_to_volatile:
+            avail += kv.volatile_bytes() / 2**20  # purgeable: macOS takes it when it needs pages
         w_loaded, w_out = self.weights_mib()
         reloaded = max(0.0, self.prev_w_out - w_out)
         if reloaded > 0:                          # a turn brought weight layers back: no new unload for a while
@@ -269,6 +294,8 @@ class BatchController:
             # the turn about to run needs every weight layer: unloading now only makes it reload them at
             # once.  Weights are unloaded at idle checks only; the turn check releases KV.
             out["weights_deferred_mib"], out["weights_mib"] = out["weights_mib"], 0.0
+        if self.fixed_kv_mib is not None:         # fixed budget: ignore the watermark, cap our own KV
+            out["release_mib"] = min(releasable, max(0.0, kv.resident_bytes() / 2**20 - self.fixed_kv_mib))
         if out.get("include_protected"):          # level 3: only the running conversation is kept
             exclude = running
         if out.get("whole_conversations"):        # level 2: round up to whole conversations
@@ -281,6 +308,7 @@ class BatchController:
             out.update(freed_mib=st.freed_bytes / 2**20, written_mib=st.written_bytes / 2**20,
                        release_s=time.perf_counter() - t0)
             out.update(stored_cells=st.stored, stored_clean_cells=st.stored_clean, dropped_cols=st.dropped_cols,
+                       parked_cols=st.parked_cols,
                        write_price_s_per_gib=self.policy.write_budget.shadow_price() * 2**30)
             if out.get("extra_batches"):          # what the trend actually freed beyond the watermark's share
                 out["extra_released_mib"] = max(0.0, out["freed_mib"] - out["base_release_mib"])
@@ -298,12 +326,8 @@ class BatchController:
             out.update(weights_unloaded_mib=freed / 2**20, unload_s=time.perf_counter() - t0,
                        weights_out_mib=self.weights_mib()[1])
             changed = changed or freed > 0
-        out.update(parked_cols=0, park_s=0.0, volatile_purged_cols=purged)
-        if (self.volatile_idle_s is not None and out["release_mib"] <= 0
-                and out["M_mib"] < self.volatile_band_mib):
-            st = self.policy.park_idle(self.eng, time.time(), self.volatile_idle_s,
-                                       max_bytes=self.volatile_max_mib * 2**20, exclude=frozenset(exclude))
-            out.update(parked_cols=st.parked_cols, park_s=st.pass_s)
+        out.update(parked_cols=out.get("parked_cols", 0), park_s=0.0, volatile_purged_cols=purged, avail_os_mib=avail_os,
+                   swap_delta_mib=swap_delta)
         if changed:
             self.rule.released()
         self.prev_w_out = self.weights_mib()[1]
@@ -411,7 +435,10 @@ class MzController:
     (back to normal re-arms it); what it owes is released from the least recently used conversation,
     each conversation's cells rear layers first.  Differences from mzCache, kept the same as our
     policies so the comparison is about when and how much: KV is written to the SSD as FP16 (engine
-    compression "none": no 8-bit compression in memory), and weights stay resident.  It is run where
+    compression "none": no 8-bit compression in memory), and weights stay resident.  With --compression q8
+    (strategy mzcache_full) releases follow mzCache's own order instead: 8-bit in RAM first, then the SSD;
+    weights still stay resident (the engine serves turns back to back, so unloaded weights would be
+    reloaded by the next turn).  It is run where
     the engine itself runs maintenance (after every turn) and at the idle checks while every
     conversation thinks.  Each run is logged to --checks with the batch controller's columns."""
 
@@ -468,29 +495,36 @@ class MzController:
 def kvthrift_parts(a) -> dict:
     """KVThrift's return model and write budget for value-based block choice.
 
-    The return model is fitted to the gaps this replay actually uses: the WildChat gaps ("eval" half,
-    as make_think) times --think-scale, clipped to [--think-min-s, --think-max-s]; the share of
-    conversations that end comes from the same file.  The horizon H is the KVThrift default (1800 s
+    The return model is fitted to the WildChat gaps ("eval" half, as make_think) times --think-scale,
+    raised to --think-min-s but NOT clipped at --think-max-s: only the replay's think times are capped.
+    Until 2026-12-03 the model was also clipped at --think-max-s (60 s), so it held that no conversation
+    ever returns after 60 s idle (p = 0) although 18% of the scaled gaps are longer; KVThrift then dropped
+    the long conversations whenever they were released after > 60 s idle (warm seeds 1-2: 9.5 and 21 s
+    return TTFT).  The share of conversations that end comes from the same file.  The horizon H is the KVThrift default (1800 s
     of real time) times the same scale.  The write budget holds --max-write-gb for this run (the
     agent replay did the same), so writing gets dearer as the run's SSD cap comes closer."""
+    from policy.write_budget import WriteBudget
+    budget = WriteBudget(bytes_per_day=(a.write_budget_gb or a.max_write_gb) * 1e9)
     if a.victim_order != "value" and a.admission != "value":
-        return {}
+        # store all / drop all: a budget only with --write-budget-gb (RQ3 sweep); past it they drop
+        return {"write_budget": budget} if a.write_budget_gb else {}
     import json
     from policy.survival import SurvivalModel
-    from policy.write_budget import WriteBudget
     if getattr(a, "_agents", None):           # agents: fit to the tool times of the trajectories NOT replayed
         gaps, n = agent_trace.heldout_gaps(0, a._test_issues, a.tool_delay_scale)   # one frozen model for all seeds
         m = SurvivalModel(horizon_s=180.0, min_samples=1)
         m.gaps = sorted(gaps)
         m.n_ended = n
-        return {"survival": m, "write_budget": WriteBudget(bytes_per_day=a.max_write_gb * 1e9)}
+        return {"survival": m, "write_budget": budget}
     g = json.load(open(GAPS))["eval"]
     scale = a.think_scale if a.think == "wildchat" else 1.0
     lo, hi = (a.think_min_s, a.think_max_s) if a.think == "wildchat" else (0.0, float("inf"))
     m = SurvivalModel(horizon_s=1800.0 * scale, min_samples=1)
-    m.gaps = sorted(min(hi, max(lo, x * scale)) for x in g["gaps"])
+    m.gaps = sorted(max(lo, x * scale) for x in g["gaps"])
     m.n_ended = g["n_ended"]
-    return {"survival": m, "write_budget": WriteBudget(bytes_per_day=a.max_write_gb * 1e9)}
+    if a.return_history:   # per-conversation reuse count (survival.py; fitted by benchmarks/sim/return_history.py)
+        m.reuse_k, m.pi0_first, m.pi0_floor = 0.90, 0.488, 0.195
+    return {"survival": m, "write_budget": budget}
 
 
 def make_think(a):
@@ -571,13 +605,27 @@ def main():
                     help="batch policies: which KV block goes first; value = KVThrift's block value")
     ap.add_argument("--admission", choices=["always", "value", "never"], default="always",
                     help="batch policies: always write to the SSD, never (drop: recompute on return), or KVThrift value")
-    ap.add_argument("--volatile-idle-s", type=float, default=None,
-                    help="batch policies: park KV of conversations idle this long as VOLATILE (purgeable); default off")
-    ap.add_argument("--volatile-band-mib", type=float, default=float("inf"),
-                    help="park only while the margin above the line is below this (default: always)")
-    ap.add_argument("--volatile-max-mib", type=float, default=512.0, help="park at most this much per check")
+    ap.add_argument("--release-to-volatile", action="store_true",
+                    help="batch policies: releases make KV purgeable instead of freeing it (BatchController)")
     ap.add_argument("--mz-step-warn", type=float, default=0.15, help="mzcache: share of the full KV owed at warning")
     ap.add_argument("--mz-step-critical", type=float, default=0.25, help="mzcache: share owed at critical")
+    ap.add_argument("--return-history", action="store_true",
+                    help="return model uses each conversation's reuse count (pi0 falls with R; reuse_k 0.90, "
+                         "floor 0.195, first 0.488 fitted on WildChat by benchmarks/sim/return_history.py)")
+    ap.add_argument("--avail-signal", choices=["free_inactive", "conservative"], default="free_inactive",
+                    help="watermark's available memory: free + inactive (default), or free + file-backed inactive "
+                         "only (conservative: inactive anonymous pages are not free)")
+    ap.add_argument("--fixed-kv-mib", type=float, default=None,
+                    help="RQ1 ablation: release whenever our resident KV exceeds this fixed size, whatever the "
+                         "system's memory (a fixed KV budget instead of the watermark)")
+    ap.add_argument("--write-budget-gb", type=float, default=None,
+                    help="SSD write budget of the release policy, for every watermark arm (RQ3 sweep): once it is "
+                         "spent a released column is dropped instead of written.  Default: --max-write-gb, and only "
+                         "for the value arms.  --max-write-gb stays the hard safety cap")
+    ap.add_argument("--compression", choices=["none", "q8"], default="none",
+                    help="q8: releases follow mzCache's order (core.ladder): each layer's front columns are compressed to "
+                         "8-bit and stay in RAM, the rest go to the SSD (ratio from the device profile); "
+                         "compressed cells go to the SSD only when that is not enough")
     ap.add_argument("--allow-weights", action="store_true", help="level 3 may unload weight layers (needs --tiers)")
     ap.add_argument("--resume-wait-s", type=float, default=30.0, help="after unloading weights, wait at most this long for room")
     ap.add_argument("--signals", default=None, help="the sampler's signals.csv (needed to log or apply the deficit rule)")
@@ -621,7 +669,7 @@ def main():
     try:
         prof = load_profile(os.path.join(PROFILES, f"device_profile_{a.model.split('/')[-1]}.json"))
         eng = MacKVEngine(a.model, store_dir=store, profile=prof, auto_profile=prof is None,
-                       manage_weights=a.allow_weights)    # weight layers can be unloaded (and reloaded per turn)
+                       manage_weights=a.allow_weights, compression=a.compression)    # weight layers can be unloaded (and reloaded per turn)
         eng.kv.write_limit_bytes = int(a.max_write_gb * 1e9)
         agentic = agent_trace.workload(a, eng.tokenizer)
         if agentic:
@@ -642,8 +690,10 @@ def main():
                                    batch_mib=a.batch_mib, reclaim_mibps=a.reclaim_mibps, r_floor_mibps=a.r_floor_mibps,
                                    protect_s=a.protect_s, slopes=a.r_slopes, tiers=a.tiers,
                                    allow_weights=a.allow_weights, victim_order=a.victim_order, admission=a.admission,
-                                   volatile_idle_s=a.volatile_idle_s, volatile_band_mib=a.volatile_band_mib,
-                                   volatile_max_mib=a.volatile_max_mib, **kvthrift_parts(a))
+                                   release_to_volatile=a.release_to_volatile,
+                                   **kvthrift_parts(a))
+            rule.fixed_kv_mib = a.fixed_kv_mib
+            rule.avail_signal = a.avail_signal
         elif a.policy == "mzcache":
             rule = MzController(eng, a.signals, a.checks or os.path.join(os.path.dirname(a.out), "checks.csv"),
                                 step_warn=a.mz_step_warn, step_critical=a.mz_step_critical)

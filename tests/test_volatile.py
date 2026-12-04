@@ -169,16 +169,6 @@ class PolicyFixture(KVFixture):
 
 
 class VolatilePolicyTest(PolicyFixture, unittest.TestCase):
-    def test_park_idle_respects_idle_time_running_and_exclusions(self):
-        self.assertEqual(self.policy.park_idle(self.eng, now=1.0, idle_s=2.0).parked_cols, 0, "not idle long enough")
-        self.ctx.running = True
-        self.assertEqual(self.policy.park_idle(self.eng, now=5.0, idle_s=2.0).parked_cols, 0, "running")
-        self.ctx.running = False
-        st = self.policy.park_idle(self.eng, now=5.0, idle_s=2.0, exclude={id(self.cols[0])})
-        self.assertEqual(st.parked_cols, 1)
-        self.assertIn("c1", self.kv.regions)
-        self.assertNotIn("c0", self.kv.regions)
-
     def test_release_takes_a_volatile_column_whole(self):
         self.kv.park_columns(self.cols)
         st = self.policy.release(self.eng, need=1, now=10.0)   # one byte asked: the whole first column goes
@@ -197,7 +187,7 @@ class VolatilePolicyTest(PolicyFixture, unittest.TestCase):
 
 
 class BatchControllerVolatileTest(PolicyFixture, unittest.TestCase):
-    """The relief experiment's controller: parks above the line, releases below it."""
+    """The relief experiment's controller with VOLATILE columns present."""
 
     def controller(self, free_mib, **kw):
         from benchmarks.pressure.llm_load import BatchController
@@ -208,19 +198,9 @@ class BatchControllerVolatileTest(PolicyFixture, unittest.TestCase):
             f.write(f"{page},{(16 << 30) // page},{(free_mib << 20) // page},0\n")
         self.eng.weights = None
         c = BatchController(self.eng, sig, "watermark", os.path.join(self.dir.name, "checks.csv"),
-                               transient_mib=0, volatile_idle_s=2.0, **kw)
+                               transient_mib=0, **kw)
         self.addCleanup(c.log.close)
         return c
-
-    def test_parks_idle_kv_above_the_line(self):
-        out = self.controller(free_mib=8192).check("idle")
-        self.assertEqual(out["release_mib"], 0)
-        self.assertEqual(out["parked_cols"], 2)
-        self.assertEqual(set(self.kv.regions), {"c0", "c1"})
-
-    def test_band_limits_parking_to_near_the_line(self):
-        out = self.controller(free_mib=8192, volatile_band_mib=1024).check("idle")
-        self.assertEqual(out["parked_cols"], 0, "margin far above the band: nothing parked")
 
     def test_below_the_line_releases_instead_of_parking(self):
         self.kv.park_columns(self.cols)
@@ -235,6 +215,69 @@ class BatchControllerVolatileTest(PolicyFixture, unittest.TestCase):
         out = self.controller(free_mib=8192).check("idle")
         self.assertEqual(out["volatile_purged_cols"], 1)
         self.assertEqual(out["own_mib"], L * self.kv.cell_bytes(N) / 2**20)
+
+
+class ReleaseToPurgeableTest(PolicyFixture, unittest.TestCase):
+    """--release-to-volatile: KVThrift's decisions, but released KV stays purgeable."""
+
+    def policy_with(self, admission):
+        self.kv.volatile_free = True
+        pol = ThriftPolicy(0, budget="fixed", admission=admission, survival=NS(p_return=lambda *a, **k: .5),
+                           write_budget=WriteBudget(bytes_per_day=2**40), release_to_volatile=True)
+        pol.attach(self.eng)
+        return pol
+
+    def test_store_decision_keeps_a_purgeable_copy_with_an_ssd_backup(self):
+        st = self.policy_with("always").release(self.eng, need=10**12, now=10.0)
+        full = 2 * L * self.kv.cell_bytes(N)
+        self.assertEqual(st.freed_bytes, full)
+        self.assertEqual(st.written_bytes, full)
+        self.assertEqual(st.parked_cols, 2)
+        self.assertEqual(self.kv.resident_bytes(), 0, "purgeable bytes count as free")
+        self.assertEqual(self.kv.volatile_bytes(), full)
+        self.assertTrue(all(e.state == KVState.VOLATILE and e.backup for c in self.cols for e in c.entries))
+        self.assertTrue(all(r.volatile for r in self.kv.regions.values()))
+        self.kv.regions["c0"].purge()                      # macOS needed the pages: the SSD copy remains
+        self.assertEqual(self.kv.refresh_volatile(), 1)
+        self.assertTrue(all(e.state == KVState.STORED for e in self.cols[0].entries))
+        self.assertTrue(self.kv.reclaim_column(self.cols[1]))   # not purged: back from memory
+        self.same_as_orig(1)
+        self.assertTrue(all(e.state == KVState.RAW and e.backup for e in self.cols[1].entries))
+
+    def test_drop_decision_writes_nothing_and_a_purge_drops(self):
+        st = self.policy_with("never").release(self.eng, need=10**12, now=10.0)
+        self.assertEqual(st.written_bytes, 0)
+        self.assertEqual(st.freed_bytes, 2 * L * self.kv.cell_bytes(N))
+        self.assertEqual(st.dropped_cols, 0, "made purgeable, not dropped")
+        self.kv.regions["c0"].purge()
+        self.kv.refresh_volatile()
+        self.assertTrue(self.cols[0].dropped, "purged without a copy: recompute, as a drop would")
+        self.assertTrue(self.kv.reclaim_column(self.cols[1]))
+        self.same_as_orig(1)
+
+    def test_purgeable_columns_are_not_released_again(self):
+        pol = self.policy_with("always")
+        pol.release(self.eng, need=10**12, now=10.0)
+        self.assertEqual(pol.candidates(self.eng, now=11.0), [], "nothing resident left to release")
+
+    def test_controller_counts_our_purgeable_kv_as_available(self):
+        from benchmarks.pressure.llm_load import BatchController
+        sig = os.path.join(self.dir.name, "signals.csv")
+        page = 16384
+        with open(sig, "w") as f:
+            f.write("page_size,total_pages,free_count,inactive_count,swapouts\n")
+            f.write(f"{page},{(16 << 30) // page},{(8192 << 20) // page},0,0\n")
+        self.eng.weights = None
+        c = BatchController(self.eng, sig, "watermark", os.path.join(self.dir.name, "checks.csv"),
+                            transient_mib=0, admission="always", release_to_volatile=True)
+        self.addCleanup(c.log.close)
+        self.kv.park_columns(self.cols)
+        out = c.check("idle")
+        vol = self.kv.volatile_bytes() / 2**20
+        self.assertGreater(vol, 0)
+        self.assertAlmostEqual(out["avail_mib"] - out["avail_os_mib"], vol)
+        self.assertEqual(out["own_mib"], 0)
+        self.assertEqual(out["swap_delta_mib"], 0)
 
 
 if __name__ == "__main__":

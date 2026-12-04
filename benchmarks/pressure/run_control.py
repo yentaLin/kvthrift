@@ -9,7 +9,7 @@ Run from the repository root:
     python -m benchmarks.pressure.run_control --shape ramp --method random --target-frac 1.0 \\
         --victim-mib 1024 --victim-data mixed --rep 1
 
-Output: results/pressure/<UTC time>_1a_control_<settings>/ with
+Output: results/runs/pressure/<UTC time>_1a_control_<settings>/ with
     meta.json      settings, machine state at start and end, commit, abort reason, validity
     signals.csv    sampler rows (raw counters every 0.25 s)
     victim.csv     victim summary rows;  touches.csv  every touch
@@ -41,9 +41,23 @@ from policy.pressure import available_pages
 from .pressure import INSTANCE_MIB, METHODS, SHAPES, PressureRunner, build_schedule, run_window
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from benchmarks.paths import RESULTS, ROOT
+from benchmarks.paths import ROOT, RUNS
 MiB = 2**20
 MAX_INSTANCES = 48            # 12 GiB: never ask for more than the machine has
+
+
+def disk_bytes_written() -> int:
+    """Bytes written to all disks since boot (IOBlockStorageDriver statistics; no sudo).  Includes swap and
+    every other process, so it is an upper bound to check the engine's own SSD-write counter against
+    (the midterm's NVMe "data units written" check).  -1 if unavailable."""
+    import re
+    import subprocess
+    try:
+        out = subprocess.run(["ioreg", "-c", "IOBlockStorageDriver", "-r", "-w0"], capture_output=True,
+                             text=True, timeout=5).stdout
+        return sum(int(x) for x in re.findall(r'"Bytes \(Write\)"=(\d+)', out))
+    except Exception:
+        return -1
 
 
 def machine_state() -> dict:
@@ -55,7 +69,7 @@ def machine_state() -> dict:
             "speculative_mib": vm["speculative_count"] * page / MiB,
             "available_mib": available_pages(vm) * page / MiB,
             "compressor_mib": vm["compressor_page_count"] * page / MiB,
-            "swapouts": vm["swapouts"]}
+            "swapouts": vm["swapouts"], "disk_bytes_written": disk_bytes_written()}
 
 
 class SamplerTail:
@@ -144,7 +158,7 @@ def main():
     ap.add_argument("--recovery-s", type=float, default=20.0)
     ap.add_argument("--max-swapout-mib", type=float, default=1024.0)
     ap.add_argument("--valid-swap-gib", type=float, default=1.0)
-    ap.add_argument("--out-root", default=os.path.join(RESULTS, "pressure"))
+    ap.add_argument("--out-root", default=os.path.join(RUNS, "pressure"))
     ap.add_argument("--allow-battery", action="store_true")
     a = ap.parse_args()
     if a.baseline_s + a.window_s + a.recovery_s > 105:

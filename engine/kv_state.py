@@ -55,6 +55,10 @@ DIFFERENCES FROM mzCache (all forced by MLX or added for KVThrift)
       VOLATILE --reclaim_column----> RAW        (kept: one memcpy back)
       VOLATILE --purged------------> STORED if every cell has a backup, else DROPPED
       VOLATILE --store_chunk-------> STORED
+      VOLATILE --backup_volatile---> VOLATILE + SSD copy   (written from the region, region kept)
+  volatile_free (release to purgeable, 2026-12-03): VOLATILE cells do not count as resident.
+  The batch controller then counts them as available memory instead: macOS purges them when it
+  needs pages, before it swaps.
 """
 
 from __future__ import annotations
@@ -200,6 +204,7 @@ class KVStateManager:
         self.regions: dict = {}        # column key -> purgeable region (VOLATILE cells)
         self.region_factory = PurgeableRegion
         self.volatile_counts = {"parked": 0, "kept": 0, "purged": 0}
+        self.volatile_free = False     # VOLATILE cells count as free, not resident (module docstring)
 
     # ---- geometry -------------------------------------------------------------------
 
@@ -770,6 +775,30 @@ class KVStateManager:
             self._free_region(col)
         return self.cell_bytes(col.n), written, ("stored" if written else "stored_clean")
 
+    def backup_volatile(self, col: Column, layer: int):
+        """Write the SSD copy of one VOLATILE cell from its region and keep the region: the cell
+        stays VOLATILE (purge then means STORED, not DROPPED).  Returns (0, written, kind)."""
+        e = col.entries[layer]
+        if e.state != KVState.VOLATILE or e.backup:
+            return 0, 0, None
+        if not self._hold(col):
+            return 0, 0, None          # purged meanwhile
+        nb = self.cell_bytes(col.n)
+        self._check_limit(nb)
+        k, v = self._views(col, layer, self.regions[col.key].array())
+        fd = _open(self._path(col, "f16"), True, self.nocache)
+        written = 0
+        try:
+            written += pwrite_full(fd, k, layer * nb, self._record_write)
+            written += pwrite_full(fd, v, layer * nb + nb // 2, self._record_write)
+            if self.fsync:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        e.backup = "f16"
+        col.f16_layers.add(layer)
+        return 0, written, "stored"
+
     def revolatile(self):
         """Hand regions read during a release back to macOS."""
         for region in self.regions.values():
@@ -801,7 +830,7 @@ class KVStateManager:
         if e.state == KVState.COMPRESSED:
             return e.q.nbytes if e.q is not None else self.q8_bytes(col.n)   # None: being compressed
         if e.state == KVState.VOLATILE:
-            return self.cell_bytes(col.n) if col.key in self.regions else 0
+            return self.cell_bytes(col.n) if col.key in self.regions and not self.volatile_free else 0
         return 0
 
     def col_resident_bytes(self, col: Column) -> int:

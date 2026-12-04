@@ -1,9 +1,8 @@
-"""Paper figure style: Times serif, 8 pt, column widths 3.25 in (single) and 6.75 in (double)."""
+"""Paper figure style: Helvetica sans-serif, 8 pt, column widths 3.25 in (single) and 6.75 in (double)."""
 
 import os
 
 COL1, COL2 = 3.25, 6.75
-FORMAT = os.environ.get("FIG_FORMAT", "png")     # png (300 dpi) or pdf (vector)
 
 
 def paper_style():
@@ -11,8 +10,8 @@ def paper_style():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     plt.rcParams.update({
-        "font.family": "serif", "font.serif": ["Times New Roman", "Times", "STIXGeneral", "DejaVu Serif"],
-        "mathtext.fontset": "stix", "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 8,
+        "font.family": "sans-serif", "font.sans-serif": ["Helvetica", "Arial", "DejaVu Sans"],
+        "mathtext.fontset": "stixsans", "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 8,
         "xtick.labelsize": 7, "ytick.labelsize": 7, "legend.fontsize": 7, "axes.linewidth": 0.6,
         "xtick.major.width": 0.6, "ytick.major.width": 0.6, "xtick.major.size": 2.5, "ytick.major.size": 2.5,
         "xtick.direction": "out", "ytick.direction": "out", "axes.spines.top": False, "axes.spines.right": False,
@@ -23,7 +22,7 @@ def paper_style():
 
 
 def save(fig, out, name):
-    fig.savefig(os.path.join(out, f"{name}.{FORMAT}"), dpi=300)
+    fig.savefig(os.path.join(out, f"{name}.png"), dpi=300)
 
 
 def log_axis(ax, axis="y"):
