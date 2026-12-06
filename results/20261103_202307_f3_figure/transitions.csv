@@ -1,7 +1,0 @@
-run,helper_hold_mib,t_s,to_level,to_name,notifications_received_by_helper
-20261029_235457_phase3_f3,0,106.329,2,warning,0
-20261029_235457_phase3_f3,0,117.617,1,normal,0
-20261030_093649_phase3_f3,0,83.239,2,warning,0
-20261030_093649_phase3_f3,2048,83.239,2,warning,0
-20261030_093649_phase3_f3,0,94.427,1,normal,0
-20261030_093649_phase3_f3,2048,94.427,1,normal,0

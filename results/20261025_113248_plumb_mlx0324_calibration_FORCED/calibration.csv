@@ -1,3 +1,0 @@
-target_gib,samples,pressure_min,pressure_max,compressor_growth_mib,swapout_mib_s,swap_used_mib,compression_ratio,hog_footprint_mib
-0.25,10,2,2,-16.8125,0.0,5722.25,3.7525634314379777,465.5020751953125
-0.5,10,2,2,38.890625,0.0,5722.25,3.7449328395280324,657.5025024414062

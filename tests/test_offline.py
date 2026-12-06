@@ -1,11 +1,11 @@
-"""Self-tests for the offline / client pieces: H3 replay (analysis.h3_reuse) and the
+"""Self-tests for the offline / client pieces: H3 replay (benchmarks.measurement.wildchat_reuse) and the
 Phase 1c metrics parsing. No MLX, no tokenizer, no network, < 1 s.
 
     uv run python -m tests.test_offline
 """
 
-from analysis import h3_reuse as h3
-from bench.phase1c_vllm_ttft import delta, parse_metrics
+from benchmarks.measurement import wildchat_reuse as h3
+from benchmarks.measurement.vllm_offload_ttft import delta, parse_metrics
 
 BT = 4                                    # block tokens in these tests
 COST = dict(h3.DEFAULT_COST)

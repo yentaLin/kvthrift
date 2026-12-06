@@ -1,2 +1,0 @@
-t_mono,kind,ctx,avail_mib,own_mib,need_mib,M_mib,r_mibps,r_slopes,ttx_s,L_s,extra_mib,extra_batches,base_release_mib,extra_released_mib,projected_need_mib,releasable_mib,protected_mib,shortfall_mib,cannot_keep_up,reason,release_mib,freed_mib,written_mib,release_s,released_ctxs
-5303.747679166,turn,c0,2698.6875,0.0,519.3125,-483.0250000000001,0.0,0,inf,0.3940769752391809,0.0,0,528.0,0.0,483.0250000000001,0.0,0.0,483.0250000000001,False,below,528.0,0.0,0.0,0.0013936249997641426,0

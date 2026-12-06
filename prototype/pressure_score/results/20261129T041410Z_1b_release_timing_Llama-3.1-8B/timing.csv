@@ -1,5 +1,0 @@
-batch,mode,calls,freed_mib,full_batch,written_mib,call_s,engine_mibps,avail_before_mib,min_avail_during_mib,rise_at_end_mib,rise_2s_mib,half_back_after_s,most_back_after_s,call_within_check,half_back_within_check,quiet_avail_range_mib
-0.0,batch,1,192.0,True,192.0,0.228,842.5,6126.0,6068.0,201.0,180.0,0.32,0.32,True,True,408.0
-1.0,block,6,192.0,True,192.0,0.218,880.8,6391.0,6130.0,-18.0,35.0,4.84,8.09,True,False,408.0
-2.0,batch,1,192.0,True,192.0,0.26,739.3,6470.0,6202.0,-38.0,25.0,4.86,,True,False,408.0
-3.0,block,6,192.0,True,192.0,0.306,626.8,6492.0,6297.0,35.0,68.0,,,True,,408.0

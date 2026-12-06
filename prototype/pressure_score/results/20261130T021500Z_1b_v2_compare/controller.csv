@@ -1,3 +1,0 @@
-run,checks,level_counts,kv_released_mib,ssd_written_mib,weights_unloaded_mib,weights_deferred_mib,weights_reloaded_mib,blocked_checks,resumed_without_room,checks_with_shortfall,extra_released_mib,checks_with_rate,transient_max_mib
-20261129T231407Z_1a_real_llm_Llama-3.1-8B_dynamic_s1_v64random_cold1024_appramp3072at50_thinkwildchat_r1,114,"{0: 54, 1: 10, 2: 2, 3: 48}",11498,4746,351,18003,351,8,0,53,390,7,918
-20261130T012052Z_1a_real_llm_Llama-3.1-8B_dynamic_s2_v64random_cold1024_appramp3072at50_thinkwildchat_r1,69,"{0: 12, 1: 12, 2: 1, 3: 44}",8903,3626,0,23116,0,0,0,54,0,4,929

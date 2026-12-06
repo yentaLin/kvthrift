@@ -1,3 +1,0 @@
-policy,coverage,false_rate,returns,releases,mean_ttft_abs_error_ms,max_ttft_abs_error_ms,mean_paired_delta_abs_error_ms,max_release_abs_error_bytes,total_write_error_bytes,total_read_error_bytes,total_recompute_error_tokens,slow_frac_mlx,slow_frac_sim
-hint-q8-value,0.5,0.05,19,12,237.4014326420574,542.5901037669973,20.296705235304774,0.0,0.0,0.0,0.0,0.05263157894736842,0.05263157894736842
-q8-all,0.0,0.0,19,12,245.08958246990255,530.4285617457936,0.0,0.0,0.0,0.0,0.0,0.0,0.0

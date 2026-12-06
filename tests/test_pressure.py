@@ -9,7 +9,7 @@ import os
 import struct
 import tempfile
 
-from harness import hog, validity
+from benchmarks.measurement.harness import hog, validity
 
 MS = 1_000_000
 GB = 10**9

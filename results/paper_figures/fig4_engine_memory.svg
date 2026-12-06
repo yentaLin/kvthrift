@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240pt" height="132pt" viewBox="0 0 240 132"
+     font-family="Helvetica, Arial, sans-serif" fill="#222">
+  <defs>
+    <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#555"/>
+    </marker>
+    <pattern id="h" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="4" height="4" fill="#ffffff"/>
+      <line x1="0" y1="0" x2="0" y2="4" stroke="#c9c9c9" stroke-width="1.4"/>
+    </pattern>
+  </defs>
+  <style>
+    .t { font-size: 7.6px; font-weight: bold; }
+    .s { font-size: 6.2px; fill: #333; }
+    .w { font-size: 6.2px; fill: #333; }
+    .ar { stroke: #555; stroke-width: 0.9; fill: none; marker-end: url(#a); }
+    .seg { stroke: #888; stroke-width: 0.5; }
+  </style>
+
+  <!-- (a) vLLM-Metal -->
+  <text class="t" x="6" y="9">(a) vLLM-Metal: KV pools fixed at startup</text>
+  <text class="s" x="31"  y="20" text-anchor="middle">weights</text>
+  <text class="s" x="101" y="20" text-anchor="middle">GPU KV pool (2 GiB in our runs)</text>
+  <text class="s" x="166" y="20" text-anchor="middle">CPU pool</text>
+  <text class="s" x="210" y="20" text-anchor="middle">other apps</text>
+  <rect class="seg" x="6"   y="23" width="50" height="14" fill="#e6e6e6"/>
+  <rect class="seg" x="56"  y="23" width="40" height="14" fill="#f8d3c2"/>
+  <rect class="seg" x="96"  y="23" width="50" height="14" fill="url(#h)"/>
+  <rect class="seg" x="146" y="23" width="40" height="14" fill="url(#h)"/>
+  <rect class="seg" x="186" y="23" width="48" height="14" fill="#c3e0f2"/>
+  <text class="w" x="76"  y="32.3" text-anchor="middle">KV</text>
+  <text class="w" x="121" y="32.3" text-anchor="middle">unused, held</text>
+  <text class="w" x="166" y="32.3" text-anchor="middle">KV copy</text>
+  <line class="ar" x1="166" y1="37" x2="166" y2="46"/>
+  <rect x="150" y="46" width="32" height="11" rx="1.5" fill="#ffffff" stroke="#888" stroke-width="0.6"/>
+  <text class="s" x="166" y="53.6" text-anchor="middle">SSD</text>
+  <text class="s" x="6" y="47">Freed blocks go back to the pool, not to macOS;</text>
+  <text class="s" x="6" y="55">SSD offload copies KV into a second pool.</text>
+
+  <line x1="6" y1="64" x2="234" y2="64" stroke="#dddddd" stroke-width="0.6"/>
+
+  <!-- (b) our engine -->
+  <text class="t" x="6" y="76">(b) Our engine: KV memory follows the conversations</text>
+  <text class="s" x="31"  y="87" text-anchor="middle">weights</text>
+  <text class="s" x="84"  y="87" text-anchor="middle">KV per conversation</text>
+  <text class="s" x="130" y="87" text-anchor="middle">free</text>
+  <text class="s" x="192" y="87" text-anchor="middle">other apps</text>
+  <rect class="seg" x="6"   y="90" width="50" height="14" fill="#e6e6e6"/>
+  <rect class="seg" x="56"  y="90" width="22" height="14" fill="#ed9879"/>
+  <rect class="seg" x="78"  y="90" width="16" height="14" fill="#f8d3c2"/>
+  <rect class="seg" x="94"  y="90" width="14" height="14" fill="#f8d3c2"/>
+  <rect class="seg" x="108" y="90" width="42" height="14" fill="#ffffff"/>
+  <rect class="seg" x="150" y="90" width="84" height="14" fill="#c3e0f2"/>
+  <text class="w" x="67"  y="99.3" text-anchor="middle">c1</text>
+  <text class="w" x="86"  y="99.3" text-anchor="middle">c2</text>
+  <text class="w" x="101" y="99.3" text-anchor="middle">c3</text>
+  <text class="w" x="129" y="99.3" text-anchor="middle">to macOS</text>
+  <line class="ar" x1="101" y1="104" x2="160" y2="113"/>
+  <rect x="150" y="113" width="32" height="11" rx="1.5" fill="#ffffff" stroke="#888" stroke-width="0.6"/>
+  <text class="s" x="166" y="120.6" text-anchor="middle">SSD</text>
+  <text class="s" x="6" y="116">Released KV is written to the SSD or</text>
+  <text class="s" x="6" y="124">dropped, and its buffer is freed.</text>
+</svg>
