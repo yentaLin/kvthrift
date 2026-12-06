@@ -66,11 +66,11 @@ Final comparison, warm start (one M1 Pro, 2026-12-03; mean over seeds, range in 
 
 - **When:** releasing at the watermark kept swap low with no run stopped; waiting for the macOS pressure level (mzCache), a fixed 2 GiB KV cap, or never releasing let macOS swap 1.1-1.8 GiB in the first minute, and 8 of those 12 runs were stopped.
 - **Store vs drop:** reading released KV back makes a returning conversation 10-13x faster than recomputing it (1.6-1.9 s vs 20 s); about half of the released KV is needed again (`figA2a_released_share`).
-- **Order and admission:** value order (lowest expected loss per byte) returned about as fast as LRU, and V > 0 for almost every column, so admission stores nearly everything. The 10 GB write cap also prices writes (4.1-8.8 s/GiB, store when p > 7-14%). The cost profile (recompute ~2 s vs read back 24 ms per 32 MiB column) is from a teammate's Mac and overestimates recompute here by about 1.8x. On seeds 1-3 KVThrift and Store All are not clearly different (KVThrift faster and fewer writes on average, not in seed 3; Store All swapped less in all three seeds).
+- **Order and admission:** value order (lowest expected loss per byte) returned about as fast as LRU, and V > 0 for almost every column, so admission stores nearly everything. The 10 GB write cap also prices writes (4.1-8.8 s/GiB, store when p > 7-14%). The cost profile (recompute ~2 s vs read back 24 ms per 32 MiB column) is from another Mac and overestimates recompute here by about 1.8x. On seeds 1-3 KVThrift and Store All are not clearly different (KVThrift faster and fewer writes on average, not in seed 3; Store All swapped less in all three seeds).
 - **2 GB write budget** (seeds 1-2): no consistent advantage. In each run one long conversation was recomputed fully or mostly (17-20 s); Store All read the other back in both seeds, KVThrift in one. Recomputed tokens 11.1k (KVThrift) vs 11.7k. The share of chat turns served from the SSD (79% / 62% vs 75% / 25%) is not shown to come from selective writing: in seed 2 KVThrift had spent almost its whole budget before the app opened.
 - **Conservative signal** (file-backed inactive pages only): swap not reliably lower (1213 / 122 MiB), and it wrote more KV (6.9 vs 4.7 GiB).
 
-The earlier two-seed comparison on a teammate's Mac (cold start, 5 GB write cap, older names: "Ours (Watermark + KVThrift)", "store all", "mzCache-style") is in git history; its findings agree on store vs drop and on when to release.
+The earlier two-seed comparison on another Mac (cold start, 5 GB write cap, older names: "Ours (Watermark + KVThrift)", "store all", "mzCache-style") is in git history; its findings agree on store vs drop and on when to release.
 
 **Restore sweep** (`restore_sweep.py`): read-back time barely grows with size (1 GiB adds 0.15 s over all-resident; stall 1–4 ms); recompute is ~8.5 ms/token (4,096 tokens: 35.8 s).
 
@@ -108,6 +108,6 @@ Engine checks: `tests/test_volatile.py` (model-free: purgeable regions, take bac
 
 ## Provenance
 
-The numbers in §1-6 come from runs made before 2026-12-03 (§4-5 on a teammate's Mac). Their raw folders were removed from `results/` on 2026-12-03 and remain in git history (`git show HEAD:<path>` until the removal is committed, then the commit before it). The final comparison in §4 was rerun on one Mac on 2026-12-03 (`results/runs/relief_warm/`, `relief_budget2/`).
+The numbers in §1-6 come from runs made before 2026-12-03 (§4-5 on another Mac). Their raw folders were removed from `results/` on 2026-12-03 and remain in git history (`git show HEAD:<path>` until the removal is committed, then the commit before it). The final comparison in §4 was rerun on one Mac on 2026-12-03 (`results/runs/relief_warm/`, `relief_budget2/`).
 
 The pre-registered designs and run-by-run log of these experiments (in Chinese) are in git history: `prototype/pressure_score/real.md`, `1a_design.md`, `confirm.md`, `METHOD.md` and `docs/D1_*.md` at commit `07610d2`.

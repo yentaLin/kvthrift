@@ -28,7 +28,7 @@ TURN_KIND = {"in memory": ("o", "#52514e"), "from purgeable": ("v", "#6a4ce2"), 
              "recomputed": ("^", "#1baf7a"), "unknown": ("D", "#9b9890")}
 NAMES = {"watermark": "Store All", "watermark[admission never]": "Drop All",
          "watermark[order value,admission value]": "KVThrift",
-         "watermark[order value,admission value,volatile]": "KVThrift + Volatile", "mzcache": "mzCache Trigger",
+         "watermark[order value,admission value,volatile]": "KVThrift + Volatile", "mzcache": "mzCache* Trigger",
          "vllm-metal[kv 16384 tok]": "vLLM-Metal", "none": "No Release"}
 
 

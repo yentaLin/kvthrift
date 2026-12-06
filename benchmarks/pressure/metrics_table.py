@@ -22,6 +22,9 @@ import pandas as pd
 from benchmarks.paths import REPORTS
 from .figures import ARMS, METRICS
 
+# left out: the OS disk-write counter was recorded only in later runs, so its means mix different seeds
+SKIP = {"disk_written_mib"}
+
 
 # which direction is better; metrics not listed (KV volumes, Volatile counters) are not ranked
 LOWER = {"swap_during_mib", "swap_total_mib", "s_below_line", "recovery_s", "app_slow_touches", "victim_slow_returns",
@@ -79,6 +82,8 @@ def table(runs: pd.DataFrame) -> str:
     for group, ms in METRICS.items():
         lines.append(f"| **{group}** |" + " |" * len(arms))
         for col, title, k in ms:
+            if col in SKIP:
+                continue
             b = best(runs, arms, col, k)
             vals = [("n/a" if col in AFTER_RELEASE and a in NO_RELEASE else
                      cell(runs.loc[runs.strategy == a, col], k, a in b)) if col in runs else "-" for a in arms]
@@ -88,16 +93,28 @@ def table(runs: pd.DataFrame) -> str:
 
 # column order and two-line headers for the LaTeX table (our method first)
 TEX_ARMS = [("kvthrift", "\\textbf{KVThrift}"), ("lruvalue", "Value\\\\Admission"), ("valueorder", "Value\\\\Order"),
-            ("storeall", "Store\\\\All"), ("dropall", "Drop\\\\All"), ("mzcache", "mzCache\\\\Trigger"),
-            ("mzcache_full", "mzCache\\\\Full"), ("fixedcap", "Fixed\\\\KV Cap"), ("storeall_cons", "Store All,\\\\Cons."),
+            ("storeall", "Store\\\\All"), ("dropall", "Drop\\\\All"), ("mzcache", "mzCache$^*$\\\\Trigger"),
+            ("fixedcap", "Fixed\\\\KV Cap"),
             ("vllm", "vLLM-\\\\Metal"), ("none", "No\\\\Release")]
 
 
-def tex_cell(v, k, bold):
+# decimal places per row (Table A1), matching how the paper quotes each metric
+TEX_DECIMALS = {"swap_during_mib": 0, "swap_total_mib": 0, "s_below_line": 1, "recovery_s": 1, "app_slow_touches": 0,
+                "goodput_during": 1, "tpot_median_ms": 1, "recomputed_tokens": 1}
+
+# row labels in the paper's terms (Table A1)
+TEX_TITLES = {"swap_during_mib": "Swap, app open (MiB)", "swap_total_mib": "Swap, whole run (MiB)",
+              "s_below_line": "Time below the reserve (s)", "recovery_s": "Recovery after the app closes (s)",
+              "app_slow_touches": "App slow touches", "victim_slow_returns": "Idle program slow returns",
+              "return_ttft_max_s": "Return TTFT, slower of 2 (s)", "return_slowdown_max": "Return / first build (x)",
+              "ssd_written_mib": "KV written (GiB)"}
+
+
+def tex_cell(v, k, bold, f):
     v = v.dropna().astype(float) * k
     if not len(v):
         return "--"
-    t = "0" if (v == 0).all() else fmt(v)(v.mean())
+    t = "0" if (v == 0).all() else f(v.mean())
     return f"\\textbf{{{t}}}" if bold else t
 
 
@@ -109,9 +126,12 @@ def latex(runs: pd.DataFrame, src: str) -> str:
            "\\caption{All report metrics, warm start: mean over the valid seeds of each arm. \\textbf{Bold}: best "
            "among arms with at least one run not stopped (lower is better, except goodput); no bold where most arms tie. "
            "n/a: the arm never releases KV. Stopped runs cover only part of the window. Fixed KV Cap releases "
-           "whenever the KV exceeds 2\\,GiB, whatever the free memory; Cons. (conservative signal) counts only "
-           "file-backed inactive pages as available.}",
-           "\\label{tab:a1}", "\\centering\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+           "whenever the KV exceeds 2\\,GiB, whatever the free memory. Reserve: $F+R+N$ (Section~\\ref{sec:design}). Recovery: seconds "
+           "after the app closes until the median TTFT of 5 chat turns is within 1.2$\\times$ of its value before the app. "
+           "App slow touches: page touches by the other app that took over 1\\,ms. Idle program slow returns: times a "
+           "small idle test program came back to its 64\\,MiB and its p99 page touch took over 1\\,ms. Return / first "
+           "build: return TTFT divided by the TTFT when that conversation was first built (the slower of 2).}",
+           "\\label{tab:a1}", "\\vskip 0.1in", "\\centering\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
            "\\resizebox{\\textwidth}{!}{%",
            "\\begin{tabular}{@{}l" + "r" * len(arms) + "@{}}", "\\toprule",
            "Metric & " + " & ".join(f"\\shortstack[r]{{{h}}}" for _, h in arms) + " \\\\", "\\midrule"]
@@ -122,12 +142,15 @@ def latex(runs: pd.DataFrame, src: str) -> str:
             continue
         out.append(f"\\midrule\\multicolumn{{{len(arms) + 1}}}{{@{{}}l}}{{\\emph{{{ {'kv': 'KV'}.get(group, group.capitalize())}}}}} \\\\")
         for col, title, k in ms:
+            if col in SKIP:
+                continue
             if col not in runs:
                 continue
             b = best(runs, ids, col, k)
-            vals = ["n/a" if col in AFTER_RELEASE and a in NO_RELEASE else tex_cell(runs.loc[runs.strategy == a, col], k, a in b)
+            f = (lambda d: (lambda x: f"{x:.{d}f}"))(TEX_DECIMALS.get(col, 2))   # one format per row, as in the paper
+            vals = ["n/a" if col in AFTER_RELEASE and a in NO_RELEASE else tex_cell(runs.loc[runs.strategy == a, col], k, a in b, f)
                     for a in ids]
-            out.append(title.replace("%", "\\%") + " & " + " & ".join(vals) + " \\\\")
+            out.append(TEX_TITLES.get(col, title).replace("%", "\\%") + " & " + " & ".join(vals) + " \\\\")
     out += ["\\bottomrule", "\\end{tabular}}", "\\end{table}", ""]
     return "\n".join(out)
 

@@ -6,16 +6,16 @@ Panels, as on the poster:
   s1_ssd_ablation   1. Storing KV avoids long return delays: return TTFT, app-open goodput, mean KV written
                     for Store All, KVThrift, Drop All; bar = mean, dots = seeds
                     (return TTFT: one dot per long return)
-  fig4_below_reserve  First 60 s after the app launches: time below reserve (%) and swap written (GiB),
-                    bar = mean of seeds, points = seeds (x = stopped by the 2 GiB swap limit):
-                    Store All, KVThrift, mzCache Trigger, No Release
-  fig1_swap_over_time Cumulative macOS swap written, seed 1: vLLM-Metal, mzCache Trigger,
+  fig5_below_reserve  First 60 s after the app launches: time below reserve (%) and swap written (GiB),
+                    bar = mean of seeds, points = seeds (x = stopped by the 2 GiB swap stop):
+                    Store All, KVThrift, mzCache* Trigger, No Release
+  fig1_swap_over_time Cumulative macOS swap written, seed 1: vLLM-Metal, mzCache* Trigger,
                     KVThrift (not on the poster's panel);
-                    x marks where a run stopped (2 GiB swap limit)
+                    x marks where a run stopped (2 GiB swap stop)
   fig3_return_model return probability p vs idle time (the model the relief runs use; with reuse history dashed)
-  figA1_timeline_seed1  appendix: seed 1 of KVThrift, Store All, Drop All, mzCache Trigger, No Release over time
+  figA1b_timeline_seed1  appendix: seed 1 of KVThrift, Store All, Drop All, mzCache* Trigger, No Release over time
                     (memory, where the KV is, cumulative macOS swap, TTFT)
-  fig6_vs_storeall  KVThrift vs Store All seed by seed: 10 GB write cap (return TTFT, KV written, swap) and
+  fig7_vs_storeall  KVThrift vs Store All seed by seed: 10 GB write cap (return TTFT, KV written, swap) and
                     2 GB write budget (share of released-KV turns read from SSD, KV written, swap)
   w4_restart        first turn after an engine restart: KV in RAM / read back from the SSD / recomputed
 Writes results/reports/<UTC>_poster/: figures/ (PNG 300 dpi and PDF), numbers.csv, meta.json.
@@ -38,8 +38,10 @@ from .figures import find_runs, summarize
 TEAL, SALMON, BLUE, MID, LIGHT = "#26a095", "#ed9879", "#799ed2", "#9cbee4", "#c3e0f2"
 # arm names: dev_notes/2026-12-03_release_decisions.md section 3
 ARM = {"storeall": ("Store All", TEAL), "kvthrift": ("KVThrift", SALMON),
-       "dropall": ("Drop All", BLUE), "mzcache": ("mzCache Trigger", MID), "none": ("No Release", LIGHT), "vllm": ("vLLM-Metal", BLUE),
-       "valueorder": ("Value Order", "#8fd0c8"), "lruvalue": ("Value Admission", "#f6c4ac")}
+       "dropall": ("Drop All", BLUE), "mzcache": ("mzCache$^*$ Trigger", MID), "none": ("No Release", LIGHT), "vllm": ("vLLM-Metal", BLUE),
+       "valueorder": ("Value Order", "#f6c4ac"), "lruvalue": ("Value Admission", "#8fd0c8")}   # value order: oranges, LRU: greens
+# arms loaded only for the trigger comparison (Fig 5), kept out of `rows` so other figures are unchanged
+EXTRA = {"fixedcap": ("Fixed KV Cap", "#b5b5b5")}
 GRID, AXIS, TEXT = "#e6e6e6", "#333333", "#222222"
 
 
@@ -115,66 +117,71 @@ def fig_ssd_ablation(plt, out, loaded, rows):
 def fig_order_where(plt, out, loaded, rows):
     """Fig 5 (RQ2): which first (LRU / value) x where (store / choose / drop); bar = mean, points = seeds
     (return TTFT: one point per long return)."""
-    arms = [a for a in ("kvthrift", "lruvalue", "valueorder", "storeall", "dropall") if (rows.strategy == a).any()]
+    # grouped by release order: value (choose, store), then LRU (choose, store), then Drop All
+    arms = [a for a in ("kvthrift", "valueorder", "lruvalue", "storeall", "dropall") if (rows.strategy == a).any()]
     ret = {a: [] for a in arms}
     for (a, s), r in loaded.items():
         if a in arms:
             ret[a] += [x["ttft_s"] for x in timeline.returns(r)]
     kv = {a: list(rows.loc[rows.strategy == a, "ssd_written_mib"] / 1024) for a in arms}
     rel = {a: list(rows.loc[rows.strategy == a, "kv_released_mib"] / 1024) for a in arms}
-    fig, axes = plt.subplots(1, 3, figsize=(9.0, 3.2))
-    bars(axes[0], arms, ret, "Return TTFT (s)")
-    bars(axes[1], arms, rel, "KV released (GiB)")
-    bars(axes[2], arms, kv, "KV written (GiB)")
+    # (a) latency: all arms, incl. Drop All; (b) KV released / written: the arms that store (Drop All writes
+    # nothing and serves fewer turns, so its released KV is not comparable)
+    stored = [a for a in arms if a != "dropall"]
+    fig, axes = plt.subplots(1, 3, figsize=(9.0, 3.2), gridspec_kw={"width_ratios": [len(arms), len(stored), len(stored)]})
+    bars(axes[0], arms, ret, "(a) Return TTFT (s)")
+    bars(axes[1], stored, rel, "(b) KV released (GiB)")
+    bars(axes[2], stored, kv, "KV written (GiB)")
     sub = {"storeall": "LRU · store", "valueorder": "value · store", "lruvalue": "LRU · choose",
            "kvthrift": "value · choose", "dropall": "LRU · drop"}
     h = [plt.Rectangle((0, 0), 1, 1, color=ARM[a][1], label=f"{ARM[a][0]} ({sub[a]})") for a in arms]
-    fig.legend(handles=h, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06), handlelength=1.4, fontsize=8.5)
-    fig.text(0.5, -0.13, "(order · where)   order: which KV is released first, LRU = longest idle, value = lowest expected loss per byte;   "
-             "where: store = write to SSD, drop = no copy, choose = store if p(c − r) − W > 0, else drop",
-             ha="center", fontsize=7.5, color="#555555")
-    fig.tight_layout(rect=(0, 0.1, 1, 1), w_pad=2.5)
-    save(fig, out, "fig5_order_where")
+    fig.legend(handles=h, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.03), handlelength=1.4, fontsize=8,
+               columnspacing=1.2)
+    # order / where are defined in Table 1 of the paper, so no footnote here
+    fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=2.5)
+    x = (axes[0].get_position().x1 + axes[1].get_position().x0) / 2      # divider between (a) and (b)
+    fig.add_artist(plt.Line2D([x, x], [0.12, 0.98], transform=fig.transFigure, color="#bbbbbb", lw=0.8))
+    save(fig, out, "fig6_order_where")
     plt.close(fig)
     return {"return_ttft_s": ret, "kv_released_gib": rel, "kv_written_gib": kv}
 
 
 def fig_vs_storeall(plt, out, rows, budget_rows):
-    """Fig 6: KVThrift vs Store All. Bar = mean; points = seeds; arrow in the title: lower / higher is better. 10 GB write cap (relief_warm, seeds 1-3) and 2 GB write budget
-    (relief_budget2, seeds 1-2)."""
+    """Fig 7: KVThrift vs Store All, laid out like Fig 8: one chart per metric, the two settings as groups on
+    the x-axis (10 GB write cap: relief_warm, seeds 1-3; 2 GB write budget: relief_budget2, seeds 1-2), the
+    two arms as bars. Bar = mean; points = seeds; arrow in the title: lower / higher is better."""
     arms = ["kvthrift", "storeall"]
-    panels = [(rows, "return_ttft_max_s", 1, "Long-return TTFT (s) $\\downarrow$", "{:.2f}"),
-              (rows, "ssd_written_mib", 1 / 1024, "KV written (GiB) $\\downarrow$", "{:.2f}"),
-              (rows, "swap_during_mib", 1, "Swap, app open (MiB) $\\downarrow$", "{:.0f}"),
-              (budget_rows, "from_ssd_pct", 1, "From SSD (% of turns) $\\uparrow$", "{:.0f}"),
-              (budget_rows, "ssd_written_mib", 1 / 1024, "KV written (GiB) $\\downarrow$", "{:.2f}"),
-              (budget_rows, "swap_during_mib", 1, "Swap, app open (MiB) $\\downarrow$", "{:.0f}")]
-    fig, axes = plt.subplots(1, 6, figsize=(10.4, 2.7))
-    out_nums = {}
-    for k, (ax, (df, col, scale, title, fmt)) in enumerate(zip(axes, panels)):
-        per = {a: df.loc[df.strategy == a].set_index("seed")[col] * scale for a in arms}
-        ax.set_title(title, fontsize=8.2, pad=6)
+    rows = rows.copy()
+    rows["from_ssd_pct"] = 100 * rows.released_from_back / rows.released_turns
+    settings = [("10 GB budget", rows), ("2 GB budget", budget_rows)]   # the 10 GB write cap is also the budget
+    panels = [("return_ttft_max_s", 1, "Long-return TTFT (s) $\\downarrow$", "{:.2f}"),
+              ("from_ssd_pct", 1, "From SSD (% of turns) $\\uparrow$", "{:.0f}"),
+              ("ssd_written_mib", 1 / 1024, "KV written (GiB) $\\downarrow$", "{:.2f}"),
+              ("swap_during_mib", 1, "Swap, app open (MiB) $\\downarrow$", "{:.0f}")]
+    fig, axes = plt.subplots(1, len(panels), figsize=(9.6, 2.9))
+    out_nums, w = {}, 0.36
+    for ax, (col, scale, title, fmt) in zip(axes, panels):
+        ax.set_title(title, fontsize=9, pad=6)
         ax.grid(axis="x", visible=False)
-        hi = max(v.max() for v in per.values())
-        top = hi * 1.3 + 1e-9
-        for i, a in enumerate(arms):
-            m = per[a].mean()
-            ax.bar(i, m, width=0.6, color=ARM[a][1], zorder=2)
-            ax.text(i, max(m, per[a].max()) + 0.04 * top, fmt.format(m), ha="center", va="bottom",
-                    fontsize=8, fontweight="bold")
-        for i, a in enumerate(arms):
-            dots(ax, i, list(per[a]))
-        ax.set_xticks([0, 1], [ARM[a][0] for a in arms], fontsize=7.5)
-        ax.set_xlim(-0.55, 1.45)
+        per = {(g, a): df.loc[df.strategy == a].set_index("seed")[col] * scale
+               for g, (_, df) in enumerate(settings) for a in arms}
+        top = max(v.max() for v in per.values()) * 1.25 + 1e-9
+        for (g, a), v in per.items():
+            x = g + (arms.index(a) - 0.5) * w
+            m = v.mean()
+            ax.bar(x, m, width=w * 0.92, color=ARM[a][1], zorder=2)
+            dots(ax, x, list(v), width=w * 0.8)
+            ax.text(x, max(m, v.max()) + 0.03 * top, fmt.format(m), ha="center", va="bottom", fontsize=7.5,
+                    fontweight="bold")
+            out_nums[f"{col}_{settings[g][0]}_{a}"] = v.round(3).to_dict()
+        ax.set_xticks(range(len(settings)), [n for n, _ in settings], fontsize=8)
+        ax.set_xlim(-0.6, len(settings) - 0.4)
         ax.set_ylim(0, top)
-        out_nums[f"{k}_{col}"] = {a: per[a].round(3).to_dict() for a in arms}
-    fig.tight_layout(rect=(0, 0, 1, 0.9), w_pad=1.2)
-    for x0, x1, label in ((axes[0], axes[2], "10 GB write cap (seeds 1-3)"),
-                          (axes[3], axes[5], "2 GB write budget (seeds 1-2)")):
-        l, r = x0.get_position().x0, x1.get_position().x1
-        fig.text((l + r) / 2, 0.97, label, ha="center", va="top", fontsize=9, fontweight="bold")
-        fig.add_artist(plt.Line2D([l, r], [0.915, 0.915], color="#999999", lw=0.8))
-    save(fig, out, "fig6_vs_storeall")
+    h = [plt.Rectangle((0, 0), 1, 1, color=ARM[a][1], label=ARM[a][0]) for a in arms]
+    # dots (seeds) are explained in the caption, not the legend
+    fig.legend(handles=h, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.02), fontsize=8.5, handlelength=1.3)
+    fig.tight_layout(rect=(0, 0.08, 1, 1), w_pad=1.5)
+    save(fig, out, "fig7_vs_storeall")
     plt.close(fig)
     return out_nums
 
@@ -211,7 +218,10 @@ def avail_at_open(r):
 
 def fig_below_reserve(plt, out, loaded):
     """Two panels, bar = mean over seeds, one point per seed (x = run hit the 2 GiB swap stop in the window)."""
-    arms = ["kvthrift", "storeall", "mzcache", "none"]
+    groups = [("watermark", ["kvthrift", "storeall"]),
+              ("other triggers", ["fixedcap", "mzcache"]),
+              ("never release", ["none", "vllm"])]
+    arms = [a for _, g in groups for a in g if any(b == a for b, _ in loaded)]
     runs = {a: sorted(s for b, s in loaded if b == a) for a in arms}
     start = {f"{a} s{s}": round(avail_at_open(loaded[(a, s)])) for a in arms for s in runs[a]}
     left = [k for k, v in start.items() if MAX_AVAIL_AT_OPEN_MIB and v > MAX_AVAIL_AT_OPEN_MIB]
@@ -219,9 +229,9 @@ def fig_below_reserve(plt, out, loaded):
     below = {a: [below_reserve(loaded[(a, s)]) for s in keep[a]] for a in arms}
     swap = {a: [swap_after_open(loaded[(a, s)]) / 1024 for s in keep[a]] for a in arms}
     stop = {a: [stopped(loaded[(a, s)]) for s in keep[a]] for a in arms}
-    fig, axes = plt.subplots(1, 2, figsize=(7.4, 2.8))
-    bars(axes[0], arms, below, "Time below reserve (%)", fmt="{:.0f}%", top=100)
-    bars(axes[1], arms, swap, "Swap written (GiB)", fmt="{:.2f}", top=3.2)
+    fig, axes = plt.subplots(1, 2, figsize=(9.0, 3.0))
+    bars(axes[0], arms, below, "(a) Time below reserve (%)", fmt="{:.0f}%", top=100)
+    bars(axes[1], arms, swap, "(b) Swap written (GiB)", fmt="{:.2f}", top=3.2)
     axes[1].axhline(2.0, color="#555555", ls="--", lw=0.9, zorder=1)
     axes[1].text(-0.55, 2.05, "2 GiB stop", ha="left", va="bottom", fontsize=8, color="#555555")
     for ax, vals in ((axes[0], below), (axes[1], swap)):     # stopped runs' points: x on a white disc
@@ -232,56 +242,64 @@ def fig_below_reserve(plt, out, loaded):
                     x = i + (j - (n - 1) / 2) * min(0.12, 0.5 / n)
                     ax.scatter(x, v, s=40, marker="o", color="white", edgecolor="none", zorder=5)
                     ax.scatter(x, v, s=26, marker="x", color=AXIS, linewidth=1.1, zorder=6)
+    for ax in axes:                                           # group labels under the bars, dividers between groups
+        i = 0
+        for gi, (name, g) in enumerate(groups):
+            g = [a for a in g if a in arms]
+            if not g:
+                continue
+            ax.text(i + (len(g) - 1) / 2, -0.06, name, transform=ax.get_xaxis_transform(), ha="center", va="top",
+                    fontsize=8, color="#555555")
+            if gi:
+                ax.axvline(i - 0.5, color="#bbbbbb", lw=0.7, ls=":", zorder=1)
+            i += len(g)
     h = [plt.Rectangle((0, 0), 1, 1, color=ARM[a][1], label=ARM[a][0]) for a in arms]
-    h.append(plt.Line2D([], [], ls="", marker="o", markerfacecolor="white", markeredgecolor=AXIS, markersize=4.5,
-                        label="one seed"))
-    h.append(plt.Line2D([], [], ls="", marker="x", color=AXIS, markersize=5, label="seed stopped (2 GiB swap)"))
-    fig.legend(handles=h, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.1), handlelength=1.3, fontsize=8.5)
+    # dots (seeds) and x (stopped runs) are explained in the caption, not the legend
+    for t in axes[1].texts:                                   # keep value labels readable over the 2 GiB line
+        t.set_bbox(dict(facecolor="white", edgecolor="none", pad=0.6))
+    fig.legend(handles=h, loc="lower center", ncol=6, bbox_to_anchor=(0.5, -0.02), handlelength=1.3, fontsize=8.5)
     names = ", ".join(f"{ARM[k.split()[0]][0]} {k.split()[1]}" for k in left) or "none"
     # no title inside the graphic (MLSys style: the caption says "first 60 s after app launch, bar = mean")
     if left:
         fig.suptitle(f"Left out: runs that opened the app with > {MAX_AVAIL_AT_OPEN_MIB} MiB free ({names})",
                      x=0.02, ha="left", fontsize=8.5, color=TEXT)
-    fig.tight_layout(rect=(0, 0.1, 1, 0.97 if left else 1.0), w_pad=3)
-    save(fig, out, "fig4_below_reserve")
+    fig.tight_layout(rect=(0, 0.14, 1, 0.97 if left else 1.0), w_pad=3)
+    x = (axes[0].get_position().x1 + axes[1].get_position().x0) / 2      # divider between (a) and (b)
+    fig.add_artist(plt.Line2D([x, x], [0.16, 0.98], transform=fig.transFigure, color="#bbbbbb", lw=0.8))
+    save(fig, out, "fig5_below_reserve")
     plt.close(fig)
     return {"seeds": keep, "left_out": left, "rule_max_avail_at_open_mib": MAX_AVAIL_AT_OPEN_MIB,
             "avail_at_open_mib": start, "below_pct": below, "swap_gib": swap, "stopped": stop}
 
 
 def fig_swap(plt, out, loaded, rows, seed=1):
-    arms = [a for a in ("kvthrift", "mzcache", "vllm") if (a, seed) in loaded]   # Store All is an ablation: Fig 4-6
-    ls = {"vllm": (0, (2, 1.5)), "mzcache": (0, (7, 3)), "storeall": "-", "kvthrift": "-"}
-    col = {"vllm": BLUE, "mzcache": MID, "storeall": TEAL, "kvthrift": SALMON}
-    ends = []
-    fig, ax = plt.subplots(figsize=(6.4, 2.6))
+    arms = [a for a in ("vllm", "mzcache", "kvthrift") if (a, seed) in loaded]   # legend order; Store All is an ablation: Fig 4-6
+    ls = {"vllm": (0, (2, 1.5)), "mzcache": (0, (6, 2.5)), "kvthrift": "-"}
+    col = {"vllm": "#3b6bb0", "mzcache": "#8c8c8c", "kvthrift": SALMON}
+    fig, ax = plt.subplots(figsize=(3.4, 2.3))   # printed at column width, so text stays at ~8 pt
     t_open = None
     for a in arms:
         r = loaded[(a, seed)]
         sig = r["sig"].sort_values("t")
         y = (sig.swapout_mib - sig.swapout_mib.iloc[0]) / 1024
-        ax.step(sig.t, y, where="post", color=col[a], ls=ls[a], lw=1.6, zorder=3)
         row = rows[(rows.strategy == a) & (rows.seed == seed)].iloc[0]
-        end = float(sig.t.iloc[-1])
-        ax.scatter(end, y.iloc[-1], marker="x", s=22, color=col[a], zorder=4)
-        stop = " · stopped" if not row.survived else ""
-        ly = float(y.iloc[-1]) + 0.12
-        while any(abs(ly - e) < 0.16 for e in ends):
-            ly += 0.17
-        ends.append(ly)
-        ax.text(end + (6 if end < 420 else -4), ly, f"{ARM[a][0]} · {end:.0f} s{stop}",
-                fontsize=8.5, fontweight="bold", ha="left" if end < 420 else "right", color=TEXT)
+        label = ARM[a][0] + (" (ours)" if a == "kvthrift" else "") + ("" if row.survived else " (stopped)")
+        ax.step(sig.t, y, where="post", color=col[a], ls=ls[a], lw=1.5, zorder=3, label=label)
+        ax.scatter(float(sig.t.iloc[-1]), y.iloc[-1], marker="x", s=20, color=col[a], zorder=4)
         t_open = r["t_open"]
-    ax.axhline(2.0, color="#555555", ls="--", lw=0.9)
-    ax.text(ax.get_xlim()[1] if False else 590, 2.05, "2 GiB swap limit", ha="right", va="bottom", fontsize=8.5, color="#555555")
+    ax.axhline(2.0, color="#555555", ls="--", lw=0.8)
+    ax.text(595, 2.1, "2 GiB swap stop", ha="right", va="bottom", fontsize=7, color="#555555")
     if t_open is not None and np.isfinite(t_open):
-        ax.axvline(t_open, color="#555555", ls=":", lw=0.9)
-        ax.text(t_open - 4, 2.45, f"App launch · {t_open:.0f} s", ha="right", fontsize=8.5, color="#555555")
+        ax.axvline(t_open, color="#555555", ls=":", lw=0.8)
+        ax.text(t_open - 5, 2.1, "App launch", ha="right", va="bottom", fontsize=7, color="#555555")
     ax.set_xlim(0, 600)
-    ax.set_ylim(0, 2.6)
-    ax.set_xlabel("Time since LLM start (s)")
-    ax.set_ylabel("Swap written (GiB)")
+    ax.set_ylim(0, 2.5)
+    ax.set_xlabel("Time since LLM start (s)", fontsize=8.5)
+    ax.set_ylabel("Swap written (GiB)", fontsize=8.5)
+    ax.tick_params(labelsize=8)
     ax.grid(axis="y", visible=False)
+    ax.legend(loc="center right", ncol=1, frameon=False, fontsize=7.5, handlelength=2.2,
+              borderaxespad=0.3)   # empty band between the KVThrift and mzCache* Trigger lines
     # no title inside the graphic (MLSys style); the caption names the seed
     fig.tight_layout()
     save(fig, out, "fig1_swap_over_time" if seed == 1 else f"fig1_swap_over_time_seed{seed}")
@@ -358,7 +376,7 @@ def fig_timeline(plt, out, loaded, seed=1):
     fig.tight_layout(h_pad=0.4, w_pad=0.6, rect=(0, 0.09, 1, 1))
     fig.legend(hh, ll, loc="lower center", ncol=5, bbox_to_anchor=(0.5, 0.0), fontsize=7.5, handlelength=1.4,
                columnspacing=1.0, frameon=False)
-    save(fig, out, f"figA1_timeline_seed{seed}")
+    save(fig, out, f"figA1b_timeline_seed{seed}")
     plt.close(fig)
 
 
@@ -402,7 +420,7 @@ def fig_workload(plt, out, loaded, arm="storeall", seed=1):
     a1.set_xlim(0, r["end"])
     a1.grid(False)
     fig.tight_layout(h_pad=0.2)
-    save(fig, out, "figA2_workload")
+    save(fig, out, "figA1a_workload")
     plt.close(fig)
 
 
@@ -411,7 +429,7 @@ def fig_released_share(plt, out, rows):
     or not needed again before the run ended; summed over all seeds of each arm."""
     arms = [a for a in ("kvthrift", "lruvalue", "valueorder", "storeall", "dropall", "mzcache", "fixedcap", "storeall_cons")
             if a in set(rows.strategy)]
-    names = {"fixedcap": "Fixed KV Cap", "storeall_cons": "Store All, Cons.", "mzcache": "mzCache Trigger"}
+    names = {"fixedcap": "Fixed KV Cap", "storeall_cons": "Store All, Cons.", "mzcache": "mzCache$^*$ Trigger"}
     fig, ax = plt.subplots(figsize=(6.4, 0.42 * len(arms) + 0.9))
     shares = {}
     for i, a in enumerate(arms):
@@ -441,14 +459,14 @@ def fig_released_share(plt, out, rows):
     fig.legend(h, ["read back from SSD", "recomputed", "not needed (yet)"], loc="upper center", ncol=3, frameon=False,
                bbox_to_anchor=(0.55, 1.0))
     fig.tight_layout(rect=(0, 0, 1, 1 - 0.35 / (0.42 * len(arms) + 0.9)))
-    save(fig, out, "figA3_released_share")
+    save(fig, out, "figA2a_released_share")
     plt.close(fig)
     return shares
 
 
 def fig_value(plt, out):
     """Appendix: value of keeping one 32 MiB column vs idle time (deck slide 18, right), V = p(c - r) - W, with
-    the device profile the runs used (measured on a teammate's Mac; Llama-3.1-8B, column at the start of a
+    the device profile the runs used (measured on another Mac; Llama-3.1-8B, column at the start of a
     conversation): no write price, a full budget, the highest price in the 10 GB runs (8.84 s/GiB), and 10 % of the budget left (shadow price lambda0 / fill, lambda0 = 4 s/GiB)."""
     from types import SimpleNamespace
     from .llm_load import kvthrift_parts
@@ -481,7 +499,7 @@ def fig_value(plt, out):
     ax.legend(loc="lower center", fontsize=7.5, frameon=False, ncol=2, bbox_to_anchor=(0.5, 1.0))
     ax.grid(False)
     fig.tight_layout()
-    save(fig, out, "figA4_value")
+    save(fig, out, "figA2b_value")
     plt.close(fig)
     return {"c_s": round(c, 3), "r_s": round(r_, 4), "w_s": round(w, 4),
             "p_threshold_10gb_max": round((w + 8.84 / 32) / (c - r_), 3), "p_threshold_no_price": round(w / (c - r_), 4), "p_threshold_full": round((w + lam_gib / 32) / (c - r_), 3),
@@ -525,10 +543,10 @@ def fig_return_model(plt, out):
     mh = kvthrift_parts(a)["survival"]
     x = np.unique(np.round(np.logspace(0, np.log10(600), 160), 2))
     fig, ax = plt.subplots(figsize=(4.4, 2.7))
-    ax.plot(x, [m.p_return(v) for v in x], color=SALMON, lw=2.0, zorder=3, label="used in warm runs (idle time only)")
+    ax.plot(x, [m.p_return(v) for v in x], color=SALMON, lw=2.0, zorder=3, label="KVThrift: idle time only")
     for r, ls in ((0, (0, (5, 2))), (3, (0, (1.5, 1.5)))):
         ax.plot(x, [mh.p_return(v, reuse=r) for v in x], color=BLUE, lw=1.3, ls=ls, zorder=2,
-                label=f"reuse history, R = {r}" + (" (never returned)" if r == 0 else " (returned 3 times)"))
+                label=f"with history, R = {r}" + (" (no return yet)" if r == 0 else " (returned 3 times so far)"))
     marks = [1, 10, 30, 60, 300]
     for v in marks:
         pv = m.p_return(v)
@@ -559,12 +577,14 @@ def main():
     ap.add_argument("--out-root", default=str(REPORTS))
     a = ap.parse_args()
     found, left = find_runs(a.root)
-    found = {k: d for k, d in found.items() if k[0] in ARM}
+    found = {k: d for k, d in found.items() if k[0] in ARM or k[0] in EXTRA}
     rows, loaded = [], {}
     for (arm, seed), d in sorted(found.items()):
         row, _, _, r = summarize(arm, d)
-        rows.append(row)
+        if arm in ARM:
+            rows.append(row)
         loaded[(arm, seed)] = r
+    ARM.update({k: v for k, v in EXTRA.items() if k not in ARM})
     rows = pd.DataFrame(rows)
     tab = os.path.join(a.out_root, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "_poster")
     out = os.path.join(tab, "figures")

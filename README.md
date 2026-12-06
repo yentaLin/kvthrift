@@ -52,8 +52,8 @@ hit the 2 GiB swap safety stop. Arms that name no trigger release at the waterma
   both seeds, KVThrift in one. KVThrift swapped more (844 vs 125 MiB).
 - **Restart:** after an engine restart, reading stored KV back gives a 1.8 s first turn vs 19.0 s to recompute.
 
-The poster (V7) numbers came from a
-teammate's Mac and are not mixed with these.
+The poster (V7) numbers came from another
+Mac and are not mixed with these.
 
 ## Layout
 
