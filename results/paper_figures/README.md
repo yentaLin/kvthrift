@@ -10,8 +10,8 @@ the paper. The paper itself embeds the vector PDF versions, which `poster_figure
 | Fig 3 | `fig3_return_model` | return probability p vs idle time (model used; reuse-history variant) | `poster_figures.py` `fig_return_model` |
 | Fig 4 | `fig4_engine_memory` (.svg source) | why our own engine: vLLM-Metal's fixed KV pools vs per-conversation KV that is freed | hand-written SVG |
 | Fig 5 | `fig5_below_reserve` | RQ1: time below reserve and swap in the first 60 s after app launch | `poster_figures.py` `fig_below_reserve` |
-| Fig 6 | `fig6_order_where` | RQ2: order x where, return TTFT, KV released, KV written | `poster_figures.py` `fig_order_where` |
-| Fig 7 | `fig7_vs_storeall` | KVThrift vs Store All (points = seeds): 10 GB write cap (return TTFT, KV written, swap) and 2 GB budget (share of released-KV turns read from SSD, KV written, swap) | `poster_figures.py` `fig_vs_storeall` |
+| Fig 6 | `fig6_order_where` | RQ2: (a) long-return TTFT by order and storage, (b) KV released and written for the storing arms | `poster_figures.py` `fig_order_where` |
+| Fig 7 | `fig7_vs_storeall` | KVThrift vs Store All (points = seeds): 10 GB and 2 GB write budgets (return TTFT, KV written, swap, share of released-KV turns read from SSD) | `poster_figures.py` `fig_vs_storeall` |
 | Fig 8 | `fig8_qwen3_4b` | Qwen3-4B with eight idle 4,096-token conversations: swap, KV written, return TTFT | made outside this repository |
 | Fig A1 (a) | `figA1a_workload` | workload of one run: chat turns, long conversations, app ramp / hold / close | `poster_figures.py` `fig_workload` |
 | Fig A1 (b) | `figA1b_timeline_seed1` | one run per arm over time: memory, KV location, swap, TTFT | `poster_figures.py` `fig_timeline` |
@@ -19,8 +19,8 @@ the paper. The paper itself embeds the vector PDF versions, which `poster_figure
 | Fig A2 (b) | `figA2b_value` | V = p(c - r) - W for one 32 MiB column, at four write prices | `poster_figures.py` `fig_value` |
 | Fig A4 | `figA4_agentic` | agent replay (four SWE-agent trajectories): completion time, time per agent, SSD bytes | made outside this repository |
 
-Data: warm-start runs (`results/runs/relief_warm`, seeds 1-3; Drop All, mzCache* Full, vLLM-Metal seeds
-1-2). Tables in the paper come from `benchmarks/pressure/metrics_table.py` and the reports made by
+Data: warm-start runs (`results/runs/relief_warm`, seeds 1-3; Drop All, Fixed KV Cap, vLLM-Metal seeds
+1-2; `results/runs/relief_budget2`, seeds 1-2). Tables in the paper come from `benchmarks/pressure/metrics_table.py` and the reports made by
 `scripts/figures.sh`.
 
 To regenerate:
